@@ -24,6 +24,8 @@ struct Hand {
     float trigger = 0, grip = 0;
     uint32_t buttons = 0;
     float stick[2] = {};
+    bool has_touch = false;
+    float trig_touch = 0, thumb_touch = 0;
     uint64_t updates = 0;
 };
 

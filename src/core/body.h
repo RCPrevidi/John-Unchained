@@ -112,6 +112,19 @@ void set_fixed_gun_grip(bool on, bool save);
 // laser, the reticle, held objects and the shots stay on the gun as held. "skel recoil <k>" is the session's
 float gun_kick();
 void set_gun_kick(float k, bool save);  // save: also written to the user ini (the menu)
+void kick_request(int kind);
+void body_size(float out[3]);
+void set_body_size(const float v[3]);
+float long_gun_size();
+void set_long_gun_size(float s);
+bool lean_on();
+float lean_forward();
+void set_lean_forward(float k);
+void set_lean_on(bool on, bool save);
+bool touch_fingers_on();
+void set_touch_fingers_on(bool on, bool save);
+std::string kick_status();
+void kick_once();
 // [Hands] GunCollision (2026-10-29, off; GOAL-weapons-handling item 4 and its amendment, research/run28/collision.md): the
 // guns in John's hands, his hands and forearms as capsules; a gun that touches another gun or John's other hand or arm
 // (or its own forearm past the grip) is drawn held apart at the contact, a pulse on the controllers. The drawn guns only,
@@ -208,6 +221,8 @@ struct BodyPoints {
     float hand_push[2][3] = {};
 };
 bool body_points(BodyPoints* out);
+bool carried_gun_pose(float M[16], double* ms);
+bool top_grab_of(int john, uint64_t serial);
 // [Holsters] InteractionHighlights (2026-10-29): the gun's moving part worked by the driver (actions::Driver) as the
 // drawn parts' table has it: its hinge's point in the gun's own frame (m: x right, y up, z back; body_points'
 // gun_frame), the first hinged part of that driver; false when the gun has none. A constant table: any thread.
@@ -343,6 +358,8 @@ std::string left_holster_status();  // "skel lefthol"
 // applied to the piece as it was at the grip (p0): the new offset and turn in the pelvis's frame (each offset within 0.6 m)
 bool piece_grab(int i, const float Rd[9], const float h0[3], const float h1[3], const Piece& p0, Piece* out);
 void set_auto_shows(bool on);
+bool auto_crouch();
+void set_auto_crouch(bool on);
 // (round 117) [Body] HiddenBodyShadow: the hidden body's shadow in a show mode (on: John's whole shadow; off, the default:
 // none of him in the light's views)
 bool hidden_body_shadow();

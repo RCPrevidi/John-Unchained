@@ -12,9 +12,13 @@
 #include "core/aim.h"
 #include "core/anchors.h"
 #include "core/api.h"
+#include "core/audio.h"
+#include "core/body.h"
 #include "core/config.h"
+#include "core/controllers.h"
 #include "core/controls.h"
 #include "core/d3d_hooks.h"
+#include "core/hands.h"
 #include "core/hooks.h"
 #include "core/log.h"
 #include "core/pose.h"
@@ -168,10 +172,162 @@ int marks_placed(uintptr_t P) {  // T +0x6060 (T: the player actor +0xb8), -1 un
         return -1;
     return n;
 }
+
+enum : int { kStyleGame = 0, kStyleMarks = 1, kStyleShot = 2 };
+std::atomic<int> g_duel_style{kStyleShot};
+std::atomic<bool> g_draw_gate{true};
+std::atomic<float> g_draw_gate_max{12.0f};
+constexpr double kShotMarkMs = 300.0, kShotScoreMs = 400.0;
+constexpr uint8_t kShotRtOn = 0x80;
+struct ShotDuel {
+    bool on = false;
+    uintptr_t D = 0;
+    int budget = 0, used = 0, hits = 0, pulls = 0, weapon = -1;
+    int phase = 0;
+    int n0 = 0;
+    float s0 = 0.0f;
+    double press_ms = 0.0, mark_ms = 0.0;
+    bool keep = false;
+    uint8_t rt_prev = 0xff;
+};
+ShotDuel g_sd;
+std::atomic<bool> g_shot_painting{false};
+std::atomic<uint64_t> g_shot_pulls{0}, g_shot_hits{0}, g_shot_misses{0}, g_shot_offhim{0}, g_shot_dry{0}, g_shot_duels{0};
+std::atomic<int> g_shot_refund{0}, g_shot_refund_w{-1};
+int shot_ctrl() {
+    body::BodyPoints bp;
+    if (body::body_points(&bp)) {
+        const int c = bp.ctrl[bp.gun == 0 ? 0 : 1];
+        if (c == 0 || c == 1) return c;
+    }
+    return 1;
+}
+bool duel_shot(uintptr_t P) {
+    uint8_t fl = 0;
+    uintptr_t R = 0;
+    int32_t phase = 0;
+    const bool paint = P && pose::anchor_active() && raw(P + kPaint, &fl, 1) && (fl & 4) && raw(P + 0x410, &R, 8) && R &&
+                       raw(R + 0x20, &phase, 4) && phase == 2;
+    const double now = log::now_ms();
+    const uint8_t rt = xinput::pad_rt();
+    if (!paint) {
+        if (g_sd.on) {
+            log::info("[deadeye] duel (DuelStyle shot) over: %d pulls, %d hit, %d rounds of %d used by misses", g_sd.pulls, g_sd.hits, g_sd.used, g_sd.budget);
+            if (g_sd.used > 0) {
+                g_shot_refund_w.store(g_sd.weapon, std::memory_order_relaxed);
+                g_shot_refund.store(g_sd.used, std::memory_order_relaxed);
+            }
+            g_sd = ShotDuel{};
+            g_shot_painting = false;
+        }
+        return false;
+    }
+    if (!g_sd.on) {
+        g_sd = ShotDuel{};
+        g_sd.on = true;
+        g_sd.D = duel_state(P);
+        RdrvrActorState st{};
+        if (api::actor_state(&st) && st.valid) {
+            g_sd.weapon = st.weapon;
+            g_sd.budget = st.clip >= 0.5f ? static_cast<int>(st.clip + 0.5f) : 0;
+        }
+        g_shot_painting = true;
+        g_shot_duels.fetch_add(1, std::memory_order_relaxed);
+        log::info("[deadeye] duel (DuelStyle shot): the paint begins: one pull = one shot at the barrel, %d rounds in the gun (weapon %d)", g_sd.budget,
+                  g_sd.weapon);
+    }
+    const bool press = rt >= kShotRtOn && g_sd.rt_prev < kShotRtOn;
+    g_sd.rt_prev = rt;
+    if (rt < kShotRtOn / 4) g_sd.keep = false;
+    const uintptr_t D = g_sd.D;
+    auto miss = [&](bool marked) {
+        ++g_sd.used;
+        g_sd.phase = 0;
+        (marked ? g_shot_offhim : g_shot_misses).fetch_add(1, std::memory_order_relaxed);
+        log::info("[deadeye] duel: a miss (%s): %d of %d rounds used", marked ? "an X that scores nothing: off him" : "no X: the barrel not on him",
+                  g_sd.used, g_sd.budget);
+    };
+    if (g_sd.phase == 1) {
+        if (marks_placed(P) > g_sd.n0) {
+            g_sd.phase = 2;
+            g_sd.mark_ms = now;
+        } else if (now - g_sd.press_ms > kShotMarkMs) {
+            miss(false);
+        }
+    }
+    if (g_sd.phase == 2) {
+        float s = 0.0f, left = 0.0f;
+        int32_t need = 0, state = 0, out = 0;
+        if (D && raw(D + 0x108, &s, 4) && std::isfinite(s) && s > g_sd.s0 + 1e-3f) {
+            ++g_sd.hits;
+            g_shot_hits.fetch_add(1, std::memory_order_relaxed);
+            g_sd.phase = 3;
+            g_sd.keep = true;
+            if (raw(D + 0xd4, &need, 4) && raw(D + 0x30, &state, 4) && raw(D + 0x10c, &left, 4) && raw(D + 0x54, &out, 4) && state == 3 && out == 0 &&
+                left > 0.0f) {
+                const int bar = static_cast<int>(std::floor(s));
+                const bool lowered = bar < need && wraw(D + 0xd4, &bar, 4);
+                const float end = -0.001f;  // (the game's test: under 0, not 0)
+                if (wraw(D + 0x10c, &end, 4)) {
+                    g_duel_ended_D = D;
+                    g_duel_ended_ms = now;
+                }
+                log::info("[deadeye] duel: a hit %.0f ms after the pull: score %.2f (was %.2f), the bar %d%s; the time ended (%.2f s left): the game judges it",
+                          now - g_sd.press_ms, s, g_sd.s0, need, lowered ? (std::string(" lowered to ") + std::to_string(bar)).c_str() : "", left);
+            } else {
+                log::info("[deadeye] duel: a hit, but the duel is past painting (state %d, outcome %d, %.2f s left): left to the game", state, out, left);
+            }
+        } else if (now - g_sd.mark_ms > kShotScoreMs) {
+            miss(true);
+        }
+    }
+    if (press) {
+        if (g_sd.phase != 0) {
+            g_sd.keep = true;
+        } else if (g_sd.used >= g_sd.budget) {
+            g_sd.keep = true;
+            g_shot_dry.fetch_add(1, std::memory_order_relaxed);
+            audio::empty_click(shot_ctrl(), g_sd.weapon);
+            log::info("[deadeye] duel: the trigger on an empty gun (%d rounds used): dry", g_sd.used);
+        } else {
+            ++g_sd.pulls;
+            g_shot_pulls.fetch_add(1, std::memory_order_relaxed);
+            g_sd.n0 = marks_placed(P);
+            g_sd.s0 = 0.0f;
+            if (!D || !raw(D + 0x108, &g_sd.s0, 4) || !std::isfinite(g_sd.s0)) g_sd.s0 = 0.0f;
+            g_sd.press_ms = now;
+            g_sd.phase = 1;
+            body::kick_once();
+            controllers::pulse(shot_ctrl(), 0.8f, 60);
+            return false;
+        }
+    }
+    return g_sd.keep && rt > 0;
+}
+
 // the request for the call (a2 as it came, or 3: fire); *held: +0x3b8 held at 0xff for it, *keep its value to put back
 // (the review: the request compared as the 32 bits the callers set; held only while the trigger is pressed at all)
 uintptr_t duel_pre(uintptr_t P, uintptr_t a2, bool* held, uint8_t* keep) {
     *held = false;
+    if (g_duel_style.load(std::memory_order_relaxed) == kStyleShot && P) {
+        if (g_duel_ended_D) {
+            int32_t st = 0, out = 0;
+            float t = 0.0f;
+            const double age = log::now_ms() - g_duel_ended_ms;
+            if (!raw(g_duel_ended_D + 0x30, &st, 4) || st != 3) {
+                raw(g_duel_ended_D + 0x54, &out, 4);
+                log::info("[deadeye] the duel judged %.0f ms after the hit: state %d, outcome %d (1 won, 2 won by a disarm, 3 lost, 4 no X)", age, st, out);
+                g_duel_ended_D = 0;
+            } else if (age > 500.0) {
+                raw(g_duel_ended_D + 0x10c, &t, 4);
+                log::warn("[deadeye] the duel still painting 500 ms after the hit (%.2f s left): the time-out did not hold", t);
+                g_duel_ended_D = 0;
+            }
+        }
+        const uint8_t hold = 0xff;
+        if (duel_shot(P) && raw(P + kTrigLast, keep, 1) && wraw(P + kTrigLast, &hold, 1)) *held = true;
+        return a2;
+    }
     if (!g_duel_rt.load(std::memory_order_relaxed) || !P) return a2;
     const uint8_t rt = xinput::pad_rt();
     const double now = log::now_ms();
@@ -235,6 +391,55 @@ uintptr_t duel_pre(uintptr_t P, uintptr_t a2, bool* held, uint8_t* keep) {
     }
     return a2;
 }
+std::atomic<bool> g_tap_paint{true};
+std::atomic<float> g_tap_window{0.3f};
+bool g_tap_down = true;
+double g_tap_until = 0.0;
+bool g_tap_de = false;
+bool g_tap_was = false;
+double g_tap_last_ms = 0.0;
+int g_tap_de_presses = 0;
+double g_tap_de_ms = 0.0;
+std::atomic<bool> g_tap_now{false};
+std::atomic<uint64_t> g_tap_presses{0}, g_tap_frames{0}, g_tap_des{0};
+bool tap_paint_due(uintptr_t P, bool eligible) {
+    const float trig = hands::get(1 - controls::layout_gun_hand()).trigger;
+    const bool down = trig > (g_tap_down ? 0.35f : 0.5f);
+    const bool press = down && !g_tap_down;
+    g_tap_down = down;
+    uintptr_t R = 0;
+    int32_t mode = 0;
+    const bool de = eligible && g_tap_paint.load(std::memory_order_relaxed) && raw(P + 0x410, &R, 8) && R && raw(R + 0x1c, &mode, 4) &&
+                    mode != 0;
+    const double now = log::now_ms();
+    if (!de) {
+        if (g_tap_de && g_tap_de_presses > 0)
+            log::info("[deadeye] TapPaint: this Dead Eye over: %d trigger presses, %.1f s painted as level 2", g_tap_de_presses, g_tap_de_ms / 1000.0);
+        g_tap_de = g_tap_was = false;
+        g_tap_until = 0.0;
+        g_tap_now.store(false, std::memory_order_relaxed);
+        return false;
+    }
+    if (!g_tap_de) {
+        g_tap_de = true;
+        g_tap_de_presses = 0;
+        g_tap_de_ms = 0.0;
+        g_tap_des.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (press) {
+        g_tap_until = now + static_cast<double>(g_tap_window.load(std::memory_order_relaxed)) * 1000.0;
+        ++g_tap_de_presses;
+        g_tap_presses.fetch_add(1, std::memory_order_relaxed);
+    }
+    const bool due = now < g_tap_until;
+    if (due && g_tap_was) g_tap_de_ms += std::fmin(now - g_tap_last_ms, 100.0);
+    g_tap_was = due;
+    g_tap_last_ms = now;
+    g_tap_now.store(due, std::memory_order_relaxed);
+    if (due) g_tap_frames.fetch_add(1, std::memory_order_relaxed);
+    return due;
+}
+
 uintptr_t update_level(uintptr_t P, uintptr_t a2);
 // FUN_140348980(player info, flag): rcx and edx only (r8, r9 and xmm1-3 written before any read)
 uintptr_t hk_update(uintptr_t P, uintptr_t a2) {
@@ -257,12 +462,17 @@ uintptr_t update_level(uintptr_t P, uintptr_t a2) {
     const int unl = ml == 0 ? 1 : (tp & 2) ? 2 : 3;
     g_unlocked.store(unl, std::memory_order_relaxed);
     const int want = g_latched.load(std::memory_order_relaxed);
-    if (want <= 0 || want >= unl) return o_update(P, a2);  // the game's (as unlocked), or above it: the unlocked level
-    // lowered for this call: level 1 multilock off; level 2 (from 3) the automatic paint
-    const uint8_t ml2 = want >= 2 ? 1 : 0, tp2 = want == 2 ? static_cast<uint8_t>(tp | 2) : tp;
+    const int use = want <= 0 || want >= unl ? unl : want;
+    if (tp & 4) {
+        tap_paint_due(P, false);
+        return o_update(P, a2);
+    }
+    const bool tap = tap_paint_due(P, use == 3);
+    if (use == unl && !tap) return o_update(P, a2);
+    const uint8_t ml2 = use >= 2 ? 1 : 0, tp2 = use == 2 || tap ? static_cast<uint8_t>(tp | 2) : tp;
     wraw(P + kMultilock, &ml2, 1);
     wraw(P + kPaint, &tp2, 1);
-    g_lowered.fetch_add(1, std::memory_order_relaxed);
+    if (use < unl) g_lowered.fetch_add(1, std::memory_order_relaxed);
     const uintptr_t r = o_update(P, a2);
     // the game's back: the multilock byte, and only bit 1 of the flags (bits 0 and 2 are the call's own)
     uint8_t tp_now = 0;
@@ -276,8 +486,23 @@ uintptr_t update_level(uintptr_t P, uintptr_t a2) {
 
 void frame() {  // the level latched while Dead Eye is off (a change applies at the next Dead Eye)
     RdrvrActorState st{};
-    const bool de = api::actor_state(&st) && (st.weapon_flags & RDRVR_WEAPON_DEADEYE);
+    const bool have = api::actor_state(&st);
+    const bool de = have && (st.weapon_flags & RDRVR_WEAPON_DEADEYE);
     if (!de) g_latched.store(g_level.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    if (const int n = g_shot_refund.load(std::memory_order_relaxed); n > 0 && have && st.valid && !de) {
+        g_shot_refund.store(0, std::memory_order_relaxed);
+        const int w = g_shot_refund_w.load(std::memory_order_relaxed);
+        if (st.actor && st.weapon == w && w >= 0) {
+            const float left = std::fmax(0.0f, std::floor(st.clip + 0.5f) - static_cast<float>(n));
+            uint32_t u = 0;
+            std::memcpy(&u, &left, sizeof(u));
+            const uint64_t args[3] = {static_cast<uint64_t>(static_cast<uint32_t>(st.actor)), static_cast<uint64_t>(static_cast<uint32_t>(w)), u};
+            api::queue_native(0x8266C617u, args, 3, 0, nullptr);
+            log::info("[deadeye] duel: the %d rounds the misses used taken off the clip: %.0f -> %.0f", n, st.clip, left);
+        } else {
+            log::info("[deadeye] duel: the %d rounds the misses used not taken (weapon %d in hand, the duel's %d)", n, st.weapon, w);
+        }
+    }
 }
 
 // ---- run 28 item 1c: the Dead Eye X in the headset and the marks by the barrel (after optimumbox's fork, v0.8.11.9,
@@ -666,7 +891,7 @@ uintptr_t player_T() {  // [ActorPool + (player info +0x5ec) * 0x10] +0xb8
 void hk_targeting(uintptr_t T, uintptr_t a2, uintptr_t a3, uintptr_t a4) {
     uint8_t req = 0, assisted = 0;
     if (T && g_barrel.load(std::memory_order_relaxed) && rd(T + 0x6084, &req) && req && rd(T + 0x6085, &assisted) && assisted && T == player_T() &&
-        pose::anchor_active() && dead_eye_window()) {
+        pose::anchor_active() && (dead_eye_window() || g_shot_painting.load(std::memory_order_relaxed))) {
         g_paints.fetch_add(1, std::memory_order_relaxed);
         if (wr<uint8_t>(T + 0x6085, 0)) g_paints_cleared.fetch_add(1, std::memory_order_relaxed);
     }
@@ -722,8 +947,25 @@ void init() {
     g_level = l < 0 || l > 3 ? 0 : l;
     g_latched = g_level.load();
     g_sepia = config::get_bool("DeadEye", "Sepia", true);
+    {
+        g_tap_paint = config::get_bool("DeadEye", "TapPaint", true);
+        const float tw = config::get_float("DeadEye", "TapPaintWindow", 0.3f);
+        g_tap_window = !(tw >= 0.05f) ? 0.05f : tw > 2.0f ? 2.0f : tw;
+        log::info("[deadeye] [DeadEye] TapPaint %d: at level 3, each trigger press inside Dead Eye paints as level 2 for %.2f s", g_tap_paint.load() ? 1 : 0,
+                  g_tap_window.load());
+    }
     g_duel_rt = config::get_bool("DeadEye", "DuelTriggerFires", false);
     g_duel_no_turn = config::get_bool("DeadEye", "DuelNoTurn", false);  // (round 138)
+    {
+        const std::string s = config::get_string("DeadEye", "DuelStyle", "shot");
+        const int style = s == "game" ? kStyleGame : s == "marks" ? kStyleMarks : kStyleShot;
+        g_duel_style = style;
+        if (style != kStyleShot) g_duel_rt = style == kStyleMarks;
+        g_draw_gate = config::get_bool("DeadEye", "DuelDrawGate", true);
+        g_draw_gate_max = static_cast<float>(std::fmin(60.0, std::fmax(0.0, config::get_float("DeadEye", "DuelDrawGateMaxS", 12.0))));
+        log::info("[deadeye] [DeadEye] DuelStyle %s, DuelDrawGate %d (opened after %.0f s at most)", style == kStyleGame ? "game" : style == kStyleMarks ? "marks" : "shot",
+                  g_draw_gate.load() ? 1 : 0, g_draw_gate_max.load());
+    }
     log::info("[deadeye] level %d (0: the game's), sepia %d, the duel's right trigger fires %d", g_level.load(), g_sepia.load() ? 1 : 0,
               g_duel_rt.load() ? 1 : 0);
     // his key names, so his users' inis carry over
@@ -802,9 +1044,66 @@ void set_duel_trigger_fires(bool on, bool save) {
     if (g_duel_rt.exchange(on) != on) log::info("[deadeye] the duel's right trigger fires the marks: %s", on ? "on" : "off");
     if (save) config::set("DeadEye", "DuelTriggerFires", on ? "1" : "0");
 }
+int duel_style() { return g_duel_style.load(std::memory_order_relaxed); }
+void set_duel_style(int style, bool save) {
+    if (style < kStyleGame || style > kStyleShot) return;
+    static const char* const kName[3] = {"game", "marks", "shot"};
+    if (g_duel_style.exchange(style) != style) log::info("[deadeye] [DeadEye] DuelStyle %s", kName[style]);
+    if (style != kStyleShot) set_duel_trigger_fires(style == kStyleMarks, save);
+    if (save) config::set("DeadEye", "DuelStyle", kName[style]);
+}
+bool draw_gate() { return g_draw_gate.load(std::memory_order_relaxed); }
+void set_draw_gate(bool on, bool save) {
+    if (g_draw_gate.exchange(on) != on) log::info("[deadeye] [DeadEye] DuelDrawGate %s", on ? "on" : "off");
+    if (save) config::set("DeadEye", "DuelDrawGate", on ? "1" : "0");
+}
+bool duel_standoff() {
+    static double since = -1.0;
+    static int was = -1;
+    static const char* why = "";
+    bool closed = false;
+    if (g_draw_gate.load(std::memory_order_relaxed) && anchors::present(anchors::Id::PlayerInfo) && anchors::present(anchors::Id::ActorPool)) {
+        uintptr_t P = 0;
+        int32_t st = 0;
+        float drawn = 0.0f;
+        const uintptr_t D = rd(anchors::addr(anchors::Id::PlayerInfo), &P) && P ? duel_state(P) : 0;
+        const bool standoff = D && raw(D + 0x30, &st, 4) && st == 2 && raw(D + 0x1a0, &drawn, 4) && !(drawn > 0.0f);
+        const double now = log::now_ms();
+        if (standoff) {
+            if (since < 0.0) since = now;
+            closed = now - since <= static_cast<double>(g_draw_gate_max.load(std::memory_order_relaxed)) * 1000.0;
+            why = closed ? "" : "the stand-off's time up";
+        } else {
+            why = since >= 0.0 ? (D && st == 2 ? "the opponent drew" : "the stand-off over") : "";
+            since = -1.0;
+        }
+    }
+    const int c = closed ? 1 : 0;
+    if (was != c) {
+        if (closed) log::info("[deadeye] a duel's stand-off: the holsters closed to draws until the opponent draws (DuelDrawGate)");
+        else if (was == 1) log::info("[deadeye] the duel's draw gate open (%s)", why[0] ? why : "off");
+        was = c;
+    }
+    return closed;
+}
 void set_sepia(bool on) {
     if (g_sepia.exchange(on) != on) log::info("[deadeye] the sepia filter %s", on ? "on" : "off");
     config::set("DeadEye", "Sepia", on ? "1" : "0");
+}
+bool tap_paint() { return g_tap_paint.load(std::memory_order_relaxed); }
+void set_tap_paint(bool on, bool save) {
+    if (g_tap_paint.exchange(on) != on) log::info("[deadeye] [DeadEye] TapPaint %s", on ? "on" : "off");
+    if (save) config::set("DeadEye", "TapPaint", on ? "1" : "0");
+}
+float tap_paint_window() { return g_tap_window.load(std::memory_order_relaxed); }
+void set_tap_paint_window(float s, bool save) {
+    if (!(s >= 0.05f && s <= 2.0f)) return;
+    g_tap_window = s;
+    if (save) {
+        char b[16];
+        std::snprintf(b, sizeof(b), "%.2f", s);
+        config::set("DeadEye", "TapPaintWindow", b);
+    }
 }
 
 bool marks_on() { return g_marks_on.load(std::memory_order_relaxed); }
@@ -837,6 +1136,7 @@ void set_barrel_paint(bool on, bool save) {
 
 bool showing() {
     if (!g_marks_on.load(std::memory_order_relaxed) || !g_marks_hooked.load(std::memory_order_relaxed)) return false;
+    if (g_shot_painting.load(std::memory_order_relaxed)) return false;
     std::lock_guard lock(g_mutex);
     return g_n > 0 && log::now_ms() - g_ms <= kFreshMs;
 }
@@ -844,6 +1144,7 @@ bool showing() {
 int marks(Mark* out, int max, float* crop_px, float* deg) {
     *deg = g_deg.load(std::memory_order_relaxed);
     if (!g_marks_on.load(std::memory_order_relaxed) || !g_marks_hooked.load(std::memory_order_relaxed)) return 0;
+    if (g_shot_painting.load(std::memory_order_relaxed)) return 0;
     std::lock_guard lock(g_mutex);
     if (log::now_ms() - g_ms > kFreshMs) {
         // (round 139) counted only with marks listed and Dead Eye's mode seen on in the last 100 ms (the review: not the tail after it)
@@ -901,10 +1202,18 @@ std::string command(const std::string& line) {
             if (l >= 0 && l <= 3) g_level = l;
         } else if (w == "sepia" && (in >> v)) {
             g_sepia = v == "on";
+        } else if (w == "tappaint" && (in >> v)) {
+            set_tap_paint(v == "on", false);
+        } else if (w == "tapwindow" && (in >> v)) {
+            set_tap_paint_window(std::strtof(v.c_str(), nullptr), false);
         } else if (w == "duelrt" && (in >> v)) {  // (item 6) [DeadEye] DuelTriggerFires
             set_duel_trigger_fires(v == "on", false);
         } else if (w == "duelnoturn" && (in >> v)) {  // (round 138) [DeadEye] DuelNoTurn
             set_duel_no_turn(v == "on", false);
+        } else if (w == "duelstyle" && (in >> v)) {
+            set_duel_style(v == "game" ? kStyleGame : v == "marks" ? kStyleMarks : kStyleShot, false);
+        } else if (w == "drawgate" && (in >> v)) {
+            set_draw_gate(v == "on", false);
         } else if (w == "holekeep" && (in >> v)) {  // (round 140, the test's)
             g_hole_keep_on = v == "on";
         } else if (w == "marks" && (in >> v)) {
@@ -1018,6 +1327,20 @@ std::string command(const std::string& line) {
                   "mark %llu, otherwise refused %llu", g_duel_rt.load() ? "on" : "off", static_cast<unsigned long long>(g_duel_calls.load()),
                   static_cast<unsigned long long>(g_duel_fires.load()), static_cast<unsigned long long>(g_duel_short.load()),
                   static_cast<unsigned long long>(g_duel_nomark.load()), static_cast<unsigned long long>(g_duel_other.load()));
+    o += b;
+    {
+        static const char* const kName[3] = {"game", "marks", "shot"};
+        const int s = g_duel_style.load();
+        std::snprintf(b, sizeof(b), " | DuelStyle %s: duels %llu, pulls %llu, hits %llu, misses %llu (an X off him %llu), dry %llu, painting now %d | draw gate %d (max %.0f s)",
+                      s >= 0 && s <= 2 ? kName[s] : "?", static_cast<unsigned long long>(g_shot_duels.load()), static_cast<unsigned long long>(g_shot_pulls.load()),
+                      static_cast<unsigned long long>(g_shot_hits.load()), static_cast<unsigned long long>(g_shot_misses.load()),
+                      static_cast<unsigned long long>(g_shot_offhim.load()), static_cast<unsigned long long>(g_shot_dry.load()), g_shot_painting.load() ? 1 : 0,
+                      g_draw_gate.load() ? 1 : 0, g_draw_gate_max.load());
+        o += b;
+    }
+    std::snprintf(b, sizeof(b), " | TapPaint %s (%.2f s): Dead Eyes %llu, presses %llu, frames painted as level 2 %llu, now %d",
+                  g_tap_paint.load() ? "on" : "off", g_tap_window.load(), static_cast<unsigned long long>(g_tap_des.load()),
+                  static_cast<unsigned long long>(g_tap_presses.load()), static_cast<unsigned long long>(g_tap_frames.load()), g_tap_now.load() ? 1 : 0);
     o += b;
     return o;
 }

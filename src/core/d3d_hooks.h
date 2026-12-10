@@ -61,6 +61,7 @@ struct InternalSubmitScope {
 const char* resource_name(const void* resource);
 void set_resource_name(const void* resource, const char* name);
 const void* find_resource(const char* name);  // a resource with that name, or nullptr
+std::string dump_textures(const std::string& part, const std::string& dir);
 bool resource_named(const void* resource, const char* name);  // that resource has that name (compared under the lock)
 
 // Called right after each game CopyResource, in the game's own command list, while dst and src are in COPY_DEST and

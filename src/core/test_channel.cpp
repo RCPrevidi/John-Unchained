@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <algorithm>
 
 #include "core/anchors.h"
 #include "core/api.h"
@@ -17,6 +18,12 @@
 #include "core/burst_grab.h"
 #include "core/camera_lever.h"
 #include "core/scope.h"
+#include "core/move_probe.h"
+#include "core/fps_move.h"
+#include "core/climb.h"
+#include "core/gun_melee.h"
+#include "core/strike.h"
+#include "core/npc_grab.h"
 #include "core/body.h"
 #include "core/controllers.h"
 #include "core/controls.h"
@@ -33,6 +40,8 @@
 #include "core/aim.h"
 #include "core/reload.h"
 #include "core/actions.h"
+#include "core/casings.h"
+#include "core/spurs.h"
 #include "core/dlss.h"
 #include "core/deadeye.h"
 #include "core/dual.h"
@@ -166,7 +175,7 @@ constexpr const char* kBenchAllow[] = {
     // aim: the reports (aim::command matches substrings, so only these exact lines)
     "aim", "aim frames", "aim reticle", "aim reticle stats", "aim ledge", "aim armblock", "aim cover", "aim executions", "aim spawns",
     "props", "props diag", "hogtie", "actions", "actions all", "gestures", "gunmelee", "ammo", "dual", "physics", "round", "sound",
-    "whistle", "wheel", "deadeye", "skel stock", "skel two",
+    "whistle", "wheel", "deadeye", "casings", "spurs", "skel stock", "skel two",
     "pose", "pose crouch", "pose room", "mode", "perf", "prepass", "prepass views", "prepass cull", "prepass wvp", "prepass instprev",
     "controls", "controllers", "rings", "menu", "hud", "xr status", "xr sharpen", "taa", "taa status", "cuts", "dlss", "cam audio",
     "cam audio log", "cam fp", "renderres", "eyeshape", "eyeshape status", "playback", "shadows", "sun", "drops",
@@ -341,6 +350,91 @@ std::string execute(const std::vector<std::string>& t) {
             }
         }
         return run_native(static_cast<uint32_t>(parse_arg(t[1])), args, vec, has_vin ? vin : nullptr);
+    }
+    if (c == "obj" && t.size() >= 2 && (t[1] == "snap" || t[1] == "new")) {
+        static std::vector<uint32_t> snap;
+        static uint32_t objs[8192];
+        static uint8_t types[8192];
+        const int n = gun_melee::object_handles(objs, types, 8192);
+        if (n < 0) return "ERROR the objects pool is not readable";
+        if (t[1] == "snap") {
+            snap.assign(objs, objs + n);
+            std::sort(snap.begin(), snap.end());
+            return std::to_string(n) + " objects remembered";
+        }
+        const float rad = t.size() >= 3 ? std::strtof(t[2].c_str(), nullptr) : 50.0f;
+        RdrvrActorState st{};
+        if (!api::actor_state(&st) || !st.actor) return "ERROR no John";
+        struct Row {
+            float d;
+            uint32_t h;
+            uint8_t type;
+            float p[3];
+        };
+        std::vector<Row> rows;
+        int fresh = 0;
+        for (int i = 0; i < n; ++i) {
+            if (std::binary_search(snap.begin(), snap.end(), objs[i])) continue;
+            ++fresh;
+            const std::string r = run_native(0x31201B4Cu, {objs[i], 0}, 2);
+            float p[3] = {};
+            const size_t v = r.find("vec (");
+            if (v == std::string::npos || sscanf_s(r.c_str() + v + 5, "%f %f %f", &p[0], &p[1], &p[2]) != 3) continue;
+            const float d = std::sqrt((p[0] - st.pos[0]) * (p[0] - st.pos[0]) + (p[1] - st.pos[1]) * (p[1] - st.pos[1]) + (p[2] - st.pos[2]) * (p[2] - st.pos[2]));
+            if (d <= rad) rows.push_back({d, objs[i], types[i], {p[0], p[1], p[2]}});
+            if (rows.size() >= 48) break;
+        }
+        std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.d < y.d; });
+        std::string out = std::to_string(n) + " objects, " + std::to_string(fresh) + " new, " + std::to_string(rows.size()) + " of them within " +
+                          std::to_string(static_cast<int>(rad)) + " m:";
+        for (const Row& r : rows) {
+            const std::string ce = run_native(0x1FCC8FEFu, {r.h}, 0);
+            const size_t k = ce.find("int ");
+            char b[200];
+            std::snprintf(b, sizeof(b), " | %u type 0x%02x %.2f m (%.2f %.2f %.2f) corpse enum %s", r.h, r.type, r.d, r.p[0], r.p[1], r.p[2],
+                          k == std::string::npos ? "?" : ce.substr(k + 4, ce.find(',', k) - k - 4).c_str());
+            out += b;
+        }
+        return out;
+    }
+    if (c == "npc" && t.size() >= 2 && t[1] == "near") {
+        const float rad = t.size() >= 3 ? std::strtof(t[2].c_str(), nullptr) : 15.0f;
+        RdrvrActorState st{};
+        if (!api::actor_state(&st) || !st.actor) return "ERROR no John";
+        uint32_t objs[256];
+        const int n = gun_melee::actor_handles(objs, 256, true);
+        struct Row {
+            float d;
+            uint32_t obj, actor;
+            float p[3];
+        };
+        std::vector<Row> rows;
+        auto num = [](const std::string& r) -> long long {
+            const size_t k = r.find("int ");
+            return k == std::string::npos ? 0 : std::atoll(r.c_str() + k + 4);
+        };
+        for (int i = 0; i < n && rows.size() < 64; ++i) {
+            const uint32_t a = static_cast<uint32_t>(num(run_native(0x34F0AD96u, {objs[i]}, 0)));
+            if (!a || static_cast<int32_t>(a) == st.actor) continue;
+            const std::string r = run_native(0x99BD9D6Fu, {a, 0}, 2);  // GET_POSITION
+            float p[3] = {};
+            const size_t v = r.find("vec (");
+            if (v == std::string::npos || sscanf_s(r.c_str() + v + 5, "%f %f %f", &p[0], &p[1], &p[2]) != 3) continue;
+            const float d = std::sqrt((p[0] - st.pos[0]) * (p[0] - st.pos[0]) + (p[1] - st.pos[1]) * (p[1] - st.pos[1]) + (p[2] - st.pos[2]) * (p[2] - st.pos[2]));
+            if (d <= rad) rows.push_back({d, objs[i], a, {p[0], p[1], p[2]}});
+        }
+        std::sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.d < y.d; });
+        std::string out = std::to_string(n) + " actors, " + std::to_string(rows.size()) + " within " + std::to_string(static_cast<int>(rad)) + " m:";
+        for (const Row& r : rows) {
+            const bool alive = (num(run_native(0x2F232639u, {r.actor}, 0)) & 0xff) != 0;  // IS_ACTOR_ALIVE
+            const bool human = (num(run_native(0x882C84DCu, {r.actor}, 0)) & 0xff) != 0;  // IS_ACTOR_HUMAN
+            const bool rag = (num(run_native(0x3918D335u, {r.actor}, 0)) & 0xff) != 0;    // IS_ACTOR_RAGDOLL
+            char b[200];
+            std::snprintf(b, sizeof(b), " | obj %u actor %u %.1f m (%.2f %.2f %.2f) %s %s%s", r.obj, r.actor, r.d, r.p[0], r.p[1], r.p[2],
+                          alive ? "alive" : "DEAD", human ? "human" : "animal", rag ? " ragdoll" : "");
+            out += b;
+        }
+        return out;
     }
     if (c == "pos") {
         std::string actor = run_native(0xE8CFDD53u, {0}, 0);  // GET_PLAYER_ACTOR(0)
@@ -525,6 +619,15 @@ std::string execute(const std::vector<std::string>& t) {
             if (t[i] == "blur") render_settings::set_motion_blur_off(t[i + 1] == "off", false);
             if (t[i] == "haze") render_settings::set_heat_haze(t[i + 1] == "on", false);
             if (t[i] == "style" || t[i] == "hazetest") render_settings::post_test(t[i].c_str(), std::strtof(t[i + 1].c_str(), nullptr));
+            if (t[i] == "dof") {
+                if (t[i + 1] == "off" || t[i + 1] == "game") render_settings::set_dof_off(t[i + 1] == "off", false);
+                else render_settings::set_dof_mask(std::atoi(t[i + 1].c_str()));
+            }
+        }
+        if (t.size() >= 2 && t[1] == "dof") {
+            char sd[400];
+            render_settings::dof_text(sd, sizeof(sd));
+            return sd;
         }
         char st[400];
         render_settings::post_text(st, sizeof(st));
@@ -709,9 +812,14 @@ std::string execute(const std::vector<std::string>& t) {
             if (t.size() >= 4 && t[2] == "walk") pose::set_body_turn_during_walk(t[3] == "on", false);  // (2026-10-28) the walk's gate lifted
             return pose::body_turn_status();
         }
-        if (t.size() >= 3 && t[1] == "turn")  // pose turn snap|smooth [speed] [snap angle]
-            pose::set_turning(t[2] == "snap", t.size() >= 4 ? std::strtof(t[3].c_str(), nullptr) : pose::turn_speed(),
+        if (t.size() >= 3 && t[1] == "turn")
+            pose::set_turning(t[2] == "hybrid" ? pose::kTurnHybrid : t[2] == "snap" ? pose::kTurnSnap : pose::kTurnSmooth,
+                              t.size() >= 4 ? std::strtof(t[3].c_str(), nullptr) : pose::turn_speed(),
                               t.size() >= 5 ? std::strtof(t[4].c_str(), nullptr) : pose::snap_angle());
+        if (t.size() >= 2 && t[1] == "hybridturn") {
+            if (t.size() >= 3) pose::set_hybrid_turn(std::strtof(t[2].c_str(), nullptr), t.size() >= 4 ? std::strtof(t[3].c_str(), nullptr) : -1.0f, false);
+            return pose::hybrid_turn_status();
+        }
         char st[700];
         pose::status_text(st, sizeof(st));
         return st;
@@ -839,6 +947,16 @@ std::string execute(const std::vector<std::string>& t) {
         }
         return held_prop::status();
     }
+    if (c == "casings") {
+        std::string line;
+        for (size_t i = 0; i < t.size(); ++i) line += (i ? " " : "") + t[i];
+        return casings::command(line);
+    }
+    if (c == "spurs") {
+        std::string line;
+        for (size_t i = 0; i < t.size(); ++i) line += (i ? " " : "") + t[i];
+        return spurs::command(line);
+    }
     if (c == "deadeye") {  // deadeye [level 0-3] [sepia on|off] [marks on|off] [barrel on|off] [deg d] [pitch px] [shift x y]: the session, the state
         std::string line;
         for (size_t i = 0; i < t.size(); ++i) line += (i ? " " : "") + t[i];
@@ -905,6 +1023,7 @@ std::string execute(const std::vector<std::string>& t) {
         xr::rings_status(b, sizeof(b));
         return b;
     }
+    if (c == "strike") return strike::status();
     if (c == "sound") {  // the empty gun's click sound
         std::string line;
         for (size_t i = 0; i < t.size(); ++i) line += (i ? " " : "") + t[i];
@@ -1045,6 +1164,7 @@ std::string execute(const std::vector<std::string>& t) {
     // mirror, the XR frame end and the menu's desktop copy), not before them
     if (c == "grab" && t.size() >= 2) return frame_grab::grab(t[1], 3000, t.size() >= 3 && t[2] == "late");
     if (c == "grabdepth" && t.size() >= 2) return frame_grab::grab_depth(t[1]);
+    if (c == "texdump" && t.size() >= 3) return d3d::dump_textures(t[1], t[2]);
     if (c == "renderscale" && t.size() >= 2) {
         if (!render_settings::set_fixed_scale(std::strtof(t[1].c_str(), nullptr))) return "ERROR needs [Render] ForceAntiAliasing and 0 or 0.25..1";
         char st[256];
@@ -1367,6 +1487,7 @@ std::string execute(const std::vector<std::string>& t) {
         }
         return out;
     }
+    if (c == "move") return move_probe::command(t);
     if (c == "scope") return scope::command(t);  // (r55 item 11, [Scope]; "scope game": the run 29 spike's reads)
     if (c == "peek" && t.size() >= 2) {
         // peek <rva> [n]: n (<= 32) floats at RDR.exe+rva, read only after VirtualQuery shows them committed and readable
@@ -1396,6 +1517,20 @@ std::string execute(const std::vector<std::string>& t) {
                              static_cast<uint32_t>(parse_arg(t[4])));
         return "overriding";
     }
+    if (c == "trig" && t.size() >= 3) {
+        const uint32_t ms = static_cast<uint32_t>(parse_arg(t[2]));
+        if (t[1] == "lt") xinput::set_lt_override(ms);
+        else if (t[1] == "rt") xinput::set_rt_override(ms);
+        else return "ERROR trig lt|rt <ms>";
+        return "trigger " + t[1] + " held " + t[2] + " ms";
+    }
+    if (c == "tap" && t.size() >= 3) {
+        xinput::tap(static_cast<uint16_t>(parse_arg(t[1])), static_cast<uint32_t>(parse_arg(t[2])));
+        return "tapped";
+    }
+    if (c == "fps") return fps_move::command(t);
+    if (c == "climb") return climb::command(t);
+    if (c == "npcgrab") return npc_grab::command(t);
     if (c == "pad" && t.size() >= 3) {
         xinput::press(static_cast<uint16_t>(parse_arg(t[1])), static_cast<uint32_t>(parse_arg(t[2])));
         return "pressed";

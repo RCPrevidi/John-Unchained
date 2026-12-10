@@ -85,7 +85,7 @@ function Pick-Folder {
     return $null
 }
 
-Say "RDRVR installer ($Version)"
+Say "John Unchained installer ($Version)"
 Say ''
 if (-not $GameDir) { $GameDir = Find-Game }
 if (-not $GameDir) {
@@ -208,6 +208,12 @@ foreach ($f in $Leftovers) {
 foreach ($u in @(@{ s = 'uninstall.ps1'; d = 'RDRVR_uninstall.ps1' }, @{ s = 'Uninstall.cmd'; d = 'RDRVR_Uninstall.cmd' })) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $u.s) -Destination (Join-Path $GameDir $u.d) -Force
 }
+$dialExe = Join-Path $GameDir 'RDRVR_Converter\rdrvr_watch_dial.exe'
+if (Test-Path -LiteralPath $dialExe) {
+    $dialOut = & $dialExe $GameDir 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0) { Say '  made RDRVR_watch.bin (the pocket watch''s dial, from your own game files)' }
+    else { Say "  the pocket watch's dial was not made: $($dialOut.Trim()) (the watch shows no dial; run RDRVR_Converter\rdrvr_watch_dial.exe ""<game folder>"" to try again)" }
+}
 [pscustomobject]@{
     version     = $Version
     installedAt = (Get-Date).ToString('s')
@@ -216,7 +222,7 @@ foreach ($u in @(@{ s = 'uninstall.ps1'; d = 'RDRVR_uninstall.ps1' }, @{ s = 'Un
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $manifestPath -Encoding utf8
 
 Say ''
-Say "RDRVR $Version is installed."
+Say "John Unchained $Version is installed."
 try {
     $rt = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Khronos\OpenXR\1' -ErrorAction Stop).ActiveRuntime
     Say "OpenXR runtime: $rt"

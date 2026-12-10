@@ -3,370 +3,372 @@
 #       global = data address (no byte check). Expected bytes are taken from research\RDR.exe by
 #       tools\gen_anchors.py; never type them by hand. Source of each RVA in brackets.
 # --- RAGE viewport / scene (rdr-exe.md §3, research\dualview\)
-PreRender                func   0x1f3140
-VisibilityCaller         func   0x5c7920
-VisibilityBuild          func   0x5c2970
-BillboardCorners         func   0x87cc00   # (tree, viewport, direction, box min, max, corners x4): one billboard's quad
-BillboardDispatch        func   0x74a080   # (?, viewport): copies the viewport to 0x142c0cf60, starts the tree billboard generators
-ImposterDir              func   0x87ad90   # (mode, box min, max, out dir, out centre, out extent): a diffuse tree imposter's capture direction (ViewportCurrent +0x60, the camera's back row, pitch dead-zoned)
-RenderFrame              func   0x5c8720
-RenderThreadProc         func   0x5d9770
-RenderFrameSingle        func   0x5f4390
-ViewportCopy             func   0x115a50
-ViewportCopy2            func   0x394de0
-RenderCopySiteA          site   0x5c8e8c   5
-RenderCopySiteB          site   0x5c8e9f   5
-ViewportSetCurrent       func   0x130940
-ViewportPushGlobals      func   0x130e60
-ViewportRegenerate       func   0x1310f0
-ViewportPerspective      func   0x131ca0
-ViewportSetWindow        func   0x131990
-AaSetter                 func   0x5cfad0   # [graphics-options study] AA/upscaler/DRS setter {mode, framegen, dlss, fsr, sharpen, drs}
-ViewportSetCamera        func   0x132da0   # [ENGINE-NOTES 1.3] camera matrix -> +0x40/+0x140, View +0x180, cull planes, Regenerate
-SceneRender              func   0x5c36e0   # [ENGINE-NOTES 1.2] (renderer, viewport, camMtx): SetCamera, SetCurrent, phases
-SemWait                  func   0xebd8c0   # [R3] semaphore wait helper (handle at *p, timeout)
-SemRelease               func   0xebd830   # [R3] semaphore release helper (ReleaseSemaphore(*p, 1))
-SceneWaitReturn          site   0x5c38a2 5 # [R3] return address of SceneRender's wait on renderer+0x88 (frame data ready)
-SceneReleaseReturn       site   0x5c441b 5 # [R3] return address of SceneRender's release of renderer+0x68 (scene done)
+PreRender                func   0x1f34d0
+VisibilityCaller         func   0x5c7d00
+VisibilityBuild          func   0x5c2d30
+BillboardCorners         func   0x87c690
+BillboardDispatch        func   0x7498f0
+ImposterDir              func   0x87a820
+RenderFrame              func   0x5c8b00
+RenderThreadProc         func   0x5d9900
+RenderFrameSingle        func   0x5f45c0
+ViewportCopy             func   0x115ab0
+ViewportCopy2            func   0x395170
+RenderCopySiteA          site   0x5c926c 5
+RenderCopySiteB          site   0x5c927f 5
+ViewportSetCurrent       func   0x130980
+ViewportPushGlobals      func   0x130ea0
+ViewportRegenerate       func   0x131130
+ViewportPerspective      func   0x131ce0
+ViewportSetWindow        func   0x1319d0
+AaSetter                 func   0x5cfec0
+ViewportSetCamera        func   0x132de0
+SceneRender              func   0x5c3aa0
+SemWait                  func   0xebcf90
+SemRelease               func   0xebcf00
+SceneWaitReturn          site   0x5c3c62 5
+SceneReleaseReturn       site   0x5c4800 5
 # --- R3 per-eye post (post-chain study, ENGINE-NOTES item 6): called once more for the left eye between the passes
-PostParamsBuild          func   0x5e7a50   # (*0x142ac5110): copies the frame's post parameters into PostFx (CPU)
-RenderStateSet           func   0x147110   # (state, value)
-SunRays                  func   0x6cf170   # (sun, sun+0x2b0, 0): view-dependent, per eye
-DeferredFlush            func   0x15ee40   # ()
-UnbindTargets            func   0x157d70   # (*0x142ac0a28)
-RenderStateReset         func   0x147080   # ()
-SunObject                global 0x2ad1cc8
-PostParamsObject         global 0x2ac5110
-GrcContext               global 0x2ac0a28
-LumRingCount             global 0x241c678  # luminance ring cursor (advanced once per post run)
-LumRingX                 global 0x2c8acbc
-LumRingY                 global 0x2c8acc0
-CameraCutLatch           global 0x2c8acc5
-PostChangeLatch          global 0x2c43a72
-PostPrevViewStatic       global 0x5a494ca0 # function-static previous view matrix (0x40 bytes), written per post run
-SunFlag                  global 0x2ad1ca4
-FrameUiWaitReturn        site   0x5c8ef6 7 # return address of RenderFrame's wait on renderer+0x38 (main thread's UI data)
+PostParamsBuild          func   0x5e7be0
+RenderStateSet           func   0x147180
+SunRays                  func   0x6cf230
+DeferredFlush            func   0x15f0b0
+UnbindTargets            func   0x157dd0
+RenderStateReset         func   0x1470e0
+SunObject                global 0x2ac2c48
+PostParamsObject         global 0x2ab6090
+GrcContext               global 0x2ab19a8
+LumRingCount             global 0x240d648
+LumRingX                 global 0x2c7bc24
+LumRingY                 global 0x2c7bc28
+CameraCutLatch           global 0x2c7bc21
+PostChangeLatch          global 0x2c349f2
+PostPrevViewStatic       global 0x5a485c10
+SunFlag                  global 0x2ac2c24
+FrameUiWaitReturn        site   0x5c92d6 7
 # --- the single-pass probe's wait sites (research\sps\current.md 3.7; Ghidra 2026-10-10: each the return of a SemWait 0xebd8c0 call)
-FrameLockWaitReturnA     site   0x5c8b8c 7 # return address of RenderFrame's first wait on renderer+0x40 (before the scene)
-FrameLockWaitReturnB     site   0x5c96f5 7 # return address of its second wait on renderer+0x40 (after EndFrame, before the +0x18 release)
-FrameDataWaitReturn      site   0x5c8e77 7 # return address of RenderFrame's wait on renderer+0x80 (before the viewport copies)
-MainFrameWaitReturn      site   0x1f35b9 7 # return address of PreRender's wait on renderer+0x18 (the main thread waits for the render thread's frame)
-PlaybackWaitReturn       site   0xecfb0b 2 # return address of the playback loop's wait on recorder+0x108 (idle until a chunk is recorded)
+FrameLockWaitReturnA     site   0x5c8f6c 7
+FrameLockWaitReturnB     site   0x5c9ad5 7
+FrameDataWaitReturn      site   0x5c9257 7
+MainFrameWaitReturn      site   0x1f3949 7
+PlaybackWaitReturn       site   0xeceacb 2
 # --- the single-pass study step 2, the shared shadow passes (research\sps\measure.md; Ghidra 2026-10-10)
-CascadeRender            func   0x88df50   # (cascades, ?, light dir, ?, flag): clears the 3200^2 cascade map, fits each cascade to sm_Current (0x88ce10: a sphere about the current viewport's frustum slice, texel-snapped), draws it (vt+8); results kept in the cascade objects
-CascadeRenderReturn      site   0x5cb78c 3 # its call in FUN_1405cb640 (SceneRender's sun cascades; the other caller, FUN_1409e7f80, is another shadow object's)
-FacesRender              func   0x88a940   # (faces): the point lights' cube shadow faces, each drawn only if it meets sm_Current's six cull planes
-FacesRenderReturn        site   0x5cba63 7 # its call in FUN_1405cb810 (SceneRender's light faces)
-SpotRender               func   0x192e70   # (spot, ?, params): the spot light shadows; sm_Current's camera taken as the reference
-SpotRenderReturn         site   0x5cb5e9 7 # its call in FUN_1405cb400 (SceneRender's spot shadows)
-ReplayHead               site   0xecdd61 6 # ReplayChunk's loop head (mov eax,[rbp+10h]; nop; test eax,eax): replaced by [Render] PlaybackBatch
-ReplayDispatch           site   0xecdd8a 5 # its dispatch (dec eax; cmp eax,4Fh): entered with eax = the opcode, rdi = the packet
-PresentWrapper           func   0xf8b380   # the swap chain object's Present (vt+0x18; the object at D3dDeviceSingleton +0x48): the game's frame limiter (+0x9c the period in s, 0 none) yields until it has passed, then IDXGISwapChain::Present (+0xb8)
-UiWaitGate               global 0x2b66818  # RenderFrame waits on renderer+0x38 only while this qword is 0
-PauseGate                global 0x2b73e18  # RenderFrame's inline pause-menu block runs only while this qword is 0 ...
-PauseMenuState           global 0x2c45768  # ... and *(this)+0x34 is set
-PauseTint                global 0x2c8aca8  # the block's tint alpha
-MapOpen                  global 0x2ac50bb  # byte: the map screen open (1 from rdrMapLayer's OnActivate FUN_140621690 -> FUN_1405fba90 to OnDeactivate FUN_140621aa0 -> FUN_1405fc480; 0 in gameplay, the pause list, the satchel: tests/sim/r13_mapprobe.py)
-LetterboxClear           func   0x5bdd30 16 # (renderer): the letterbox bars' clear (renderer +0x6e0); called by FUN_1405cbfd0 right after the eye's depth pre-pass walk (single-pass stereo, stageVI-prepass.md)
-PrepassLetterboxCall     site   0x5cc32f 5 # that call (after the shadow object's vt+8 walk, before the collector passes): its return address marks the walk's end
-PrepassPreWalk           func   0x65a990 11 # (obj): called by FUN_1405cbfd0 right before the query counter reset and the eye's pre-pass walk (2026-10-14, [Stereo] PrepassUnionCull)
-PrepassPreWalkCall       site   0x5cc2ae 5 # that call: its return address (0x5cc2b3) is the walk's start; next: counter reset, then [shadow obj vt+8](obj, ViewportCurrent, 0, 1)
-HandleWorldView          global 0x2c371e8  # int: the shader global gWorldView's id (resolved by name in SetCurrent 0x130940): ShaderGlobalTable[id] = rage_matrices b1
-HandleViewInverse        global 0x2c371f0  # int: gViewInverse's id (b1)
-HandlePrevWorldVP        global 0x2c371f4  # int: gPrevWorldViewProjSingle's id (rage_prev_world)
-HandlePrevViewProj       global 0x2c44e78  # int: gPrevViewProj's id (rage_prev_proj; resolved in rdrvr_TaaGlobals 0x8721b0)
-HandleViewport           global 0x2c44e7c  # int: gViewport's id (rage_prev_world)
-PostRun                  func   0x86bff0   # PostFx vt+0x30 (postfx, 0): the whole chain (exposure hold wraps it)
-PostTail                 func   0x678710   # (PostFx), right after RenderFrame's post chain: last eye's capture point
+CascadeRender            func   0x88d9f0
+CascadeRenderReturn      site   0x5cbb6c 3
+FacesRender              func   0x88a3e0
+FacesRenderReturn        site   0x5cbe43 7
+SpotRender               func   0x193120
+SpotRenderReturn         site   0x5cb9c9 7
+ReplayHead               site   0xecd1b1 6
+ReplayDispatch           site   0xecd1da 5
+PresentWrapper           func   0xf84ac0
+UiWaitGate               global 0x2b57798
+PauseGate                global 0x2b64d98
+PauseMenuState           global 0x2c366c0
+PauseTint                global 0x2c7bc10
+MapOpen                  global 0x2ab603b
+LetterboxClear           func   0x5be0f0 16
+PrepassLetterboxCall     site   0x5cc71f 5
+PrepassPreWalk           func   0x65abf0 11
+PrepassPreWalkCall       site   0x5cc69e 5
+HandleWorldView          global 0x2c28168
+HandleViewInverse        global 0x2c28170
+HandlePrevWorldVP        global 0x2c28174
+HandlePrevViewProj       global 0x0
+HandleViewport           global 0x0
+PostRun                  func   0x86b970
+PostTail                 func   0x6789a0
 # --- R4a one exposure writer (R4 study, ENGINE-NOTES item 7)
-PostDrawPass             func   0x86a4f0   # (postfx, dst, src, technique, var, +9 stack args): one full-screen pass (lock dst, draw, unlock)
-AdaptDrawReturn          site   0x67a5e6 7 # return address of the chain's CalculateAdaptedLuminance pass (dst = PostFx+0x80)
+PostDrawPass             func   0x869e00
+AdaptDrawReturn          site   0x67a813 7
 # --- R4b particles simulated once (R4 study, ENGINE-NOTES item 7)
-RainUpdate               func   0x720960   # (): GPU rain step (ptxgpu, FUN_140a456b0) from the master camera; SceneRender only, when it rains
-RainDraw                 func   0x720dd0   # (rain 0x1422e4a30): camera-velocity smoother, then the per-eye draw (SceneRender or post chain)
-PfxCollisionMap          func   0x648c40   # (map): top-down depth view for particle collision; shifts prev <- cur per call
-RainSmoother             global 0x2c444b0  # 0x20 bytes: last master camera position (+0), smoothed velocity (+0x10)
-RainResetFlag            global 0x2ad1f74  # the smoother's reset flag (velocity zeroed while set)
+RainUpdate               func   0x720210
+RainDraw                 func   0x720630
+PfxCollisionMap          func   0x648ea0
+RainSmoother             global 0x2c35430
+RainResetFlag            global 0x2ac2eec
 # --- R4 god-ray history per eye (cycle 20's truth capture at noon)
-SunRayParamsInit         func   0x6ca6c0   # (params): defaults of a light's ray parameter block (stores only)
-SunRayTargets            func   0x6ca910   # (params, create): 2 "Optic render target"s + "God ray accumulation 0/1" (+0x20..+0x38)
+SunRayParamsInit         func   0x6ca8d0
+SunRayTargets            func   0x6cab20
 # --- R4 ped damage/wetness once per frame (cycle 20's running-game hair residue)
-PedDamageUpdate          func   0x5e1700   # (*0x142ac50f8): per-ped wetness, blood soak and splats integrated by dt; SceneRender 0x1405c3853
+PedDamageUpdate          func   0x5e1890
 # --- R4 native TAA per eye (research\native-taa-study.md): technique 2's bookkeeping plus a mod-issued TAAResolve
-AaSlot                   func   0x873e60   # (postfx, -, -, latch): the chain's AA slot; returns the post source (FullScreenCopy for 2)
-TaaUpdate                func   0x8728f0   # (postfx, vp, flag): jitter on the projection, prev camera, NDCToPrevNDC, PrevVP
-TaaJitterApply           func   0x132080   # (vp, jitter[2]): adds the jitter to the projection (additive)
-EffectSetVar             func   0x151020   # (*(eff+0x10), eff, handle, data, size, count): an effect constant
-EffectVarDirty           func   0x14b100   # (eff, handle-1): marks an effect texture variable changed
-DrawQuad                 func   0x167020   # (eff, x0, y0, x1, y1, z, u0, v0, u1, v1, color, technique): a full-screen quad
-RainTaaReturn            site   0x7215fc 7 # return address of the rain draw's FUN_1408728f0 call (flag 1, the rain's viewport copy)
-SceneRainReturn          site   0x5c42d1 5 # return address of SceneRender's rain draw call (technique < 4)
-RenderThreadId           global 0x22722e0  # the render thread's id (the effect stores reset the bound-state cache on it)
-BindCache                global 0x2ac1e60  # the render thread's bound-state cache (qword, 0 = stale)
-QuadColor                global 0x22fde4c  # the colour the engine's full-screen quads pass
-TargetFormatFlag         global 0x2b00f48  # FullScreenCopy's format choice: set -> 6, clear -> 7 (RGBA16F)
-DefaultTexture           global 0x2ac0af8  # the texture the engine leaves in a variable after a pass
+AaSlot                   func   0x8738c0
+TaaUpdate                func   0x872340
+TaaJitterApply           func   0x1320c0
+EffectSetVar             func   0x1510a0
+EffectVarDirty           func   0x14b170
+DrawQuad                 func   0x167290
+RainTaaReturn            site   0x720e6e 7
+SceneRainReturn          site   0x5c46b6 5
+RenderThreadId           global 0x22632e0
+BindCache                global 0x2ab2158
+QuadColor                global 0x22eee1c
+TargetFormatFlag         global 0x2af1ec8
+DefaultTexture           global 0x2ab1a78
 # --- R4 cloud shadows and sun visibility once per frame (cycle 22's drying residue; agent study)
-CloudScroll              func   0x886a30   # (scroll*, cloud params, noAdvance, textures): ScrollXZ += vel*dt/0.0333 unless noAdvance; al = clouds on
-SunVisEma                global 0x22e175c  # 2 floats smoothed per bucket callback (FUN_1405c1970): 0.7/0.3 and 0.95/0.05 of a per-frame flag
+CloudScroll              func   0x8864c0
+SunVisEma                global 0x22d272c
 # --- round 2 (headset): the screen overlays RenderFrame draws after the post chain, only for the second eye
-LensDrops                func   0x5ed4d0   # (pppElements, 0): spawns (shared RNG), fades and draws the rain and blood drops on the lens
-ScreenOverlayGate        global 0x2b67b58  # RenderFrame calls LensDrops only while this qword is 0
-RandomState              global 0x2afe0c8  # 8 bytes: the game's shared RNG state (LensDrops spawns from it)
-RsTwoValue               global 0x2ac0b68  # current values of render states 2, 7, 8 and 0xb (RenderFrame saves them round the overlays)
-RsSevenValue             global 0x2ac0b7c
-RsEightValue             global 0x2ac0b80
-RsElevenValue            global 0x2ac0b8c
+LensDrops                func   0x5ed6d0
+ScreenOverlayGate        global 0x2b58ad8
+RandomState              global 0x2aef048
+RsTwoValue               global 0x2ab1ae8
+RsSevenValue             global 0x2ab1afc
+RsEightValue             global 0x2ab1b00
+RsElevenValue            global 0x2ab1b0c
 # --- R3 split state (grass agent's study, ENGINE-NOTES item 6)
-ForestDraw               func   0x5a3020   # (forest, mode): 1 grass instances + gust shift, 0 composite + zero the counts
-LightsUpdate             func   0x62b480   # (lights), first in SceneRender: animated-light phases advance by dt
-ForestFrame              func   0x5a5c30   # (forest, renderer): adaptive forest factor from drained GPU timers
-GrassManager             global 0x2c8ab08  # counts at +0xb0c0 (runs) and +0xa0b8 (instances)
-GustWind                 global 0x23dc750  # 0x30 bytes: gust uniforms, prev (+0x10), cur (+0x20)
-ForestFactorGlobal       global 0x227ca18  # the adaptive forest factor as published by FUN_1405a5c30
-DrawVisList              func   0x641ac0   # (list, ctx, bucket masks*, int, 5 stack args): drawlog diagnostic only
-DrawMasksFn              func   0x706050 21 # prologue through sub rsp,0x748: the frame layout draw_masks.asm relies on
-DrawMaskRead1            site   0x7061f3 3 # the bucket masks' CMOVZ from a zero register (stack garbage survives when
-DrawMaskRead2            site   0x706215 3 #   the TLS slot +0x150 is set, as on the render thread): checked, not patched
-DrawMaskRead3            site   0x70623d 3
-DrawMaskRead4            site   0x70626f 4
-DrawMaskRead5            site   0x706838 4
-DrawMaskRead6            site   0x706870 4
-DrawMaskRead7            site   0x706da9 3
-DrawMaskRead8            site   0x706dd6 3
-ViewportSetWorldMtx      func   0x1329e0
+ForestDraw               func   0x5a33e0
+LightsUpdate             func   0x62b6e0
+ForestFrame              func   0x5a5ff0
+GrassManager             global 0x2c7ba68
+GustWind                 global 0x23cd720
+ForestFactorGlobal       global 0x226da14
+DrawVisList              func   0x641d20
+DrawMasksFn              func   0x7059f0 21
+DrawMaskRead1            site   0x705b93 3
+DrawMaskRead2            site   0x705bb5 3
+DrawMaskRead3            site   0x705bdd 3
+DrawMaskRead4            site   0x705c0f 4
+DrawMaskRead5            site   0x7061d8 4
+DrawMaskRead6            site   0x706210 4
+DrawMaskRead7            site   0x706749 3
+DrawMaskRead8            site   0x706776 3
+ViewportSetWorldMtx      func   0x132a20
 # --- TAA, post, upscalers (rdr-exe.md §2; TaaInit = TAA/DLSS/FSR init on resize, ENGINE-NOTES 1.6)
-TaaInit                  func   0x8721b0
-TaaSetup                 func   0x868150
-PostFxManager            func   0x869bd0
-DlssManager              func   0xfcfdd0
-DeviceInit               func   0xf74ca0
+TaaInit                  func   0x871c00
+TaaSetup                 func   0x867a40
+PostFxManager            func   0x869180
+DlssManager              global 0x0
+DeviceInit               func   0xf734b0
 # --- camera, UI, script (rdr-exe.md §3-4, ecosystem.md §3.2)
-CameraFovUpdate          func   0x378500
-CameraFovWriteSite       site   0x378572   2
-UiRender                 func   0x11a8f0
-ScrRegisterCommand       func   0x1e7140
-CameraFactoryGetCamera   func   0x3c43c0
-CrtEntry                 site   0xf4a2d8   5
+CameraFovUpdate          func   0x378890
+CameraFovWriteSite       site   0x378902 2
+UiRender                 func   0x11a950
+ScrRegisterCommand       func   0x1e74d0
+CameraFactoryGetCamera   func   0x3c4750
+CrtEntry                 site   0xf49278 5
 # --- globals
-RendererSingleton        global 0x2ac50d0
-ViewportCurrent          global 0x2ac0a10
-LensRainAmount           global 0x22e580c  # LensDrops: rain amount, > 0.1 sets ppp+0x2270
-LensTimers               global 0x2314d08  # LensDrops: d08 spawn scale, d18 - d10 the frame step
-CamManager               global 0x2c45738
-D3dDeviceSingleton       global 0x2893448
-WorldToScreenMatrix      global 0x2ac5088
-GlobalTimeScale          global 0x2314d84
-FrameCount               global 0x2899e30
-NativeTable              global 0x2b0d210
-ForestManager            global 0x2ac5038
-UiManager                global 0x2c45610
-PostFxSingleton          global 0x2ad2130
-ObjectsPool              global 0x2c45808
-ObjectsAlloc             global 0x2c823a8   # the objects pool's slot allocator (FUN_14058b830, from FUN_1402e9f80): +0 u16 count, +8 the slots (ObjectsPool's), a slot's +0xa u16 nonzero = free
+RendererSingleton        global 0x2ab6048
+ViewportCurrent          global 0x2ab1990
+LensRainAmount           global 0x22d67dc
+LensTimers               global 0x2305cd8
+CamManager               global 0x2c366d0
+D3dDeviceSingleton       global 0x28843c8
+WorldToScreenMatrix      global 0x2ab6000
+GlobalTimeScale          global 0x2305d54
+FrameCount               global 0x0
+NativeTable              global 0x2afe190
+ForestManager            global 0x2ab5fb8
+UiManager                global 0x2c36590
+PostFxSingleton          global 0x2ac30b0
+ObjectsPool              global 0x2c36778
+ObjectsAlloc             global 0x2c73310
 # --- G-C body (ENGINE-NOTES "Head and hat hidden")
-DrawVisEntity            func   0x640120   # (ctx, entity record, pass, bucket, ...): record [0x10] drawable, [0x12] grmMatrixSet
-ActorPool                global 0x2c457f8
+DrawVisEntity            func   0x640380
+ActorPool                global 0x2c36768
 # --- the automatic holster (ENGINE-NOTES "Automatic holster")
-AimPoseOpVtbl            global 0x1d4c1b8   # the aim-pose op's vtable (update FUN_140d487d0); op +0x28 the context, ctx +0x30 the ped
-TransOpUpdate            func   0x599d50   # transition op update (op) -> bool: def +0x30 condition list; triggered at op +0x24
-TransOpExit              func   0x599e40   # transition op exit (op): sets node +0xe1 and queues op +0x18 (the node then ends)
-WeaponOpStart            func   0xd46e20   # weapon op start (op): def +0x2c holster/draw; def +8 its start time in the node
-PlayerWeaponUpdate       func   0x34cae0   # (player info, mode): weapon controller; state +0x504, countdown +0x3e0 -> put away
-DrawTimeReset            global 0x2b24a58   # float: the countdown's reset value (set from the tuning at load)
+AimPoseOpVtbl            global 0x1d3e8f8
+TransOpUpdate            func   0x59a100
+TransOpExit              func   0x59a1f0
+WeaponOpStart            func   0xd46a40
+PlayerWeaponUpdate       func   0x34ce70
+DrawTimeReset            global 0x2b159d8
 # --- G-C shots from the barrel (research\gc-aim.md, ENGINE-NOTES item 1)
-AimRay                   func   0x396b50   # (targeting, out 4x4 rows a b c d, yaw/pitch) -> out: the reticle ray from the gameplay camera
-FireTrigger              func   0x3480a0   # (player info, weapon manager): fires only while channel 0's camera is the gameplay camera
-PlayerAimUpdate          func   0x3461c0   # (player info): its aim update; tells the aim's target it is aimed at (FUN_140b1ddc0) only while the reticle's alpha (+0x410 -> +0x10) > 0
-SoftLockSelect           func   0x34ba30   # (player info, ped): stores the soft-lock tuning at T +0x57c0 (T = actor +0xb8)
-ProjectileLaunch         func   0x3237a0   # (p, mtx, type, vel, owner handle, launch pos, flags, c, f, visual offset): every gun projectile
-ProjectileSpawn          func   0x302a50   # (W, first projectile, count r8d, pellet matrices, speed [rsp+0x20], unused, no-bloom byte, seed, turret byte): one shot's projectiles; the bloom and the pellet directions (research\run3\accuracy.md)
+AimRay                   func   0x396ee0
+FireTrigger              func   0x348430
+PlayerAimUpdate          func   0x346550
+SoftLockSelect           func   0x34bdc0
+ProjectileLaunch         func   0x323b30
+ProjectileSpawn          func   0x302de0
 # --- round 13: the close-range execution on the fire trigger (research\round13\execution-block.md)
-ExecGate                 site   0xadebe0 8 # FUN_140adebe0 (phys) -> bool: a leaf with no .pdata entry; false skips the shot request's execution scan
-ExecGateRet              site   0xd1fa19 8 # its return address in FUN_140d1f960 (the shot request), inside the local player's branch
-ArmBlock                 func   0xd1e640   # FUN_140d1e640(G): the arm block, the game's "gun against a wall" (run 7 item 1e): a sweep from John's shoulder toward the target point; a hit sets G +0x400 = 1, reason G +0x410 = 2
+ExecGate                 site   0xade810 8
+ExecGateRet              site   0xd1f639 8
+ArmBlock                 func   0xd1e260
 # --- run 7 item 2: the gun-butt melee (research\round13\gun-melee.md 3, 5.4; Ghidra 2026-10-08)
-ActorHit                 func   0xae1760   # FUN_140ae1760(actor, DamageInfo*): the actor takes a hit (its AI's attacker memory, KO points or health, the hit record its action tree reacts to, the hit event); the fist melee FUN_140d007f0 and KILL_ACTOR_WITH_KILLER's FUN_140ad1f60 call it
-GameTime                 global 0x2314d3c  # float: the game's clock (s) the melee stamps its DamageInfo with (info +0x90, FUN_140d007f0 0x140d01ab6) and FUN_140ae1760 its AI records
+ActorHit                 func   0xae1390
+GameTime                 global 0x2305d0c
 # --- 2026-10-29, [Hands] OffHandItems stage B (research\run28\offhand_items.md 3.2; capstone, Ghidra offline)
-FireProjectileCore       func   0x3ba970   # FUN_1403ba970(actor-pool handle ecx, const char* weapon name, float spread xmm2, Vector3* origin r9, Vector3* target [rsp+0x20]): FIRE_PROJECTILE's core (its handler 0x1403becb0); the named weapon's info by the name map, [[[info +0x30] +0x60]] +0x70 its first fire entry's projectile (+0x60 and [+0x60] unchecked), a projectile from the shared pool 0x142b1d8a0, FUN_140320180, the launch FUN_1403237a0 (weapon type 0, 650 m/s)
-WeaponInfoTree           global 0x2b1d398  # the weapon-info tree's root (node +8 the eWeapon, +0x18 lower, +0x20 higher, +0 the entry; entry +0x20 the weapon info: +0x1b8 a word, set when +0x1ba holds the internal name), as GET_WEAPON_INTERNAL_NAME's handler 0x1402d8d70 walks it
-WeaponNameMapOwner       global 0x2c82388  # [it] +0x10: the weapon infos' name map FUN_1403ba970 looks a name up in (FUN_140590540: buckets [+0x18], their count u32 +0x10, the ELF hash; node +0 the key, +8 the info, +0x10 the next)
+FireProjectileCore       func   0x3bad00
+WeaponInfoTree           global 0x2b0e318
+WeaponNameMapOwner       global 0x2c732e0
 # --- DLSS per eye (research\run6\dlss.md H2-H5; Ghidra, 2026-10-07)
-DeferredAppend           site   0xecc9b0 10 # FUN_140ecc9b0 (recorder, fn, data, size): the deferred recorders' vt+0x2d8, a callback for the playback thread (the data copied)
-DlssEvalCallback         site   0xfced10 5 # the DLSS evaluate callback: mov rdx,rcx; xor ecx,ecx; jmp FUN_140fcf6b0 (slSetTag, slEvaluateFeature on 0x142260478)
-DlssConstsCallback       site   0xfced20 7 # the DLSS constants callback: slSetConstants(0x142aac640, [0x142aac808], 0x142aac810)
-SlSetTagThunk            site   0x100a3c6 6 # jmp [0x14104d038]
-SlSetConstantsThunk      site   0x100a3cc 6 # jmp [0x14104d030]
-SlFreeResourcesThunk     site   0x100a3d8 6 # jmp [0x14104d060]
-SlEvaluateThunk          site   0x100a3de 6 # jmp [0x14104d020]
-SlSetTagSlot             global 0x104d038   # the import slots the thunks jump through (filled at run time: the exe's imports are packed)
-SlSetConstantsSlot       global 0x104d030
-SlFreeResourcesSlot      global 0x104d060
-SlEvaluateSlot           global 0x104d020
-DlssSetOptionsPtr        global 0x2aac5f8   # slDLSSSetOptions, cached by FUN_140fd0dc0 from slGetFeatureFunction (fetched while null)
-DlssConstantsStatic      global 0x2aac640   # sl::Constants written by FUN_140fd1090 each post run (0x1c8 bytes)
-DlssTokenStatic          global 0x2aac808   # its sl::FrameToken*
-DlssEvalViewportStatic   global 0x2260478   # the evaluate's sl::ViewportHandle copy (the game's DLSS +0x10)
-PlayerInfo               global 0x22daf30   # the local player info (X): +0x5ec the actor handle, +0x410 the aim/zoom/Dead Eye state
+DeferredAppend           site   0xecbe00 10
+DlssEvalCallback         site   0xfc2210 5
+DlssConstsCallback       site   0xfc2220 7
+SlSetTagThunk            site   0xffd6a6 6
+SlSetConstantsThunk      site   0xffd6ac 6
+SlFreeResourcesThunk     site   0xffd6b8 6
+SlEvaluateThunk          site   0xffd6be 6
+SlSetTagSlot             global 0x1040000
+SlSetConstantsSlot       global 0x103ffd8
+SlFreeResourcesSlot      global 0x1040030
+SlEvaluateSlot           global 0x1040028
+DlssSetOptionsPtr        global 0x2a9d538
+DlssConstantsStatic      global 0x2a9d580
+DlssTokenStatic          global 0x2a9d748
+DlssEvalViewportStatic   global 0x2251478
+PlayerInfo               global 0x22cbf00
 # --- G-C hand reload (research\gc-weapons.md 3, ENGINE-NOTES item 4)
-ReloadRequest            func   0xd1dde0   # (gun controller G) -> 1 when a reload starts (G +0x5d4 bit 0x40, WI +0x9b6); G +8 ped, ped +0x10 actor
-ReloadAfterShotRet       site   0xd1ba6f 5 # its return address in FUN_140d198f0: the automatic reload after the last round
-ReloadOnDrawRet          site   0xd198c1 5 # its return address in FUN_140d19760: an empty gun drawn with spare rounds
-ReloadCommandRet         site   0xb633da 5 # its return address in FUN_140b630d0: the weapon command's bit (P +0x248: button, empty trigger)
-OutOfAmmoSwitch          func   0x340480   # (weapon manager) -> 1 when it switched to another weapon with ammo ("PLAYER_OUT_OF_AMMO")
+ReloadRequest            func   0xd1da00
+ReloadAfterShotRet       site   0xd1b68f 5
+ReloadOnDrawRet          site   0xd194e1 5
+ReloadCommandRet         site   0xb6300a 5
+OutOfAmmoSwitch          func   0x340810
 # --- the forearms mode's sliver (round 7; ENGINE-NOTES round 7 follow-ups): cloth flutter off for hidden parts
-SetShaderGlobal          func   0x1490a0   # (id, src, count, type): copies into the global's cbuffer at its +0x18 (mapped by 0xec8bd0 when 0); type 5 = float4; DrawVisEntity sets the entity fade with it (0x6406bd)
-ShaderGlobalTable        global 0x2b01e40  # 16 bytes per global id: the cbuffer, then the int byte offset at +8
-WindParamsId             global 0x2c0347c  # the WindParams global's id (FUN_1405b3640); gWindParams = (time, wind x 0.03, 5, 6) each frame (FUN_1406b1480)
+SetShaderGlobal          func   0x149120
+ShaderGlobalTable        global 0x2af2dc0
+WindParamsId             global 0x2bf43fc
 # --- the gun in hand culled at the game's hand (round 7: "the gun turns invisible now and then")
-LassoRopeDraw            func   0x369370   # the lasso's draw (its handler table 0x141c936a8): the rope's textures (DAT_142ac4818/4820), then FUN_1409e2b90 (the rope's LOD, then the points' draw)
-RopePointsDraw           func   0x9e26e0   # (lod, camera, model, points, lod data, ..): the rope's points (16 bytes each, the count at +0x800) copied into the draw's constants
-ObjectSetMatrix          func   0x2191c0   # (object, matrix): the object's vtable +0xb8 (its matrix), then FUN_1402eaa00; every object
-GunPropPlaceRet          site   0x2ff10d 7 # its return address in FUN_1402fe6d0: the held item's prop placed at W +0x80 (rdx)
+LassoRopeDraw            func   0x369700
+RopePointsDraw           func   0x9e2130
+ObjectSetMatrix          func   0x219550
+GunPropPlaceRet          site   0x2ff49d 7
 # --- dual wield (run 3 item 5, research\run3\dualwield.md): a second gun from another equip slot in the free hand
-WeaponTick               func   0x31a260   # (): every weapon object W (list DAT_142b1fe88): the aimer (W +0x188 bit 2), the fire timelines (W +0x120 bit 0: the ammo cost, the projectiles), the gunshot (bit 3)
-ScriptThreadCurrent      global 0x2c3f3b8  # the running script thread (null outside a script tick): LOCATE_PHYSINST_* read its +0x38 unchecked (research\run3\handphysics.md 6.9); the plugin's guard
-ScriptRefPool            global 0x2ac4550  # the scripts' object-reference node pool (1024 nodes): its free count at +0x20; each prop LOCATE returns pins one for the session
-GunItemVtbl              global 0x1c9c720  # the gun items' vtable (FUN_140358a40's): slot 6 (+0x30) the trigger FUN_1403b4660(item) -> 1 fired, 0 refused (empty, the trigger not released, the fire interval)
+WeaponTick               func   0x31a5f0
+ScriptThreadCurrent      global 0x2c30338
+ScriptRefPool            global 0x2ab54d0
+GunItemVtbl              global 0x1c8e068
 # --- the forearms mode's sliver, round 8 (float rounding of the collapsed points at the world's coordinates)
-ThrowPhase               func   0xcf0150   # (ped) -> the throw clip's phase: the clip player's time (+0x38 of [[ped +0x320] +0x10]) / its length
-ThrowStart               func   0xd152d0   # (G, clip, release phase, rate, phase in, phase out, draw-model phase, focus) -> 1: AimDoThrowTrack's start (G +0x558 the release phase, +0x55c the rate; state 13)
-MeleeTrackStart          func   0xd54900   # MeleeAnimationTrack's start (self): an attack (def +0x18 == 0) sets M = [[ped +0xaa8] +0x80] +0x11c / +0x120, the strike's start and end phases
-RecorderDraw             func   0xecd690   # (recorder, topology, index count): records draw packet 0x2c, replayed by RenderThread as DrawIndexedInstanced(count, 1, 0, 0, 0); the recorder's vtable +0x190 (research\run3\deferred_draw.md)
-RecorderDrawAt           func   0xecd4f0   # (recorder, topology, start, count, base vertex): records packet 0x2b, replayed as DrawIndexedInstanced(count, 1, start, base, 0); vtable +0x188
-RecorderVtbl             global 0x105abb8  # the draw recorder's vtable (FUN_140eca8e0's): TLS +0x30 on the recording threads (the game's own D3D thread mode)
+ThrowPhase               func   0xcefd70
+ThrowStart               func   0xd14ef0
+MeleeTrackStart          func   0xd54520
+RecorderDraw             func   0xeccae0
+RecorderDrawAt           func   0xecc940
+RecorderVtbl             global 0x104d808
 # --- run 19 item 2 (research\run19\velocity.md section 4): [Stereo] PrepassCutVelocity, test only, optional
-VelocityPass             func   0x873920 16 # FUN_140873920(postfx): GenerateVelocityBuffer (a .pdata function, its one caller SceneRender 0x1405c3e74, once a pass): technique 2-5, motion blur +0x5a4 or an upscaler; binds +0x3f0 with +0xf8, a full-screen DrawQuad on rdr2_taa (+0x128), NDCToPrevNDC its variable +0x3c4
-RecorderStamp            global 0x2893480  # DAT_142893480: the recorder's CB stamp (FUN_140ec5fb0 bumps it); a CB's commit FUN_140ecc150 uploads only when its +0x24 differs, else binds its +0x28
+VelocityPass             func   0x873370 16
+RecorderStamp            global 0x2884400
 # --- run 19 item 2 (research\run19\instprev.md section 4; Ghidra 2026-10-21): [Stereo] PrepassInstPrevMirror, test only, optional
-PassBind                 func   0x1514d0   # FUN_1401514d0(pass, vs, ps, ?, ?): the pass bind; rmcInstDrawModel 0x87d950 calls it at 0x14087de0e between its publish (c38 set) and the draw's commit
-InstPrevWvp              func   0x132640   # FUN_140132640(vp, out, W): an instance's previous WVP, (W - (vp+0x70 & mask)) x vp+0x200 (no-op unless vp+0x371); called, never hooked
-InstBufCur               global 0x2ac0a20  # DAT_142ac0a20: the instanced draw's current-matrix object (FUN_140159fc0, frame arena)
-InstBufPrev              global 0x2ac0a18  # DAT_142ac0a18: its previous-matrix object (+0x00 n, +0x28 layout, +0x88 CB, +0x140 storage)
-ExtraCbInstMtx           global 0x2ac0c48  # DAT_142ac0c48: rage_instancemtx's CB for the draw (object +0x88), zeroed after the draw
-ExtraCbInstMtxPrev       global 0x2ac0c38  # DAT_142ac0c38: rage_instancemtxprev's CB for the draw (object +0x88), zeroed after the draw
+PassBind                 func   0x151530
+InstPrevWvp              func   0x132680
+InstBufCur               global 0x2ab19a0
+InstBufPrev              global 0x2ab1998
+ExtraCbInstMtx           global 0x0
+ExtraCbInstMtxPrev       global 0x2ab1bd0
 # --- run 18 item 4 (P2, research\run18\p2.md sections 2, 3, 8): [Stereo] RecorderReemit / PrepassRecordSkip, test only, optional
-RecReemitState           func   0xec7090 20 # FUN_140ec7090(ctx): the record side's re-emit from the ctx (targets x2, depth-stencil, viewport, scissor, program, IB, PSO, IA); ctx +0x120 = 0
-CbCommitted              global 0x2ac0b5f  # DAT_142ac0b5f: the bound pass's CB tables committed (zeroed by every pass bind and the unbind FUN_140151430)
-PassCurrent              global 0x2ac1e68  # DAT_142ac1e68: the current shader pass (0 after the unbind FUN_140151430; BindCache 0x2ac1e60 the persistent one)
-CbList                   global 0x2ac0c58  # DAT_142ac0c58: the bound pass's VS CB list (FUN_14014a770 reads its +0x40; zeroed by the unbind FUN_140151430): the skip's repair clears CbCommitted only with it set
-DrawModelGeometry        func   0x167720   # (shader, model, geometry index, matrix set, ?, byte): one geometry's passes (FUN_1401672d0 begin, the geometry's vtable +8 draw, FUN_1400bfa10 end); FUN_14087f2a0 calls it per geometry of a drawable's model
-MuzzleFxMatrix           func   0x301680   # (W, &matrix ptr, &local): the muzzle flash's followed matrix (FUN_1406b6280 keeps the pointer at fx +0x170): the prop's muzzle bone, else W +0x80 (run 4 item 3: the copy's flash)
-IdleFxMatrixRet          site   0x6b84cb 8 # its return address in FUN_1406b8440 (the held weapon's idle effect: the fire bottle's flame, the torch's; research run 28): FUN_140301680's pointer becomes the effect's followed matrix (fx +0x170) when it is created
+RecReemitState           func   0xec64e0 20
+CbCommitted              global 0x2ab1ad6
+PassCurrent              global 0x2ab2de8
+CbList                   global 0x2ab1bb0
+DrawModelGeometry        func   0x167990
+MuzzleFxMatrix           func   0x301a10
+IdleFxMatrixRet          site   0x6b86db 8
 # --- 2026-10-29, [Hands] OffHandTorchLit (research\run28\torch_second_gun.md way (d'); capstone this session)
-IdleFxStart              func   0x6b8440   # FUN_1406b8440(unused rcx, W rdx, const float* offset r8, const float* rot r9): the held weapon's idle effect (RMPTFX def [[W +0x28] +0x3b8] +0x78, [W +0x28] unchecked), found or made keyed by W (FUN_140726b10 on 0x1422e61b8: asked each tick to live); FUN_140304120's default case (the torch, 33) calls it at 0x140304464 (its arguments loaded at 0x140304453-0x14030445d) with the two globals below
-IdleFxOffset             global 0x2c370c0  # the float[3] offset FUN_140304120 passes FUN_1406b8440 for the torch (r8, lea at 0x14030445d)
-IdleFxRot                global 0x22a4650  # the rotation FUN_140304120 passes FUN_1406b8440 for the torch (r9, lea at 0x140304453)
-DeadEyeUpdate            func   0x348980   # (player info): the Dead Eye state machine, each frame on the game thread: +0x3bd multilock (level 2+), +0x3be bit 1 auto-paint (level 2) else the paint button (level 3) (research run 28)
-PppDirtyPtr              global 0x2ac5118   # a pointer to the post-process presets' dirty bytes: [0] the sky update copies the active preset again, [1] reloads every preset from disk (research run 28)
+IdleFxStart              func   0x6b8650
+IdleFxOffset             global 0x2c28040
+IdleFxRot                global 0x2295650
+DeadEyeUpdate            func   0x348d10
+PppDirtyPtr              global 0x2ab6098
 # --- run 7 item 4: eyes in the headset's own shape (research\run7\eye-shape.md 7; Ghidra 2026-10-08, every func a .pdata entry)
-DrsSubregion             func   0x5c26a0   # FUN_1405c26a0(renderer, W, H): renderer +0x554/+0x558 = round(+0x550 x W, H), then SetSize (used, used, W, H) on the render class (renderer +0x540/+0x548, the lighting +0x878, PostFxSetSizes, the shadow collector, the grass, ExtraSceneTarget)
-DrsController            func   0x5c7d80   # FUN_1405c7d80(renderer): once a frame (RenderFrame 0x1405c88b2, render thread): clears the RTs' +0x2c dirty bytes, then DrsSubregion when the scale or the technique changed
-PostFxSetSizes           func   0x868700   # FUN_140868700(postfx, rw, rh, ow, oh): FullScreenCopy, velocity, reactivity and (FXAA) FXAATarget at (rw, rh); the Post FXAA Target, the bloom chain at (ow, oh); QualityRcpFrame 1/(rw, rh)
-GrassSetSize             func   0x9e4eb0   # FUN_1409e4eb0(grass, rw, rh, W, H): the grass manager's +0xb130/+0xb128 RTs
-RtSetSize                func   0x1557d0   # FUN_1401557d0(rt, usedW, usedH, allocW, allocH, fmt): the RT class's vt+0xe0 (logical size at +0xb0/+0xb2); checked, never hooked
-RtVtbl                   global 0x1c70f68  # the RT class's vtable (FUN_1401559b0): +0x38/+0x40 the logical width/height (FUN_140154220/230), +0xe0 RtSetSize; the name at RT +0x60
-ScreenWidth              global 0x22722d4  # the screen width (main thread's), DrsSubregion's W
-ScreenWidthRT            global 0x22722d8  # its render-thread copy (a lock sets it to the bound target's logical width)
-ScreenHeight             global 0x22722cc  # the screen height (main thread's), DrsSubregion's H
-ScreenHeightRT           global 0x22722d0  # its render-thread copy
+DrsSubregion             func   0x5c2a60
+DrsController            func   0x5c8160
+PostFxSetSizes           func   0x867ff0
+GrassSetSize             func   0x9e4930
+RtSetSize                func   0x155830
+RtVtbl                   global 0x1c627b8
+ScreenWidth              global 0x22632d4
+ScreenWidthRT            global 0x22632d8
+ScreenHeight             global 0x22632cc
+ScreenHeightRT           global 0x22632d0
 # --- [Render] RenderResolution (the render resolution study, 2026-10-08; render_res.h)
-SysParamWidth            global 0x22bdc48  # the sysParam "width"'s value (a string), read only by the device init FUN_14012e420 (0x14012e511, strtol) over the xml's size
-SysParamHeight           global 0x22bdc80  # the sysParam "height"'s value (read at 0x14012e533)
-SysParamWindowed         global 0x22ca2b0  # the sysParam "windowed"'s value ("[grcore] Force windowed mode"): non-null makes the device init (0x14012e56e) write GraphicsOptions +0 Fullscreen 0
-SysParamFullscreen       global 0x22ca2e8  # the sysParam "fullscreen"'s value ("[grcore] Force fullscreen mode", 0x14012e579): Fullscreen 1 (after windowed's)
-GraphicsOptions          global 0x22ca340  # rage__GraphicsOptions (graphicsOptions.xml): +0 Fullscreen (u8), +1 Monitor, +4 ResolutionX, +8 ResolutionY
-WindowSizeW              global 0x225b088  # the client width FUN_140ec38b0 creates the window at (FUN_140ebfa60 sets it from the boot size, 0x14012e642)
-WindowSizeH              global 0x225b08c  # its height
-WindowCreate             func   0xec3770   # (1, fullscreen, ?, ?): the grcWindow made (FUN_140ec38b0 reads WindowSizeW/H); its only caller 0x14012e65d
-BootDeviceInit           func   0x12e420   # the boot device init FUN_14012e420 (main thread; its only caller 0x1401ef134 passes r8): RenderThreadId written at its entry, the sysParams read, then WindowCreate and the device. [Launcher] ShowAtStart holds the game here until the launcher closes (launcher_start.cpp)
-OptionsSave              func   0x158be0   # (): graphicsOptions.xml written from GraphicsOptions (the Graphics menu's applies, ApplyAll at boot)
-EnumDisplaySettingsSlot  global 0x104c870  # RDR.exe's import slot of user32!EnumDisplaySettingsW (the mode list FUN_140f8b9c0 calls through it)
-ModeListRetNext          site   0xf8bc08 8 # the return address of the mode list's next-mode call (EnumDisplaySettingsW(device, i, &mode), i >= 1)
-LightingManager          global 0x2ad1ce0  # +0x878 its RT (resized while +0x9c80 is set)
-ShadowCollectorOwner     global 0x2ad2150  # +0x40 "Shadow Collector", +0x48 "Shadow Collector Depth Buffer" (the main scene depth)
-GrassEnabled             global 0x2ac5128  # DrsSubregion resizes the grass targets while this is non-zero
-ExtraSceneTarget         global 0x2ac5050  # an RT pointer (null-checked) DrsSubregion resizes with the render class
+SysParamWidth            global 0x22aec10
+SysParamHeight           global 0x22aec48
+SysParamWindowed         global 0x22bb278
+SysParamFullscreen       global 0x22bb2b0
+GraphicsOptions          global 0x22bb300
+WindowSizeW              global 0x224c088
+WindowSizeH              global 0x224c08c
+WindowCreate             func   0xec2b40
+BootDeviceInit           func   0x12e490
+OptionsSave              func   0x158c40
+EnumDisplaySettingsSlot  global 0x103f898
+ModeListRetNext          site   0xf850f8 8
+LightingManager          global 0x2ac2c60
+ShadowCollectorOwner     global 0x2ac30d0
+GrassEnabled             global 0x2ab60a8
+ExtraSceneTarget         global 0x2ab5fe0
 # --- run 7: the hang detector's recorder dump ([Debug] HangRecorderDump; research\run7\freeze.md 5; every func a .pdata entry)
-ReplayChunk              func   0xecdd30   # the playback thread's replay of a chunk (FUN_140ecdd30; its count == 0 spin at 0x140ecdd70): at a hang, Rbp the chunk, [R14] the read offset, Rsi the immediate context
-PlaybackLoop             func   0xecfad0   # "RenderThread", the D3D12 playback loop (FUN_140ecfad0, made in DeviceInit): Rbp the recorder, Rbx the chunk
-RecorderWaitDone         func   0xecfd80   # the recorder's wait for the finished chunk (MsgWaitForMultipleObjects on recorder +0xd0, then FUN_140ecea30): Rdi the recorder
-RecorderEndFrame         func   0xecda50   # the recorder's EndFrame (vtable +0x28): packet 2 (the immediate context's EndFrame), packet 0x50, then RecorderWaitDone
-ImmCtxVtbl               global 0x1094568  # the immediate context's vtable (the playback side; D3dDeviceSingleton +0x50 -> +0x128)
+ReplayChunk              func   0xecd180
+PlaybackLoop             func   0xecea90
+RecorderWaitDone         func   0xeced40
+RecorderEndFrame         func   0xeccea0
+ImmCtxVtbl               global 0x1085f80
 # --- run 10 items 8c and 8d: motion blur and the heat haze (research\run10\motionblur-heathaze.md)
-MotionBlurSetter         site   0x5d2ac0 32 # the motion blur option's setter (vt+0x68): PostFx+0x5a4 = (style 2), +0xe1c = (style 1); the bytes prove both offsets
-MiragerDownsample        func   0x678b00 # PostFx vt+0x98 (postfx): the post chain's first downsample, through the Mirager shader when PostFx+0xe48 (the HeatShimmer strength) > 0.15; the first reader of +0xe48 in the chain
+MotionBlurSetter         site   0x5d2e40 32
+MiragerDownsample        func   0x678d90
+ScriptUseContexts        global 0x2ab57b8
+PostChain                func   0x6793e0
 # --- 2026-10-12: the audio listeners (research/run12/audio.md)
-AudioUpdateListeners     func   0xde1e60 # (camMtx: the update side's camera, [[CamManager]+8]+0x1d0): the panning listener 0x142c34bf0 (a copy), the volume one 0x142c34bb0, the environment's position; from the main frame (0x1f5954)
-AudioOutputMatrix        func   0xf6baa0 # (voice, send, out): a voice's XAudio2 output matrix from its send's 8 gains (+0x68 sends, 0x28 each: the voice +0, the gains +8, FL FR C LFE BL BR SL SR); a mono voice keeps only the first dst channels (stereo: FL FR, the rear dropped)
+AudioUpdateListeners     func   0xde1a30
+AudioOutputMatrix        func   0xf6a880
 # --- 2026-10-21: the game's focus (research/run16/focus.md): [Debug] BackgroundFocus, test only (the bench's no-focus cycles)
-WindowVtblIsActive       global 0x105a530 # the game window's vtable 0x14105a448, slot +0xe8 (IsActive): holds WindowIsActive
-WindowIsActive           site   0x100df0 8 # the shared getter movzx eax,[rcx+0xad]; ret (+0xad: written only by WM_ACTIVATEAPP, 0x140ec4d8e); never patched
-PadFocusGateCall         site   0xee7f13 8 # FUN_140ee7e20 (the pad update): call [rdx+0xe8]; test al: inactive skips the XInput poll (returns to +6)
-FocusPauseCall           site   0x1f5868 8 # FUN_1401f5820 (the frame update): call [..+0xe8]: inactive opens the pause menu with bFocusPaused (returns to +6)
+WindowVtblIsActive       global 0x104d180
+WindowIsActive           site   0x100e50 8
+PadFocusGateCall         site   0xee6ed3 8
+FocusPauseCall           site   0x1f5bf8 8
 # --- run 20 item 5: [Stereo] PrepassEye2Collector (research/run20/p3-textures.md section 5; test only, all three optional)
-DirCollector             func   0x6e58a0   # FUN_1406e58a0(lighting, viewport, r8 unused, r9b the cloud flag, [rsp+0x28] char, [rsp+0x30] unused, [rsp+0x38] the cascade count): segment a's directional collector term (PS_DirectionalShadowWithoutClouds); callers 0x5cbfd0 and 0x5cbad0
-DirCollectorCall         site   0x5cc54d 5 # 0x5cbfd0's call of it (return 0x5cc552): after the cloud flag (0x886a30) and the cascades' globals, the collector locked with the depth (0x5cc395)
-LightStencilRef          global 0x2ad1cdc  # DAT_142ad1cdc (4 bytes): the lighting's stencil reference, set into state 0x19 and zeroed by 0x6e58a0's interior branch (0x1406e5ce3)
+DirCollector             global 0x0
+DirCollectorCall         site   0x5cc93d 5
+LightStencilRef          global 0x2ac2c5c
 # --- run 21 item 5: [Stereo] PrepassEye2Light (research/run21/p3-light.md section 3; test only, all optional)
-LightFrontHalf           func   0x6e0450   # FUN_1406e0450(lighting, cull view): segment b, the lights into the Light Buffer (0x6e0280 the lists from the cull view and ViewportCurrent; Lock(0, LB, depth) in 0x6e1b60; the +0x5400 copy at its tail); one caller
-LightFrontHalfCall       site   0x5c3e48 5 # SceneRender's call of it (return 0x5c3e4d): lighting = *DAT_142ad1ce0, the cull view at SceneRender's [RBP-0x70]
-CullViewCtor             func   0x191920   # FUN_140191920(cv): the cull view's constructor (0x328 B; base 0x191600); no destructor (SceneRender 0x5c3dd3)
-BuildCullView            func   0x8604a0   # FUN_1408604a0(cv, vp, vp + 0x40): the cull view from a viewport (window, near/far, planes at cv +0x1c0); SceneRender 0x5c3de3
-LightConesDraw           func   0x700ee0   # FUN_140700ee0(the light-volume list, LightVolumes): the lamps' light cones (rdr2_lightcone), called by SceneRender at 0x5c4368; it gives the shader the near plane of the active camera's own viewport ([[CamManager] + [+0x48]*8 + 8] + 0x190, +0x340: 0x700f6f, 0x701b05), 2026-11-11: NearPlaneFix makes it the eyes' around the call
-Footprints               func   0x193060   # FUN_140193060(list): the footprints into the collector (per entry list vt+8(list, ViewportCurrent)); one caller
-FootprintsCall           site   0x5cc5df 5 # 0x5cbfd0's call of it (return 0x5cc5e4), inside the collector lock, after its render states (0x5cc59c..0x5cc5d6)
-LightVolumes             global 0x2ad1d98  # DAT_142ad1d98: the light-volume list (0x70 B entries, +8 ushort count, +10 capacity): appended by 0x6df150 (0x6ffed0), drained only by 0x700ee0 (SceneRender 0x5c4368)
-LightPoolA               global 0x2c8ac98  # DAT_142c8ac98: a light pool (+8 the lights, count at +0x1008), culled by 0x6df150 (each light's rect at +0x60..+0x80)
-LightPoolB               global 0x2c8aca0  # DAT_142c8aca0: the other light pool (+8 the lights, count at +0x808)
-ScissorSet               func   0xec7e90 27 # FUN_140ec7e90(ctx, rect): the recorder context's scissor at +0x148..+0x154, then ctx+0x128 vt+0x80 (0x6dfba0's tail sets it)
+LightFrontHalf           func   0x6dffd0
+LightFrontHalfCall       site   0x5c422c 5
+CullViewCtor             func   0x191bd0
+BuildCullView            func   0x85fd90
+LightConesDraw           func   0x700810
+Footprints               func   0x193310
+FootprintsCall           site   0x5cc9cf 5
+LightVolumes             global 0x2ac2d18
+LightPoolA               global 0x2c7bc00
+LightPoolB               global 0x2c7bc08
+ScissorSet               func   0xec72e0 27
 # --- run 23: [Stereo] PrepassEye2Decals (research\run23\decals.md; test only)
-DecalMgr                 global 0x2ac50f0  # DAT_142ac50f0: the collector-decal manager (vtable 0x141cd7ff0: +0x58 the build 0x5e0c30, +0x70 the draw 0x5e0dc0)
-DecalDraw                func   0x5e0dc0   # DecalMgr vt+0x70: wheel tracks 0x6eb9b0, footprints 0x716a10, gravestone text 0x65e210, decals 0x714af0 into the collector
-ImmRingCursor            global 0x2c371c8  # DAT_142c371c8: the immediate ring cursor (0x12e280 executes int3 above 0x2000000)
+DecalMgr                 global 0x2ab6070
+DecalDraw                func   0x5e0f50
+ImmRingCursor            global 0x2c28148
 # --- run 23: [Stereo] PrepassEye2Images (research\run23\images.md section 5, the allocator route; test only, all optional)
-DescAlloc                func   0xf732b0   # FUN_140f732b0(dev, rec*, heap type, partition, name (unused), count): a descriptor record (0x28 B: +0 type, +4 partition, +8 increment, +0xc size, +0x10 the heap index, +0x14 the partition's, +0x18 CPU, +0x20 GPU) under the CS dev+0x430; a partition's overflow writes to address 3
-GlobalTexturesCb         global 0x2ac10b0  # DAT_142ac10b0: the global_textures CB object (+0 storage, +8 layout: +0x14 the declared size 0xc0, +0x18 mapped, +0x24 the stamp, +0x28 the last CBV's GPU handle); stored by the effect loader 0x14dc16
-GlobalTexTable           global 0x2b07700  # DAT_142b07700: the global variables' texture table, id h at +h*0x48 (+0 ushort the register, +2 byte a texture, +8/+0xc the cache); FUN_140149140 writes storage +4r-0x258 and +4r-0x1f8
-GlobalVarCount           global 0x2b0ba90  # DAT_142b0ba90: the global variables' count (ids 1..n of GlobalTexTable and ShaderGlobalTable; the effect loader 0x14df47 writes it)
+DescAlloc                func   0xf71b20
+GlobalTexturesCb         global 0x2ab2030
+GlobalTexTable           global 0x2af8680
+GlobalVarCount           global 0x2afca10
 # --- run 25 item 3: [Stereo] MainInstanced, the billboard compare (research\run24\billboard.md sections 3 and 8; test only, all optional)
-MainDvlCall              site   0x5b3e85 5 # RenderVisPhase 0x5b3c60's call of DrawVisList (mask 0xb, return 0x5b3e8a): DVL call 1, buckets 0, 1 and 3 of the main walk (the billboards in bucket 1's post 0x5c1970)
-ShadowCamMtxId           global 0x2c8ad8c  # DAT_142c8ad8c: gCameraMatrix's shader global id (0x87bcd0 resolves it; ShaderGlobalTable[id]: rage_shadowmap_common rows 0-3)
-ShadowPixelSizeId        global 0x2c8ad98  # DAT_142c8ad98: Shadowmap_PixelSize0's shader global id (0x87bcd0; rage_shadowmap_common row 9)
+MainDvlCall              site   0x5b4245 5
+ShadowCamMtxId           global 0x2c7bcfc
+ShadowPixelSizeId        global 0x2c7bd08
 # --- run 25 item 7's S2: [Stereo] Pass2FrontSkip (research\run25\item7.md sections 5 and 7; Ghidra 2026-10-23, read only; test only, all optional)
-DecalDrawCall            site   0x5cc3d2 13 # 0x5cbfd0's DecalMgr vt+0x70 call: mov rcx,[DecalMgr]; mov rax,[rcx]; call [rax+0x70] (0x1405cc3dc, return 0x5cc3df), after the collector's Lock (0x5cc395) and RenderStateSet(6, 0) (0x5cc3cd)
-FadeValue                site   0x5bc930 45 # FUN_1405bc930() (a leaf): 1 when its byte 0x22e1758 is 0, else clamp((0x22e1754 - 0x22e174c) / 0x22e1750, 0, 1); its four globals read from these bytes
-FadeBranchCall           site   0x5cc4df 30 # 0x5cbfd0's call of FadeValue (return 0x5cc4e4): == 0 -> 0x5c1220(renderer), then the front object's pass (+8) vt+0x18 = 0x1407059e0 (stencil marks into the depth when that pass's +0x87 != 0)
-FrontPassMarks           func   0x7059e0   # FUN_1407059e0(pass): the front pass's vt+0x18 (the fade branch's call): stencil-only marks into the depth (DrawVisList mask 0x10) only when pass +0x87 != 0; compared with the slot at run time
-FrontPassOwner           global 0x2ad35f0  # DAT_142ad35f0: 0x5cbfd0's front object (rbp from 0x1405cc15c: +8 the pass object the fade branch calls, +0x10 the footprint list, +0x18 the cloud object)
+DecalDrawCall            site   0x5cc7c2 13
+FadeValue                site   0x5bccf0 45
+FadeBranchCall           site   0x5cc8cf 30
+FrontPassMarks           func   0x705380
+FrontPassOwner           global 0x2ac4570
 # --- run 25 item 8h' step 1: [Stereo] RouteFCensus, route F's state census (research\run25\item8f_census.md; Ghidra 2026-10-23, read only; test only, all optional)
-DvlPostB0Body            func   0x6ddbe0   # FUN_1406ddbe0(*0x142ad1ce0): bucket 0's post body in DVL call 1, entered by the stub 0x5c1950's jmp (0x5c1968, its only caller: 0x142ac1d47 = 0, 0x142272488 = -1 first); push rbp; push rbx; lea rbp,[rsp-0x608]; .pdata 0x6ddbe0-0x6ddc6c
-DvlPostB1                func   0x5c1970   # FUN_1405c1970(rcx, phase record): bucket 1's post in DVL call 1 (render state 5, the override, sunvis, trees, 0x5c1620, ..., ForestDraw mode 0); mov rax,rsp; sub rsp,0x168; .pdata 0x5c1970-0x5c197a
+DvlPostB0Body            func   0x6dd760
+DvlPostB1                func   0x5c1d30
 # --- 2026-10-27, run 27 item 3: [Holsters] WheelPause (research\run27\wheelpause.md 1.2, 2 and 5.2; read only, optional)
-TimeWarpClock            global 0x2ac2aa0  # DAT_142ac2aa0: a pointer to the clock and its time-warp controller (Dead Eye's; SET_TIME_WARP 0x1406583c0 and CANCEL_TIME_WARP 0x140658400 load it, mov rcx,[rip+..] at 0x1406583d0 / 0x140658404): +0x0c the target scale, +0x10 the base, +0x28 the duration left, +0x30 active (byte)
+TimeWarpClock            global 0x2ab3a20
 # --- 2026-10-28, run 28 item 1c: the Dead Eye X in the headset and the marks by the barrel ([Hands] DeadEyeMarks, DeadEyeBarrelPaint; after optimumbox's fork, v0.8.11.9, commit ac942427, MIT; research\run28\deadeye.md; read with capstone, all optional)
-ReticleHudUpdate         func   0x34bc00   # (player info, ped, T, ?): each tick the reticle's and Dead Eye's UI; the marks' UI (DeadeyeMarksUi at 0x14034c00b) only while channel 0's camera ([[CamManager +8] +0x18] +0x10, read at 0x14034bd09) is the gameplay camera ([CamManager +0x28]); the duel's marks (0x14034bfc9) regardless. Non-leaf (indirect calls)
-DeadeyeMarksUi           func   0x394300   # (T, viewport = [CamManager +0x28] +0x150): each mark of T +0x6050 (node +0 the mark, +8 next; skipped when mark +0x3e bit 4): MarkWorldPos, then ViewportPointVisible shows or hides its "DeadeyeLocks" element and ScreenToUi places it (at most 0x1b elements); the duel's path (+0x30 of [[T +0x10] +0x38] +0xaa8] +0x20 set) FUN_140d07680 per mark. Non-leaf (indirect calls)
-MarkWorldPos             func   0x3dcc50   # (mark, out float4): a Dead Eye mark's world point (its actor's bone and offset). Non-leaf
-ViewportPointVisible     func   0x1335d0   # (viewport, point) -> al: the frustum test (+0x70 the eye, +0x50/+0x40/+0x60 the axes, +0x348/+0x34c the half-angle tangents), 0 outside. A LEAF (rax rcx r8 xmm0-6, xmm6 saved): its callers keep r9-r11 live (0x1403945c2: r9 the element's vtable); only an asm thunk that leaves every register but rax and the flags
-ScreenToUi               func   0x6c59f0   # (out, in): screen pixels (the game's frame) to the UI movies' units. Non-leaf (calls 0x140eb9090)
-TargetingUpdate          func   0x39bec0   # (T = player actor +0xb8; rcx only): each tick the probe along the aim ray, the target (T +0x3900), and a Dead Eye mark when painting is asked (T +0x6084; with +0x6085 set only once its assisted pick r12b was found, 0x14039caaf: the add FUN_14039a3f0 at 0x14039cae7). Non-leaf (indirect calls)
-DeadeyeVisRet            site   0x3945c7   10 # the return from DeadeyeMarksUi's ViewportPointVisible call (movzx edx,al; mov rcx,rbx; call [r9+0x20]: r9 live across the call)
-DeadeyePosRet            site   0x394597   8  # the return from DeadeyeMarksUi's MarkWorldPos call on the DeadeyeLocks path (mov rax,[rbx]; mov dl,1; mov rcx,rbx: nothing volatile live)
-DeadeyePosRet2           site   0x394355   8  # the return from DeadeyeMarksUi's MarkWorldPos call on the duel's path (lea rdx,[rsp+20h]; mov rcx,rbp: nothing volatile live)
-DeadeyeUiRet             site   0x3947fd   8  # the return from DeadeyeMarksUi's ScreenToUi call (movss xmm0,[rbx+9Ch]: nothing volatile live)
-DeadeyeUiRet2            site   0xd076db   8  # the return from FUN_140d07680's ScreenToUi call, the duel's marks (mov rbx,[rip+..]: nothing volatile live)
-ClothDisplayWrite        func   0xa5b800   # the character cloth's display write (FUN_140a5b800, 2026-11-06): the verlet cloth's points (+0xf0) into the coat's display mesh in the bone matrix's frame; [Body] ClothPins shifts John's around it
-ClothDrawIndex           global 0x2ac1eac  # int: the frame index (0-3) the draws take a double-buffered geometry's vertex buffer by (geometry +0x18 + index*8, +0x198 + index*16: FUN_14015fdac's second argument set); the update's frame start copies its own index (RDR+0x2ac22b0) here and steps that one (0x5c5dfc-0x5c5e18), 2026-11-11: a diagnostic's read
-ActorSetDraw             func   0x673580   # FUN_140673580(actor, draw): an actor drawn or not (SET_DRAW_ACTOR and SET_DRAW_OBJECT of an actor end here; 2026-11-11): blackjack's dealer kept drawn
-NativeSetDrawObject      func   0x27c520   # SET_DRAW_OBJECT's native handler (the script's arguments at [context +0x10]: the handle, the flag at +8; 2026-11-11): blackjack's deck kept drawn
-ScriptNamedRunning       func   0x1ffa10   # (name): is a script of this name running (_IS_ANY_NAMED_SCRIPT_RUNNING's): walks the script list, its head's address in the mov at +0x23 (a node: the next +8, running +0x30, the first child +0x50, the name +0x70; 2026-11-11): which minigame's script runs
-NativeActionDown         func   0x2034f0   # IS_DIGITAL_ACTION_DOWN's native handler (0x062C5047: the action's name the first argument; 2026-11-11): horseshoes' swing answered from the hand
-NativeActionPressed      func   0x203640   # IS_DIGITAL_ACTION_PRESSED's native handler (0xDA674AE0; 2026-11-11): horseshoes' release answered from the hand
-NativeAttachLocator      func   0x230cb0   # ATTACH_OBJECTS_USING_LOCATOR's native handler (object, parent object, parent's locator, object's locator, int; 2026-11-11): the horseshoe hung on John's wrist
-PropSetVelocity          func   0x6adad0   # FUN_1406adad0(physinst, vector): SET_PROP_VELOCITY's work (its handler 0x6ae3d0 a thunk to it through 0x28f130; 2026-11-11): the horseshoe's launch with the hand's velocity
-ObjectRemoveAttachments  func   0x2db610   # FUN_1402db610(keeper, object handle, ...): REMOVE_ALL_OBJECT_ATTACHMENTS's work (its handler 0x2311c0 a thunk to it; 2026-11-11): the horseshoe off John's wrist
-BulletTrailFx            func   0x6b8c70   # a projectile's "BULLETTRAIL" effect made or moved (FUN_1406b8c70, its one caller the projectile's update FUN_140327140): [Hands] BulletTrails=0 skips it
-InstDrawUnskinned        func   0x87d950   # (instances, count, grmModel (+8 geometries, +0x2e their count), ?, bucket, mode): "rmcInstDrawModelUnskinned(inst: %d)": each geometry drawn from the instances' data (begin FUN_1401672d0, the geometry's draw, end FUN_1400bfa10), never DrawModelGeometry (GOAL-after-0.8.13.2 item 7, static). Non-leaf
-InstDrawSkinned          func   0x87df60   # the same for skinned models: "rmcInstDrawModelSkinned(inst: %d)" (item 7, static). Non-leaf
+ReticleHudUpdate         func   0x34bf90
+DeadeyeMarksUi           func   0x394690
+MarkWorldPos             func   0x3dcfe0
+ViewportPointVisible     func   0x133610
+ScreenToUi               func   0x6c5c00
+TargetingUpdate          func   0x39c250
+DeadeyeVisRet            site   0x394957 10
+DeadeyePosRet            site   0x394927 8
+DeadeyePosRet2           site   0x3946e5 8
+DeadeyeUiRet             site   0x394b8d 8
+DeadeyeUiRet2            site   0xd072fb 8
+ClothDisplayWrite        func   0xa5b430
+ClothDrawIndex           global 0x2ab2e2c
+ActorSetDraw             func   0x6737e0
+NativeSetDrawObject      func   0x27c8b0
+ScriptNamedRunning       func   0x1ffda0
+NativeActionDown         func   0x203880
+NativeActionPressed      func   0x2039d0
+NativeAttachLocator      func   0x231040
+PropSetVelocity          func   0x6adce0
+ObjectRemoveAttachments  func   0x2db9a0
+BulletTrailFx            func   0x6b8e80
+InstDrawUnskinned        func   0x87d3e0
+InstDrawSkinned          func   0x87d9f0

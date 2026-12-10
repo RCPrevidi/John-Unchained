@@ -25,6 +25,7 @@
 #include "core/controllers.h"
 #include "core/controls.h"
 #include "core/d3d_hooks.h"
+#include "core/deadeye.h"
 #include "core/dual.h"
 #include "core/gestures.h"
 #include "core/hands.h"
@@ -33,6 +34,12 @@
 #include "core/menu.h"
 #include "core/horseshoe.h"
 #include "core/offhand.h"
+#include "core/watch.h"
+#include "core/npc_grab.h"
+#include "core/reins.h"
+#include "core/climb.h"
+#include "core/physics.h"
+#include "core/flywheel.h"
 #include "core/pose.h"
 #include "core/pso.h"
 #include "core/reload.h"
@@ -42,6 +49,7 @@
 #include "core/wheel.h"
 #include "core/whistle.h"
 #include "core/zone_rings.h"
+#include "core/kit/john_grab.h"
 
 namespace rdrvr::holster {
 bool knife_swap();
@@ -54,6 +62,7 @@ std::atomic<bool> g_aim_pose{false};      // the gun controller's +0x5d6 bit 0x4
 std::atomic<bool> g_fire_ready{false};
 std::atomic<float> g_fire_phase{-1.0f};  // the gun controller's fire clip (G +0x24): its phase, below 0 when none plays    // FUN_140d16400's fire test, at the last frame end
 std::atomic<bool> g_raised{false}, g_gun_at_zone{false};
+std::atomic<float> g_barrel_pitch{1000.0f};
 // run 8 item 2: the foregrip ring in the drawn gun's frame (R^T (ring - o)), each holster frame with a long gun
 struct ForeTrace {
     int weapon = -1;
@@ -185,6 +194,24 @@ constexpr double kHoldDrawSettleMs = 700.0;  // an animated draw's clip (gesture
 constexpr double kHoldRoundsMs = 1500.0;     // a let-go that released rounds: the grip again within this keeps the gun
 constexpr double kHoldPutMs = 700.0;         // after a hold's put-away: no press takes the gun on its way out
 std::atomic<double> g_handover_letgo{40.0};  // [Holsters] HandOverLetGoMs (step 3, R10)
+std::atomic<bool> g_grab_any{true};
+std::atomic<float> g_grab_reach{0.045f};
+std::atomic<bool> g_hand_swap{true}, g_swap_sidearms{true};
+std::atomic<float> g_swap_front{0.14f}, g_swap_back{0.10f}, g_support_reach{0.09f};
+std::atomic<double> g_part_regrip{700.0};
+std::atomic<float> g_sup_steady{0.5f};
+std::atomic<double> g_swap_letgo{300.0};
+std::atomic<double> g_holster_letgo{300.0};
+std::atomic<float> g_take_reach{0.30f};
+std::atomic<uint64_t> g_takes_far{0}, g_glue_kept{0};
+std::atomic<bool> g_carry_two_on{true};
+std::atomic<uint64_t> g_carry_two_joins{0}, g_carry_two_handovers{0};
+std::atomic<bool> g_grab_cyl{false};
+std::atomic<float> g_grab_radius{0.10f};
+std::mutex g_grab_mx;
+TwoGrab g_grab_pub;
+std::atomic<uint64_t> g_grab_serial{0};
+std::atomic<uint64_t> g_grabs_any{0}, g_grabs_swap{0}, g_swaps{0}, g_part_waits{0}, g_sup_grabs{0};
 std::atomic<double> g_hold_letgo{kHoldLetGoMs};  // the session's ("holster hold letgo <ms>", a test's aid); kHoldLetGoMs otherwise
 std::atomic<bool> g_keeping[2] = {false, false};  // grip_keeps(): as of the last frame end
 std::atomic<int> g_keep_pub[2] = {0, 0}, g_keep_w_pub[2] = {-1, -1};  // "holster hold": each controller's kept gun (0 none, 1 gun, 2 second)
@@ -253,6 +280,7 @@ float g_fzone_radius = 0.20f;
 float g_load_off[3] = {0, 0, 0};
 float g_load_radius = 0.12f;
 bool g_insert_touch = true;
+std::atomic<float> g_load_scale{1.5f};
 struct LoadDiag {  // "holster load": the last frame's point and the held round's distances (-1: none)
     float pt[3] = {}, round[3] = {}, axis[3] = {};  // the round's position and its axis (base to tip)
     float wrist_d = -1.0f, round_d = -1.0f;
@@ -395,8 +423,15 @@ struct TurretState {
     bool c_full = false;      // (round 142) at the gun's own rate (left only under 0.6 of kCrankFull for 0.25 s)
     double c_dip_ms = -1.0;
     uint64_t pulses = 0, holds = 0;  // rounds asked one by one; frames with the trigger held
+    bool stick = false;
+    uint64_t stick_n = 0;
 };
 TurretState g_turret;
+constexpr float kTurretRayStart = 1.2f, kTurretStickDead = 0.15f;
+std::atomic<float> g_turret_full_deg{10.0f};
+std::mutex g_turret_ray_mutex;
+float g_turret_ray_m[3] = {}, g_turret_ray_d[3] = {};
+double g_turret_ray_ms = -1e12;
 std::atomic<bool> g_turret_on{false};  // the drive on (any thread: the grips are the gun's then, grip_consumed)
 std::atomic<bool> g_wheel_hol{false};    // (round 143) [Holsters] WheelAtHolster
 std::atomic<int> g_wheel_zone[2] = {-1, -1};  // the holster each controller's empty hand is at (the trigger's wheel)
@@ -412,7 +447,7 @@ std::atomic<bool> g_turret_gun_axis{false};  // (the review) the barrel taken fr
 void turret_off(TurretState& T, const char* why) {
     if (T.pushing) xinput::set_override(0, false, 0.0f, 0.0f, 0);
     if (T.firing) xinput::set_rt_override(0);
-    T.pushing = T.firing = T.l_held = T.r_held = false;
+    T.pushing = T.firing = T.l_held = T.r_held = T.stick = false;
     g_turret_on.store(false, std::memory_order_relaxed);
     g_turret_held[0].store(false, std::memory_order_relaxed);
     g_turret_held[1].store(false, std::memory_order_relaxed);
@@ -483,9 +518,19 @@ void turret_drive(const body::BodyPoints* bp, uintptr_t actor, double now) {
         }
     }
     float b[3];
+    int bm = T.axis / 6;
     if (!axis_of(T.axis, b)) {  // (the review) a shoot-from matrix not read as one: the gun's -c, the arms the game's
         if (T.axis < 6 || !axis_of(2 * 2 + 1, b)) return;
         g_turret_gun_axis.store(true, std::memory_order_relaxed);
+        bm = 0;
+    }
+    {
+        const float* P = &M[bm][12];
+        if (std::isfinite(P[0] + P[1] + P[2])) {
+            std::lock_guard lock(g_turret_ray_mutex);
+            for (int k = 0; k < 3; ++k) g_turret_ray_m[k] = P[k] + b[k] * kTurretRayStart, g_turret_ray_d[k] = b[k];
+            g_turret_ray_ms = log::now_ms();
+        }
     }
     auto yaw_of = [](const float* v) { return std::atan2(-v[0], -v[2]) * 57.29578f; };  // (the heading's sense: left positive)
     auto pitch_of = [](const float* v) { return std::asin(std::fmax(-1.0f, std::fmin(1.0f, v[1]))) * 57.29578f; };
@@ -533,10 +578,11 @@ void turret_drive(const body::BodyPoints* bp, uintptr_t actor, double now) {
     float u[3] = {b[0], b[1], b[2]}, ey = 0.0f, ep = 0.0f, rx = 0.0f, ry = 0.0f;
     // (round 137, cycle RU6 on the mission's Gatling: with the push e/20 the barrel stopped 4 to 5 degrees short, the stick
     // at 0.2: inside the pad's right-stick dead zone, 0.265) from 1 degree out the push starts above the dead zone
-    auto push = [](float e) {
+    const float full_deg = g_turret_full_deg.load(std::memory_order_relaxed);
+    auto push = [full_deg](float e) {
         const float m = std::fabs(e);
         if (m < 1.0f) return 0.0f;
-        const float p = 0.30f + 0.70f * std::fmin(1.0f, (m - 1.0f) / 19.0f);
+        const float p = 0.30f + 0.70f * std::fmin(1.0f, (m - 1.0f) / (full_deg - 1.0f));
         return e < 0.0f ? -p : p;
     };
     if (T.l_held) {
@@ -548,9 +594,24 @@ void turret_drive(const body::BodyPoints* bp, uintptr_t actor, double now) {
         rx = -push(ey) * T.sx, ry = push(ep) * T.sy;  // (the guess: the stick right turns it right, up tilts it up)
         xinput::set_override(0, true, rx, ry, 150);
         T.pushing = true;
-    } else if (T.pushing) {
-        xinput::set_override(0, false, 0.0f, 0.0f, 0);
-        T.pushing = false;
+        T.stick = false;
+    } else {
+        const float s0 = hc[0].stick[0], s1 = hc[0].stick[1], sm = std::sqrt(s0 * s0 + s1 * s1);
+        if (std::isfinite(sm) && sm > kTurretStickDead) {
+            const float g = (0.30f + 0.70f * std::fmin(1.0f, (sm - kTurretStickDead) / (1.0f - kTurretStickDead))) / sm;
+            rx = s0 * g * T.sx, ry = s1 * g * T.sy;
+            xinput::set_override(0, true, rx, ry, 150);
+            T.pushing = true;
+            if (!T.stick && ++T.stick_n <= 20)
+                log::info("[turret] the left stick turns the gun (the left hand off the handle; the barrel yaw %.1f pitch %.1f)", by, bpitch);
+            T.stick = true;
+        } else {
+            T.stick = false;
+            if (T.pushing) {
+                xinput::set_override(0, false, 0.0f, 0.0f, 0);
+                T.pushing = false;
+            }
+        }
     }
     // learning the sense: a push held a third of a second; the barrel turned against it flips it (not while the gun is
     // taken, round 137, nor in the half second after the handle is: the gun settles)
@@ -667,12 +728,12 @@ void turret_drive(const body::BodyPoints* bp, uintptr_t actor, double now) {
     T.firing = firing;
     g_turret_held[0].store(T.l_held, std::memory_order_relaxed);
     g_turret_held[1].store(T.r_held, std::memory_order_relaxed);
-    if (now - T.log_ms > 1000.0 && (T.l_held || T.r_held)) {
+    if (now - T.log_ms > 1000.0 && (T.l_held || T.r_held || T.stick)) {
         T.log_ms = now;
         log::info("[turret] the left hand %s: wanted yaw %.1f pitch %.1f, the barrel yaw %.1f pitch %.1f (off %.1f %.1f), the stick %.2f %.2f (senses "
                   "%+.0f %+.0f) | the right hand %s: the crank's turn %.1f rad/s (%.1f rad one way)%s; rounds asked one by one %llu, frames with the "
                   "trigger held %llu",
-                  T.l_held ? "on the handle" : "free", yaw_of(u), pitch_of(u), by, bpitch, ey, ep, rx, ry, T.sx, T.sy, T.r_held ? "on the crank" : "free",
+                  T.l_held ? "on the handle" : T.stick ? "off, the left stick turning" : "free", yaw_of(u), pitch_of(u), by, bpitch, ey, ep, rx, ry, T.sx, T.sy, T.r_held ? "on the crank" : "free",
                   std::fabs(T.c_rate), T.c_turn, firing ? ", firing" : "", static_cast<unsigned long long>(T.pulses), static_cast<unsigned long long>(T.holds));
     }
 }
@@ -825,7 +886,59 @@ std::atomic<bool> g_weapon_choice{true}, g_any_weapon{false};
 std::atomic<bool> g_show_guns{false};
 // [Holsters] ShowBackGuns (on; round 13 item 14): off, ShowGuns leaves out the back and the left shoulder's long guns
 std::atomic<bool> g_show_back_guns{true};
-std::atomic<int> g_anchor{1};  // [Holsters] Anchor: 0 body, 1 headset (run 7 item 1d; the default)
+std::atomic<bool> g_saddle{true}, g_show_saddle{true};
+float g_saddle_off[2][3] = {{0.30f, -0.85f, 0.30f}, {0.30f, -0.85f, 0.30f}};
+float g_sad_turn[2][3] = {}, g_sad_goff[2][3] = {};
+std::atomic<bool> g_saddle_bob{true};
+float g_saddle_bob_gain = 1.0f;
+int g_sad_shown_w[2] = {-1, -1};
+double g_sad_shown_ms = -1e12;
+std::atomic<uint64_t> g_sad_placed{0};
+const char* const kSaddleKey[2] = {"SaddleRight", "SaddleLeft"};
+float g_saddle_r = 0.22f, g_saddle_tilt = 68.0f;
+constexpr int kSaddleSlot = 13;
+constexpr int kSaddleZone[2] = {1, 6};
+std::atomic<uint64_t> g_saddle_draws{0};
+void solve_gun_turn(const float* G, const float* B, const float* rgt, const float* up, const float* fwd, float tn[3]) {
+    float M[9];  // world: the plain pose's axes onto the held ones (M = sum over the axes of g b^T)
+    for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c) M[r * 3 + c] = G[r] * B[c] + G[3 + r] * B[3 + c] + G[6 + r] * B[6 + c];
+    const float back[3] = {-fwd[0], -fwd[1], -fwd[2]};
+    const float* F[3] = {rgt, up, back};
+    float Ml[9];  // F^T M F
+    for (int a = 0; a < 3; ++a)
+        for (int b = 0; b < 3; ++b) {
+            float v = 0.0f;
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c) v += F[a][r] * M[r * 3 + c] * F[b][c];
+            Ml[a * 3 + b] = v;
+        }
+    const float sa = std::fmax(-1.0f, std::fmin(1.0f, -Ml[5]));
+    tn[0] = std::asin(sa) * 57.29578f;
+    tn[1] = std::atan2(Ml[2], Ml[8]) * 57.29578f;
+    tn[2] = -std::atan2(Ml[3], Ml[4]) * 57.29578f;
+}
+void saddle_pose(const float* at, const float* rgt, const float* up, const float* fwd, float side, float tilt_deg, float* pz) {
+    const float t = tilt_deg * 0.0174532925f, c = std::cos(t), s = std::sin(t);
+    float d[3];
+    for (int k = 0; k < 3; ++k) d[k] = fwd[k] * c - up[k] * s + rgt[k] * side * 0.12f;
+    const float dn = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    float X[3], Y[3], Z[3];
+    for (int k = 0; k < 3; ++k) Z[k] = -d[k] / dn;
+    const float xd = rgt[0] * side * Z[0] + rgt[1] * side * Z[1] + rgt[2] * side * Z[2];
+    for (int k = 0; k < 3; ++k) X[k] = rgt[k] * side - Z[k] * xd;
+    const float xn = std::sqrt(X[0] * X[0] + X[1] * X[1] + X[2] * X[2]);
+    for (int k = 0; k < 3; ++k) X[k] /= xn;
+    Y[0] = Z[1] * X[2] - Z[2] * X[1];
+    Y[1] = Z[2] * X[0] - Z[0] * X[2];
+    Y[2] = Z[0] * X[1] - Z[1] * X[0];
+    std::memcpy(pz, X, sizeof(X));
+    std::memcpy(pz + 3, Y, sizeof(Y));
+    std::memcpy(pz + 6, Z, sizeof(Z));
+    std::memcpy(pz + 9, at, sizeof(float) * 3);
+}
+std::atomic<int> g_anchor{1};
+std::atomic<float> g_cam_dy_pub{0.0f};
 std::atomic<bool> g_anchor_used{false};  // the last update moved the zones with the neck
 // [Holsters] TurnWithHead / TurnDeadZone (2026-10-09, the user's request): with the headset anchor, the holsters turned
 // with the headset's yaw since recentre (about the neutral head), once it is more than the dead zone from where they point
@@ -968,7 +1081,9 @@ std::atomic<uint64_t> g_none_left_refused{0};  // (round 123) the satchel holste
 float g_bp_frame[12] = {};  // the last frame's right, up, forward and the pelvis ("holster beltprops" measures by it)
 bool g_bp_frame_ok = false;
 bool belt_prop_pose(int k, const float* hr, const float* up, const float* hf, const float* origin, float* pz, float* anchor, bool model,
-                    int thrown = -1, bool thrown_adj = true);
+                    int thrown = -1, bool thrown_adj = true, const float* ring = nullptr);
+std::atomic<bool> g_bp_at_rings{true};
+const char* const kBeltPropZone[3] = {"Knife", "Belt", "Lasso"};
 // The model's pose at a hip (12 floats: X, Y, Z columns, then the position): the holster's frame (X right, Y forward,
 // Z up) turned by the model's turn, at the zone moved by its offset
 void model_pose(int i, const float* at, const float* rgt, const float* up, const float* fwd, const float* off, const float* rot, float* pz) {
@@ -1079,6 +1194,7 @@ constexpr int kAmmoZone = 4;
 // gun is turned in the gun hand by [Reload] StockTurn (a rotation vector, degrees), learned by the menu's "Calibrate
 // the stock": the barrel along the line from the gun hand's controller to the front hand's, its top up.
 std::atomic<bool> g_stock{false};
+std::atomic<bool> g_stock_trig_hold{false};
 // [Reload] TriggerTakesRound (run 14, after optimumbox's 0.8.10.4; off): the off hand's trigger pressed at the chest's
 // ammo zone (the grip not held) takes a round as its grip does, held while the trigger is; the trigger still goes to the
 // game (its aim)
@@ -1135,7 +1251,26 @@ bool g_lg_ok[kWeapons][2] = {};
 std::atomic<uint64_t> g_rounds_taken{0}, g_rounds_in{0}, g_clicks{0}, g_two_grips{0}, g_squeezes{0};
 std::atomic<uint64_t> g_auto_chest{0};  // (round 55) the dual-wield chest takes by the entry, no press
 std::mutex g_zone_mutex;  // the zone settings: the menu writes, the frame end reads
+void save_saddle(int i, bool gun) {
+    float o[3], t[3], g[3];
+    {
+        std::lock_guard lock(g_zone_mutex);
+        std::memcpy(o, g_saddle_off[i], sizeof(o));
+        std::memcpy(t, g_sad_turn[i], sizeof(t));
+        std::memcpy(g, g_sad_goff[i], sizeof(g));
+    }
+    char b[64];
+    const std::string k = kSaddleKey[i];
+    std::snprintf(b, sizeof(b), "%.3f %.3f %.3f", o[0], o[1], o[2]);
+    config::set("Holsters", (k + "Offset").c_str(), b);
+    if (!gun) return;
+    std::snprintf(b, sizeof(b), "%.1f %.1f %.1f", t[0], t[1], t[2]);
+    config::set("Holsters", (k + "GunTurn").c_str(), b);
+    std::snprintf(b, sizeof(b), "%.3f %.3f %.3f", g[0], g[1], g[2]);
+    config::set("Holsters", (k + "GunOffset").c_str(), b);
+}
 std::atomic<bool> g_holsters{true};
+std::atomic<bool> g_flat_test{false};
 std::atomic<bool> g_instant{true};  // [Holsters] InstantDraw
 std::atomic<bool> g_consumed[2] = {false, false};
 std::atomic<bool> g_wanted[2] = {false, false};  // grip_wanted: as of the last frame end
@@ -1433,6 +1568,9 @@ void holster_frame() {
     static double draw_ms[2] = {0, 0};
     static int draw_slot[2] = {-1, -1};
     static bool round_held[2] = {false, false}, two_hold[2] = {false, false}, trig_down = false;
+    static bool grab_any_hold[2] = {false, false}, grab_swap[2] = {false, false}, sup_hold[2] = {false, false};
+    static bool part_was[2] = {false, false}, cpart_was = false;
+    static double part_let_ms[2] = {-1e12, -1e12}, cpart_let_ms = -1e12;
     static int round_n[2] = {0, 0};               // the rounds that hand holds (RoundsPerGrab), while round_held
     // [Hands] DualWieldCrossReload (2026-10-27): the gun the held rounds are for (0 the gun in hand, 1 the second gun),
     // and whether a hand holding a gun took them (the other gun's rounds: its own gun's fire held back meanwhile)
@@ -1594,12 +1732,14 @@ void holster_frame() {
                                ((gate_now & 4) != 0 || (seat_low && !(gst.flags & (RDRVR_ACTOR_CROUCHING | RDRVR_ACTOR_IN_COVER))));
         hold(seat_cond, kSeatHoldMs, seat_since, seat_true, seat_on);
         gate_now |= (table_on ? 16 : 0) | (seat_on ? 32 : 0);
+        if (deadeye::duel_standoff()) gate_now |= 64;
         g_game_gate_ms.store(now_ms, std::memory_order_relaxed);
         if (const int was = g_game_gate.load(std::memory_order_relaxed); gate_now != was) {
             if ((gate_now & 3) && !(was & 3)) g_gate_closes.fetch_add(1, std::memory_order_relaxed);
             log::info("[holster] the game's gate %d -> %d (a minigame %d, the control held %d, in a gringo %d, on a train %d): the holsters %s%s", was,
                       gate_now, gate_now & 1, (gate_now >> 1) & 1, (gate_now >> 2) & 1, (gate_now >> 3) & 1,
-                      gate_now & 1 ? "closed (a minigame)" : gate_now & 2 ? (gate_table(gate_now) ? "closed to draws (a table game)" : "closed to draws") : "open",
+                      gate_now & 1 ? "closed (a minigame)" : gate_now & 2 ? (gate_table(gate_now) ? "closed to draws (a table game)" : "closed to draws")
+                                   : gate_now & 64 ? "closed to draws (a duel's stand-off)" : "open",
                       gate_seated(gate_now) && !gate_table(gate_now) ? "; seated on a train" : "");
             if (gate_table(gate_now) && !gate_table(was))  // (round 130) which one, and the names it was told by (the next log's proof)
                 log::info("[holster] a table game: by the scripts running %s (the list %d, %d scripts) | the minigames' scripts: %s",
@@ -1611,18 +1751,26 @@ void holster_frame() {
     body::table_clip_frame();  // (round 145) poker's sit-down: the players drawn at John's head
     horseshoe::frame();  // (round 133) [Gestures] HorseshoeThrow: the shoe thrown by the hand while horseshoes' script runs
     const double hold_letgo = g_hold_letgo.load(std::memory_order_relaxed);
+    const double gun_letgo_ms = std::fmax(hold_letgo, g_holster_letgo.load(std::memory_order_relaxed));
+    auto letgo_of = [&](int h, bool carrier) -> double {
+        if (h < 0 || h > 1) return hold_letgo;
+        const bool gun_kept = (keep[h] == 1 && (keep_w[h] < 0 || reload::is_gun(keep_w[h]))) || keep[h] == 2 || carrier;
+        return gun_kept ? gun_letgo_ms : hold_letgo;
+    };
     for (int h = 0; h < 2; ++h) {
         const float g = hands::get(h).grip;
         const bool was = grip_down[h];
-        grip_down[h] = g > g_grip_on ? true : g < g_grip_on - 0.2f ? false : was;
+        const bool lev_keep = was && h != controls::gun_hand() && actions::lever_grip_busy();
+        grip_down[h] = g > g_grip_on ? true : g < (lev_keep ? 0.1f : g_grip_on - 0.2f) ? false : was;
+        if (lev_keep && !grip_down[h]) log::info("[holster] the front hand's grip let go while the lever was worked (%.2f)", g);
         // [Holsters] HoldToKeep: a kept gun's grip back before the let-go counted: a blip, the gun kept
         if (grip_down[h] && up_since[h] >= 0.0 && keep[h] != 0) {
             const double len = now_ms - up_since[h];
-            if (len < hold_letgo) {
+            if (len < letgo_of(h, false)) {
                 g_hold_blips.fetch_add(1, std::memory_order_relaxed);
                 g_hold_blip_ms.store(static_cast<float>(len), std::memory_order_relaxed);
                 log::info("[holster] %s hand's grip let go %.0f ms (under the %.0f ms HoldToKeep counts): a blip, the %s kept", h ? "right" : "left", len,
-                          hold_letgo, keep[h] == 2 ? "second gun" : "gun");
+                          letgo_of(h, false), keep[h] == 2 ? "second gun" : "gun");
             } else {
                 log::info("[holster] %s hand's grip held again after %.0f ms (its let-go was waiting): the %s kept", h ? "right" : "left", len,
                           keep[h] == 2 ? "second gun" : "gun");
@@ -1662,7 +1810,7 @@ void holster_frame() {
         std::memcpy(put_hold.p, s0.pos, sizeof(put_hold.p));
     };
     static double points_ms = 0;  // the last frame the body's points were read
-    const bool on = g_holsters.load(std::memory_order_relaxed) && pose::anchor_active();
+    const bool on = g_holsters.load(std::memory_order_relaxed) && (pose::anchor_active() || g_flat_test.load(std::memory_order_relaxed));
     const bool pts = on && body::body_points(&bp);
     if (pts) points_ms = now_ms;
     // (r313 B15: a 400 ms hitch, a new model's shader made, read as out of first person: the off hand's boom bait put back)
@@ -1710,10 +1858,17 @@ void holster_frame() {
             g_cross_fire_hold[h] = false;
             g_rounds_for_sec.store(false, std::memory_order_relaxed);  // (S3, the review)
             two_hold[h] = false;
+            sup_hold[h] = grab_swap[h] = grab_any_hold[h] = false;
+            {
+                std::lock_guard lk(g_grab_mx);
+                g_grab_pub.held = false;
+            }
+            controllers::set_support_steady(h, 1.0f);
             g_wanted[h] = false;
             carry_press[h] = false;
         }
         g_raised.store(false, std::memory_order_relaxed);  // no aim stance held for a gun the holsters no longer see
+        g_barrel_pitch.store(1000.0f, std::memory_order_relaxed);
         g_gun_at_zone.store(false, std::memory_order_relaxed);
         flip_since = 0;
         g_two_blend = 0.0f;
@@ -1733,6 +1888,7 @@ void holster_frame() {
         // (the review) the default model's rewrite: all collapsed while its object lives, then off
         body::set_belt_model_pieces(held_prop::slot_holds(held_prop::kBeltPropSlot + 1, "player_default") ? 1u : 0u);
         offhand::frame(nullptr, nullptr, nullptr, -1, false);  // and the off hand's item (put back)
+        watch::frame(nullptr, nullptr, nullptr, nullptr);
         held_prop::frame(0);
         // [Holsters] HoldToKeep: the kept guns wait (a missed read); over half a second without the body they are loose
         // (below, as the frame end has it again)
@@ -1816,6 +1972,12 @@ void holster_frame() {
             for (int k = 0; k < 3; ++k) zp[z][k] -= 2.0f * d * right[k];
         }
     }
+    auto bp_ring = [&](int k) -> const float* {
+        if (!g_bp_at_rings.load(std::memory_order_relaxed) || k < 0 || k > 2) return nullptr;
+        for (int zi = 0; zi < kZones; ++zi)
+            if (!std::strcmp(zones[zi].key, kBeltPropZone[k])) return zok[zi] ? zp[zi] : nullptr;
+        return nullptr;
+    };
     {  // [Holsters] Anchor=headset: every zone moved with the neck's offset since recentre (in the game camera's rows:
        // the camera is the neutral head, level, facing the body), so the holsters stay with the player when the drawn
        // body does not; with BodyFollowsHead the body already moves sideways with the head: only the height then
@@ -1828,16 +1990,30 @@ void holster_frame() {
         if (bp.cam_ok) {
             const float* c = bp.cam + 12;
             const float dx = c[0] - bp.root[0], dz = c[2] - bp.root[2], dy = c[1] - bp.root[1];
-            cam_here = dx * dx + dz * dz < 0.6f * 0.6f && dy > -0.3f && dy < 1.4f;
+            cam_here = dx * dx + dz * dz < 0.6f * 0.6f && dy > -0.3f && dy < 1.9f;
+            g_cam_dy_pub.store(dy, std::memory_order_relaxed);
             if (!cam_here && g_anchor.load(std::memory_order_relaxed) == 1 && !seated) g_place_offcam.fetch_add(1, std::memory_order_relaxed);
         }
-        const bool use = g_anchor.load(std::memory_order_relaxed) == 1 && !seated && cam_here && camera_lever::neck_offset(no);
+        const int setting = g_anchor.load(std::memory_order_relaxed);
+        const bool use = setting != 0 && !seated && cam_here && camera_lever::neck_offset(no);
+        const bool crouched_now = (st.flags & RDRVR_ACTOR_CROUCHING) != 0;
+        const bool apply = use && (setting == 1 || crouched_now);
+        if (setting == 2) {
+            static int s_auto_was = -1;
+            const int a = apply ? 1 : 0;
+            if (a != s_auto_was && (crouched_now || s_auto_was == 1)) {
+                log::info("[holster] Anchor=auto: the holsters on the %s (crouched %d, seated %d, the camera near John %d (%.2f m over the "
+                          "root), neck %d)",
+                          a ? "headset" : "body", crouched_now ? 1 : 0, seated ? 1 : 0, cam_here ? 1 : 0, g_cam_dy_pub.load(), use ? 1 : 0);
+            }
+            s_auto_was = a;
+        }
         // run 10 item 1 (the user: "after getting off horse, holsters are too high"): the places are the zones relative to
         // the neutral head, so a dismount or a cutscene keeps them; before, each frame without the anchor (riding, a
         // cutscene) took them again on the next, inside the dismount's animation (the right hip 0.53-0.70 m below the head
         // against 0.75-0.80). Taken again only after a recentre or when the anchor is newly chosen.
         static int was_choice = 0;  // the anchor's setting at the last update (headset chosen anew: the places taken again)
-        const int choice = g_anchor.load(std::memory_order_relaxed);
+        const int choice = setting == 2 ? 1 : setting;
         static uint32_t take_gen = 0;  // bumped when the setting turns to headset
         if (choice == 1 && was_choice != 1) ++take_gen;
         was_choice = choice;
@@ -1965,7 +2141,7 @@ void holster_frame() {
                 hf[0] = -std::sin(a), hf[2] = -std::cos(a);
                 hr[0] = std::cos(a), hr[2] = -std::sin(a);
             }
-            if (rel_ok) {
+            if (rel_ok && apply) {
                 for (int z = 0; z < kZones; ++z) {
                     for (int k = 0; k < 3; ++k)
                         zp[z][k] = cp[k] + hr[k] * (rel[z][0] + zoff(z, 0)) + up[k] * (rel[z][1] + zoff(z, 1)) +
@@ -1987,12 +2163,14 @@ void holster_frame() {
             }
             g_lean_pub.store(lean, std::memory_order_relaxed);
             const float n[3] = {follow ? 0.0f : nn[0], nn[1], follow ? 0.0f : nn[2]};
-            for (int k = 0; k < 3; ++k) sh[k] = bp.cam[k] * n[0] + bp.cam[4 + k] * n[1] + bp.cam[8 + k] * n[2];
-            for (int z = 0; z < kZones; ++z)
-                for (int k = 0; k < 3; ++k) zp[z][k] += sh[k];
+            if (apply) {
+                for (int k = 0; k < 3; ++k) sh[k] = bp.cam[k] * n[0] + bp.cam[4 + k] * n[1] + bp.cam[8 + k] * n[2];
+                for (int z = 0; z < kZones; ++z)
+                    for (int k = 0; k < 3; ++k) zp[z][k] += sh[k];
+            }
         }
-        was_anchor = use ? 1 : 0;
-        g_anchor_used.store(use, std::memory_order_relaxed);
+        was_anchor = apply ? 1 : 0;
+        g_anchor_used.store(apply, std::memory_order_relaxed);
         std::lock_guard lock(g_zone_mutex);
         std::memcpy(g_anchor_shift, sh, sizeof(sh));
         if (bp.cam_ok) std::memcpy(g_anchor_cam, bp.cam + 12, sizeof(g_anchor_cam));
@@ -2014,6 +2192,60 @@ void holster_frame() {
         std::memcpy(hr, tr, sizeof(hr));
         std::memcpy(hf, tf, sizeof(hf));
     }
+    float zsad[2][3] = {};
+    const bool sad_ok = g_saddle.load(std::memory_order_relaxed) && bp.cam_ok && st.mount != 0 && (st.flags & RDRVR_ACTOR_MOUNTED) &&
+                        !(st.flags & RDRVR_ACTOR_VEHICLE);
+    auto sad_side = [&](int i) { return (i == 0 ? 1.0f : -1.0f) * (lefty ? -1.0f : 1.0f); };
+    float sad_turn[2][3] = {}, sad_goff[2][3] = {};
+    float sad_bob = 0.0f;
+    if (sad_ok) {
+        static float bob_avg = 0.0f, bob_lo = 0.0f, bob_hi = 0.0f;
+        static double bob_ms = -1e12, bob_said = -1e12;
+        static uint64_t bob_logs = 0;
+        const float rel = st.pos[1] - st.mount_pos[1];
+        const double dtm = now_ms - bob_ms;
+        if (dtm > 500.0 || dtm < 0.0) {
+            bob_avg = rel;
+            bob_lo = bob_hi = 0.0f;
+            bob_said = now_ms;
+        } else {
+            bob_avg += (rel - bob_avg) * (1.0f - std::exp(-static_cast<float>(dtm) / 1000.0f));
+        }
+        bob_ms = now_ms;
+        const float b = std::fmin(0.15f, std::fmax(-0.15f, rel - bob_avg));
+        bob_lo = std::fmin(bob_lo, b);
+        bob_hi = std::fmax(bob_hi, b);
+        if (now_ms - bob_said >= 5000.0) {
+            if (++bob_logs <= 40)
+                log::info("[holster] riding, the scabbards' bob over 5 s: %+.3f..%+.3f m (the rider %.2f m over the horse's root, "
+                          "averaging %.2f; SaddleBob %d, gain %.2f)",
+                          bob_lo, bob_hi, rel, bob_avg, g_saddle_bob.load() ? 1 : 0, g_saddle_bob_gain);
+            bob_said = now_ms;
+            bob_lo = bob_hi = b;
+        }
+        if (g_saddle_bob.load(std::memory_order_relaxed)) sad_bob = b * g_saddle_bob_gain;
+        const float* cp = bp.cam + 12;
+        std::lock_guard lock(g_zone_mutex);
+        std::memcpy(sad_turn, g_sad_turn, sizeof(sad_turn));
+        std::memcpy(sad_goff, g_sad_goff, sizeof(sad_goff));
+        for (int i = 0; i < 2; ++i) {
+            const float side = sad_side(i), *o = g_saddle_off[i];
+            for (int k = 0; k < 3; ++k) zsad[i][k] = cp[k] + right[k] * o[0] * side + up[k] * (o[1] + sad_bob) + fwd[k] * o[2];
+        }
+    }
+    auto saddle_of = [&](int z) { return !sad_ok ? -1 : z == kSaddleZone[0] ? 0 : z == kSaddleZone[1] ? 1 : -1; };
+    auto sad_pose = [&](int i, bool adjusted, float* gp) {
+        saddle_pose(zsad[i], right, up, fwd, sad_side(i), g_saddle_tilt, gp);
+        if (adjusted) adjust_pose(sad_turn[i], sad_goff[i], zsad[i], right, up, fwd, gp);
+    };
+    auto sad_off_of = [&](int i, const float* w, float* o) {
+        const float* cp = bp.cam + 12;
+        const float d[3] = {w[0] - cp[0], w[1] - cp[1], w[2] - cp[2]};
+        o[0] = (d[0] * right[0] + d[2] * right[2]) * sad_side(i);
+        o[1] = d[1] - sad_bob;
+        o[2] = d[0] * fwd[0] + d[2] * fwd[2];
+        for (int k = 0; k < 3; ++k) o[k] = std::fmin(1.5f, std::fmax(-1.5f, o[k]));
+    };
     // run 12 item 4, [Holsters] OwnBelt, RingsFollowHolsters: each ring where it is put, from its bone as the game hangs
     // it. (2026-10-13, the user: "Change the option ... to mean that they hold their position relative to eachother.
     // Moving one should move the other the same way": the link is kept by the moves, link_piece_moved / link_zone_moved,
@@ -2158,6 +2390,7 @@ void holster_frame() {
     g_gun_in_hand.store(reload::is_gun(st.weapon) ? st.weapon : -1, std::memory_order_relaxed);  // (C35: the review, the guns only)
     bool lo_own = false;
     gun_adjust(st.weapon, kAdjLoadRing, lo, &lr, &lo_own, bp.gun);  // round 13 item 8: the gun's own loading ring, else every gun's (C8: its hand's)
+    lr *= g_load_scale.load(std::memory_order_relaxed);
     {  // [Reload] LoadPointOffset in the gun's axes: right (the target's x), up (square to the barrel), forward (the barrel)
         const float* Rg = bp.target_rot[bp.gun];
         float rgt[3] = {Rg[0], Rg[3], Rg[6]}, upv[3] = {rgt[1] * u[2] - rgt[2] * u[1], rgt[2] * u[0] - rgt[0] * u[2], rgt[0] * u[1] - rgt[1] * u[0]};
@@ -2336,6 +2569,54 @@ void holster_frame() {
         fore_d = std::sqrt(dd);
     }
     if (bp.fore_ok && bp.gun_frame_ok && long_gun) fore_trace(st.weapon, bp.gun_frame_R, bp.gun_frame_o, fore_zone, now_ms);
+    float any_d = 1e9f, any_at[3] = {}, any_cyl = 1e9f;
+    bool any_frame = false;
+    if (g_grab_any.load(std::memory_order_relaxed) && long_gun && bp.hand_ok[fj]) {
+        const bool left_drawn = gj == 0 && bp.gun_mframe_ok;
+        const float* G = left_drawn ? bp.gun_mframe_R : bp.gun_frame_ok ? bp.gun_frame_R : nullptr;
+        const float* o = left_drawn ? bp.gun_mframe_o : bp.gun_frame_o;
+        const char* tok = weapon_token(st.weapon);
+        JohnContact::PrismSet ps{};
+        if (G && tok && *tok && JohnGrab::GunPrisms(tok, &ps) && ps.count > 0) {
+            const float d[3] = {gb[fj][0] - o[0], gb[fj][1] - o[1], gb[fj][2] - o[2]};
+            double q[3];
+            for (int i = 0; i < 3; ++i) {
+                any_at[i] = G[0 * 3 + i] * d[0] + G[1 * 3 + i] * d[1] + G[2 * 3 + i] * d[2];
+                q[i] = any_at[i];
+            }
+            any_d = static_cast<float>(JohnContact::PrismSetSdf(q, &ps));
+            any_frame = std::isfinite(any_d);
+            if (g_grab_cyl.load(std::memory_order_relaxed) && st.weapon >= 0 && st.weapon < kWeapons) {
+                static float cyl_b[kWeapons][4];
+                static bool cyl_ok[kWeapons] = {};
+                if (!cyl_ok[st.weapon]) {
+                    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+                    for (int i = 0; i < ps.count; ++i) {
+                        const JohnContact::Prism& pr = ps.prisms[i];
+                        z0 = std::fmin(z0, std::fmin(pr.z0, pr.z1));
+                        z1 = std::fmax(z1, std::fmax(pr.z0, pr.z1));
+                        for (int c = 0; c < pr.n; ++c) {
+                            x0 = std::fmin(x0, pr.xy[2 * c]);
+                            x1 = std::fmax(x1, pr.xy[2 * c]);
+                            y0 = std::fmin(y0, pr.xy[2 * c + 1]);
+                            y1 = std::fmax(y1, pr.xy[2 * c + 1]);
+                        }
+                    }
+                    cyl_b[st.weapon][0] = 0.5f * (x0 + x1);
+                    cyl_b[st.weapon][1] = 0.5f * (y0 + y1);
+                    cyl_b[st.weapon][2] = z0;
+                    cyl_b[st.weapon][3] = z1;
+                    cyl_ok[st.weapon] = z1 > z0;
+                }
+                const float* cb = cyl_b[st.weapon];
+                const float dx = any_at[0] - cb[0], dy = any_at[1] - cb[1];
+                any_cyl = cyl_ok[st.weapon] && any_at[2] > cb[2] - 0.02f && any_at[2] < cb[3] + 0.02f ? std::sqrt(dx * dx + dy * dy) : 1e9f;
+            }
+        }
+    }
+    const bool any_near = any_frame && (g_grab_cyl.load(std::memory_order_relaxed) ? any_cyl < g_grab_radius.load(std::memory_order_relaxed)
+                                                                                   : any_d < g_grab_reach.load(std::memory_order_relaxed));
+    const bool any_swap = any_near && any_at[2] > -g_swap_front.load(std::memory_order_relaxed) && any_at[2] < g_swap_back.load(std::memory_order_relaxed);
     const dual::State ds = dual::state();  // [Hands] DualWield: the second gun, if one is out
     // [Hands] DualWieldCrossReload (2026-10-27, the user: "When dual weilding, add option for both hands to be able to grab
     // the other guns bullets and reload"): a second gun out (DualWield's, or the copy of DualWieldCopy with its own count;
@@ -2412,6 +2693,7 @@ void holster_frame() {
         const float sec_ahead = actions::muzzle_loader(ds.weapon) ? 0.55f : 0.10f;  // (step 8) a muzzle-loader second gun's: its muzzle
         for (int k = 0; k < 3; ++k) load_sec[k] = bp.hand[sj][k] + us[k] * (sec_ahead + los[2]) + rgt[k] * los[0] + upv[k] * los[1];
     }
+    lr_sec *= g_load_scale.load(std::memory_order_relaxed);
     {
         std::lock_guard lock(g_zone_mutex);
         std::memcpy(g_load_diag.sec_pt, load_sec, sizeof(load_sec));
@@ -2486,13 +2768,43 @@ void holster_frame() {
         }
         return in;
     };
-    const bool fore_near = !ds.on && long_gun && reload::two_handed() && bp.hand_ok[0] && bp.hand_ok[1] &&
-                           (bp.fore_ok ? fore_d < fore_r : fore_along > 0.12f && fore_along < 0.85f && fore_perp < 0.18f);
+    const bool ring_near = bp.fore_ok ? fore_d < fore_r : fore_along > 0.12f && fore_along < 0.85f && fore_perp < 0.18f;
+    const bool fore_near = !ds.on && long_gun && reload::two_handed() && bp.hand_ok[0] && bp.hand_ok[1] && (any_frame ? any_near : ring_near);
     // the Double-barrel open: the off hand is for its barrels (actions.cpp), no two-handed hold until it is shut
     const bool broken = actions::break_open();
     // a hand at an action's part (a bolt, the open barrels, a breech, the semi-auto's handle) grips that part, not the
     // foregrip (cycle M2: the Springfield's trapdoor lies 11 cm from the foregrip's point, inside its ring)
-    const bool fore_ok = fore_near && !broken && !actions::grip_wanted(off_h);
+    const bool fore_ok = fore_near && !broken && !(any_frame ? actions::part_zone(off_h) : actions::grip_wanted(off_h));
+    auto grab_begin = [&](int h, const char* how) {
+        const bool anyw = any_frame && g_grab_any.load(std::memory_order_relaxed);
+        grab_any_hold[h] = anyw;
+        grab_swap[h] = anyw && any_swap && g_hand_swap.load(std::memory_order_relaxed);
+        const uint64_t sn = g_grab_serial.fetch_add(1, std::memory_order_relaxed) + 1;
+        {
+            std::lock_guard lk(g_grab_mx);
+            g_grab_pub.serial = sn;
+            g_grab_pub.held = true;
+            g_grab_pub.anywhere = anyw;
+            g_grab_pub.swap_zone = grab_swap[h];
+            g_grab_pub.ctrl = h;
+            std::memcpy(g_grab_pub.at, any_at, sizeof(g_grab_pub.at));
+        }
+        if (anyw) {
+            g_grabs_any.fetch_add(1, std::memory_order_relaxed);
+            if (grab_swap[h]) g_grabs_swap.fetch_add(1, std::memory_order_relaxed);
+            log::info("[holster] %s hand takes hold of the %s at (%.3f %.3f %.3f) in its frame, %.0f mm from its surface (%s): two-handed, "
+                      "glued there%s",
+                      h ? "right" : "left", st.weapon >= 0 && st.weapon < kWeapons ? kWeaponLabel[st.weapon] : "?", any_at[0], any_at[1], any_at[2],
+                      any_d * 1000.0f, how, grab_swap[h] ? " (the swap zone: the gun hand's let-go hands the gun to this hand)" : "");
+        }
+    };
+    const bool sup_near = g_hand_swap.load(std::memory_order_relaxed) && g_swap_sidearms.load(std::memory_order_relaxed) && gun && !long_gun &&
+                          !ds.on && bp.hand_ok[0] && bp.hand_ok[1] && !actions::grip_wanted(off_h) && [&] {
+                              float d2 = 0.0f;
+                              for (int k = 0; k < 3; ++k) d2 += (gb[fj][k] - gb[gj][k]) * (gb[fj][k] - gb[gj][k]);
+                              const float r = g_support_reach.load(std::memory_order_relaxed);
+                              return d2 < r * r;
+                          }();
     // [Hands] CarryByForegrip: mounting or dismounting (riding or driving begun or ended) ends a carry (the game holsters
     // for it). (2026-11-01, GOAL-offhand-changes C16; the user: on horseback the grip hand lets go and the foregrip hand
     // carries) a carry begun riding rides on: only the change ends it
@@ -2527,6 +2839,19 @@ void holster_frame() {
         for (int k = 0; k < 3; ++k)
             take_w[k] = take_gun ? og[k] + Rg[k * 3] * carry_grip_g[0] + Rg[k * 3 + 1] * carry_grip_g[1] + Rg[k * 3 + 2] * carry_grip_g[2] : take_c[k];
     }
+    {
+        static int s_cj = -1;
+        if (!ds.carry) {
+            s_cj = -1;
+        } else if (take_ok && ds.john != s_cj) {
+            if (s_cj >= 0 && take_gun) {
+                const float* R = bp.target_rot[ds.john];
+                const float d[3] = {take_w[0] - bp.hand[ds.john][0], take_w[1] - bp.hand[ds.john][1], take_w[2] - bp.hand[ds.john][2]};
+                for (int i = 0; i < 3; ++i) carry_grip_c[i] = R[0 * 3 + i] * d[0] + R[1 * 3 + i] * d[1] + R[2 * 3 + i] * d[2];
+            }
+            s_cj = ds.john;
+        }
+    }
     // the take-back: an empty hand (the other controller than the carrier's) within 10 cm of that point
     // ([Reload] CarriedBolt: not the hand the carried bolt has, nearer its bolt than this point or gripping it: actions.cpp)
     auto carry_near = [&](int h, int jh) {
@@ -2535,6 +2860,55 @@ void holster_frame() {
         for (int k = 0; k < 3; ++k) d2 += (gb[jh][k] - take_w[k]) * (gb[jh][k] - take_w[k]);
         // ([Reload] CarriedBoltTrigger, round 55: the grip at the carried bolt takes the gun back too: the trigger works it)
         return d2 < 0.10f * 0.10f || actions::carried_bolt_near(gb[jh]);
+    };
+    auto carry_reach = [&](int h, int jh, int zone) {
+        if (!take_ok || dual::carry_returning() || h == ds.ctrl || in_hand || !bp.hand_ok[jh] || actions::grip_wanted(h) || zone >= 0) return false;
+        if (g_round_src.load(std::memory_order_relaxed) == 2 && (jh == 1 ? -1.0f : 1.0f) * bp.target_rot[jh][3] > kPalmUp) return false;
+        const float r = g_take_reach.load(std::memory_order_relaxed);
+        float d2 = 0.0f;
+        for (int k = 0; k < 3; ++k) d2 += (gb[jh][k] - take_w[k]) * (gb[jh][k] - take_w[k]);
+        return d2 < r * r;
+    };
+    dual::CarryTwo two_now;
+    const bool two_on = dual::carry_two(&two_now) && two_now.ctrl >= 0 && two_now.ctrl <= 1;
+    auto join_near = [&](int h, int jh, int zone, float* at = nullptr) {
+        if (!g_carry_two_on.load(std::memory_order_relaxed) || !take_ok || dual::carry_returning() || h == ds.ctrl || in_hand || !bp.hand_ok[jh] ||
+            zone >= 0 || offhand::held(h) || round_held[h] || actions::grip_wanted(h) || carry_near(h, jh) || carry_reach(h, jh, zone))
+            return false;
+        if (g_round_src.load(std::memory_order_relaxed) == 2 && (jh == 1 ? -1.0f : 1.0f) * bp.target_rot[jh][3] > kPalmUp) return false;
+        float Rg[9], og[3];
+        if (body::carry_old_test() || !body::carry_frame(Rg, og)) return false;
+        const char* tok = weapon_token(ds.carry_weapon);
+        JohnContact::PrismSet ps{};
+        if (!tok || !*tok || !JohnGrab::GunPrisms(tok, &ps) || ps.count <= 0) return false;
+        float q[3];
+        double qd[3];
+        for (int i = 0; i < 3; ++i) {
+            q[i] = Rg[0 * 3 + i] * (gb[jh][0] - og[0]) + Rg[1 * 3 + i] * (gb[jh][1] - og[1]) + Rg[2 * 3 + i] * (gb[jh][2] - og[2]);
+            qd[i] = q[i];
+        }
+        bool is_near = false;
+        if (g_grab_cyl.load(std::memory_order_relaxed)) {
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+            for (int i = 0; i < ps.count; ++i) {
+                const JohnContact::Prism& pr = ps.prisms[i];
+                z0 = std::fmin(z0, std::fmin(pr.z0, pr.z1));
+                z1 = std::fmax(z1, std::fmax(pr.z0, pr.z1));
+                for (int c = 0; c < pr.n; ++c) {
+                    x0 = std::fmin(x0, pr.xy[2 * c]);
+                    x1 = std::fmax(x1, pr.xy[2 * c]);
+                    y0 = std::fmin(y0, pr.xy[2 * c + 1]);
+                    y1 = std::fmax(y1, pr.xy[2 * c + 1]);
+                }
+            }
+            const float dx = q[0] - 0.5f * (x0 + x1), dy = q[1] - 0.5f * (y0 + y1), r = g_grab_radius.load(std::memory_order_relaxed);
+            is_near = z1 > z0 && q[2] > z0 - 0.02f && q[2] < z1 + 0.02f && dx * dx + dy * dy < r * r;
+        } else {
+            const double d = JohnContact::PrismSetSdf(qd, &ps);
+            is_near = std::isfinite(d) && d < g_grab_reach.load(std::memory_order_relaxed);
+        }
+        if (is_near && at) std::memcpy(at, q, sizeof(q));
+        return is_near;
     };
     {  // [Reload] CarriedBolt (actions.cpp): the take-back's point, for the carried bolt's zone to give way to it
         std::lock_guard lock(g_take_mx);
@@ -2655,6 +3029,14 @@ void holster_frame() {
         if (d < 0.0f) return false;
         if (g_round_src.load(std::memory_order_relaxed) == 1) return d < ring + kNearShell;
         return palm_y_of(jh) > kPalmUp && d > ring + 0.05f;
+    };
+    const bool no_weapon_any = !(in_hand && st.weapon >= 0 && st.weapon < kWeapons) && !ds.on && !ds.carry && !offhand::held(0) &&
+                               !offhand::held(1);
+    auto watch_summon_ok = [&](int h, int jh, int zone) {
+        return no_weapon_any && watch::summon_enabled() && watch::holder() < 0 && zone < 0 && bp.hand_ok[jh] && palm_y_of(jh) > kPalmUp &&
+               !round_held[h] && !watch::in_reach(h) && !watch::placing(h) && !menu::visible() && !g_place.load(std::memory_order_relaxed) &&
+               !g_piece_place.load(std::memory_order_relaxed) && !npc_grab::grip_wanted(h) && !npc_grab::holding(h) &&
+               !reins::grip_wanted(h) && !reins::holding(h) && !climb::grip_wanted(h) && !physics::grip_wanted(h) && !physics::holding(h);
     };
     // [Reload] PhysicalStock, TriggerTakesRound: each controller's trigger (pulled, holding the gun at the foregrip, its round)
     static bool trig_on[2] = {false, false}, trig_grab[2] = {false, false}, trig_take[2] = {false, false};
@@ -2803,7 +3185,7 @@ void holster_frame() {
         controllers::pulse(h, 0.3f, 20);
         const int oc = dn.ctrl;
         if (other_go && dn.on && !dn.copy && !dn.carry && oc >= 0 && oc <= 1 && oc != h && keep[oc] == 2 && !grip_down[oc] && up_since[oc] >= 0.0 &&
-            now_ms - up_since[oc] >= hold_letgo) {
+            now_ms - up_since[oc] >= letgo_of(oc, false)) {
             // the second gun's hand let go too (past its debounce): both go back, the second not made the gun in hand first
             dual::end("let go with the gun in hand (HoldToKeep): back to its holster");
             g_hold_sec_puts.fetch_add(1, std::memory_order_relaxed);
@@ -2842,6 +3224,7 @@ void holster_frame() {
     };
     static bool was_down[2] = {false, false};
     int in_z[2] = {-1, -1};
+    int in_sad[2] = {-1, -1};
     // the chest's take by controller h (its press there, or round 55's dual-wield entry below): a round (a magazine) from the
     // chest for the gun that takes it, the copy's or the second gun's squeeze, or the gun hand's (ChestSqueeze); the
     // press's own state (consumed, its zone) is the caller's
@@ -2942,12 +3325,24 @@ void holster_frame() {
             for (int z = 0; z < kZones; ++z) {
                 if (!zok[z]) continue;
                 const float dx = gb[jh][0] - zp[z][0], dy = gb[jh][1] - zp[z][1], dz = gb[jh][2] - zp[z][2];
-                const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                float rad = zones[z].radius;
+                int at_sad = -1;
+                if (const int si = saddle_of(z); si >= 0) {
+                    const float ex = gb[jh][0] - zsad[si][0], ey = gb[jh][1] - zsad[si][1], ez = gb[jh][2] - zsad[si][2];
+                    const float d_sad = std::sqrt(ex * ex + ey * ey + ez * ez);
+                    if (d_sad - g_saddle_r < d - rad) {
+                        d = d_sad;
+                        rad = g_saddle_r;
+                        at_sad = si;
+                    }
+                }
                 const bool was = steady && z == zone_in[h];
                 const float score = was ? d - kZoneSticky : d;
-                if (d < zones[z].radius + (was ? kZoneExit : 0.0f) && score < best) {
+                if (d < rad + (was ? kZoneExit : 0.0f) && score < best) {
                     best = score;
                     in_z[h] = z;
+                    in_sad[h] = at_sad;
                 }
             }
         }
@@ -2956,13 +3351,22 @@ void holster_frame() {
         // (round 128, the review: not by the table games found by the control held in a gringo: a bed, a camp fire or a
         // mission's use spot holds the control as long, and the control held already refuses a draw into empty hands)
         // (round 139) nor on a mounted gun in first person: the grips take its handle and its crank
-        if ((gate & 1) || g_turret.active || ((gate & 2) && !in_hand && !ds.on && !ds.carry && !offhand::held(h))) in_z[h] = -1;
+        {
+            static bool duel_buzzed[2] = {false, false};
+            const bool refused = (gate & 64) && in_z[h] >= 0 && !in_hand && !ds.on && !ds.carry && !offhand::held(h);
+            if (refused && !duel_buzzed[h]) {
+                controllers::pulse(h, 0.25f, 15);
+                log::limited("holster.duelgate", 40, "[holster] a reach for the %s in a duel's stand-off: no draw until the opponent draws", zones[in_z[h]].key);
+            }
+            duel_buzzed[h] = refused;
+        }
+        if ((gate & 1) || g_turret.active || ((gate & (2 | 64)) && !in_hand && !ds.on && !ds.carry && !offhand::held(h))) in_z[h] = -1;
         {  // (round 143) [Holsters] WheelAtHolster: this hand empty (not the gun's, nothing of the off hand's, its grip open)
            // at a holster of weapons, no table game or held control: its trigger may open the wheel (wheel.cpp)
             // (the review: with a weapon in either hand the other trigger has its own jobs: the game's aim, the lasso's, a bolt's)
             const bool armed = in_hand && st.weapon >= 0;
             const bool free_hand = !armed && !ds.on && !offhand::held(0) && !offhand::held(1) && hands::get(h).grip < 0.3f;
-            const int wz = g_wheel_hol.load(std::memory_order_relaxed) && !wheel::wheel_mode() && !(gate & 3) && free_hand && in_z[h] >= 0 &&
+            const int wz = g_wheel_hol.load(std::memory_order_relaxed) && !wheel::wheel_mode() && !(gate & (3 | 64)) && free_hand && in_z[h] >= 0 &&
                                    zone_takes_weapons(in_z[h])
                                ? in_z[h]
                                : -1;
@@ -3030,7 +3434,10 @@ void holster_frame() {
         }
         {  // [Reload] PhysicalStock: the front hand's trigger pulled at the foregrip (the grip not held) holds the gun as the
            // grip does, while it is pulled (a trigger already pulled as the hand reaches the foregrip takes it too)
-            const bool tr = hands::get(h).trigger > (trig_on[h] ? 0.4f : 0.6f);
+            const bool lev_keep = trig_on[h] && h == off_h && actions::lever_grip_busy();
+            const bool tr = hands::get(h).trigger > (trig_on[h] ? (lev_keep ? 0.1f : 0.4f) : 0.6f);
+            if (lev_keep && !tr && trig_grab[h])
+                log::info("[holster] the front hand's trigger let go while the lever was worked (%.2f)", hands::get(h).trigger);
             const bool tr_press = tr && !trig_on[h];
             trig_on[h] = tr;
             // [Reload] TriggerTakesRound: a fresh press at the ammo zone (a trigger already held to aim takes nothing on
@@ -3042,7 +3449,8 @@ void holster_frame() {
                 log::info("[holster] %s trigger pressed at the ammo zone (TriggerTakesRound)", h ? "right" : "left");
             }
             if (tr && !trig_grab[h] && !grip_down[h] && !was_down[h] && h == off_h && in_z[h] < 0 && fore_ok && !two_hold[h] &&
-                !(ds.on && h == ds.ctrl) && g_stock.load(std::memory_order_relaxed) && !menu::visible()) {
+                !(ds.on && h == ds.ctrl) && g_stock.load(std::memory_order_relaxed) &&
+                g_stock_trig_hold.load(std::memory_order_relaxed) && !menu::visible()) {
                 trig_grab[h] = true;
                 log::info("[holster] %s trigger at the foregrip: the gun held (physical stock)", h ? "right" : "left");
             }
@@ -3055,7 +3463,7 @@ void holster_frame() {
         // (2026-10-31, the off-hand build step 2) an off-hand item (OffHandItems) the same, HoldToKeep or not (r79 s7: a 48 ms
         // dip put the knife back)
         const bool held_on = ((hold_on && (keep[h] != 0 || (ds.carry && h == ds.ctrl))) || offhand::held(h)) && !grip_down[h] && up_since[h] >= 0.0 &&
-                             now_ms - up_since[h] < hold_letgo;
+                             now_ms - up_since[h] < letgo_of(h, ds.carry && h == ds.ctrl);
         if (grip_down[h]) oh_up_zone[h] = -2;           // (the off-hand item's release: the zone at the grip's opening)
         else if (oh_up_zone[h] == -2) oh_up_zone[h] = in_z[h];
         const bool down = grip_down[h] || trig_grab[h] || held_on, pressed = down && !was_down[h], released = !down && was_down[h];
@@ -3074,7 +3482,30 @@ void holster_frame() {
         const int oh_w = oh_pick >= 0 && !(!gun && oh_pick == st.weapon) ? oh_pick : -1;
         // ([Holsters] HoldToKeep: after its let-go's debounce, kHoldLetGoMs, as the gun hand's)
         // (and, with HoldToKeep, not during the game's own states: hold_settled)
-        if (ds.carry && h == ds.ctrl && !grip_down[h] && (!hold_on || (now_ms - up_since[h] >= hold_letgo && hold_settled))) {  // [Hands] CarryByForegrip: the carried gun let go: at its holster
+        static double carry_wait_said = -1e12;
+        const char* cpart_now = nullptr;
+        const bool carry_part_wait = ds.carry && h == ds.ctrl && !grip_down[h] &&
+                                     (actions::carried_part_held(&cpart_now) || now_ms - cpart_let_ms < g_part_regrip.load(std::memory_order_relaxed));
+        if (carry_part_wait && now_ms - carry_wait_said > 2000.0) {
+            carry_wait_said = now_ms;
+            log::info("[holster] the carrying %s hand let go: the carry waits (%s)", h ? "right" : "left",
+                      cpart_now ? "the gun hand holds the carried gun's part" : "the gun hand just let go of the carried gun's part");
+        }
+        const bool rehand_wait = ds.carry && dual::carry_rehand_pending();
+        bool handed = false;
+        if (ds.carry && two_on && !rehand_wait && !grip_down[h]) {
+            if (h == ds.ctrl && two_now.ctrl == 1 - h && grip_down[1 - h]) {
+                dual::carry_rehand(two_now.ctrl, two_now.john, "the carrying hand let go: the other hand holds it on");
+                g_carry_two_handovers.fetch_add(1, std::memory_order_relaxed);
+                controllers::pulse(1 - h, 0.3f, 20);
+                handed = true;
+            } else if (h == two_now.ctrl && h != ds.ctrl) {
+                dual::carry_rehand(ds.ctrl, ds.john, "the joined hand let go: the carrying hand alone, the gun where the two hands left it");
+                handed = true;
+            }
+        }
+        if (!handed && !rehand_wait && ds.carry && h == ds.ctrl && !grip_down[h] && !carry_part_wait &&
+            (!hold_on || (now_ms - up_since[h] >= letgo_of(h, true) && hold_settled))) {  // [Hands] CarryByForegrip: the carried gun let go: at its holster
             dual::end("the front hand let go");
             controllers::pulse(h, 0.3f, 20);
         }
@@ -3085,6 +3516,7 @@ void holster_frame() {
             static int grab_p[2] = {-1, -1};
             static int grab_g[2] = {-1, -1};  // the shown gun held (its kShowZones index)
             static int grab_t[2] = {-1, -1};  // (round 120) the throwable held (its kThrowables index)
+            static int grab_s[2] = {-1, -1};
             static float T0[2][12];
             static float h0[2][3], R0[2][9], G0[2][12];
             static body::Piece p0[2];
@@ -3092,11 +3524,12 @@ void holster_frame() {
                 grab_p[h] = -1;
                 grab_g[h] = -1;
                 grab_t[h] = -1;
+                grab_s[h] = -1;
             } else {
                 const float* anc_t = bp.bone_ok[body::kPelvisPoint] ? bp.bone[body::kPelvisPoint] : bp.root;
                 auto thr_pose = [&](int w, float* tp, bool adjusted) {  // (round 120) the shown throwable's pose this frame
                     float an[3] = {anc_t[0], anc_t[1], anc_t[2]};
-                    return belt_prop_pose(1, hr, up, hf, anc_t, tp, an, false, w, adjusted);
+                    return belt_prop_pose(1, hr, up, hf, anc_t, tp, an, false, w, adjusted, bp_ring(1));
                 };
                 auto gun_pose = [&](int i, float* gp, bool adjusted) {  // a shown gun's pose this frame (12 floats)
                     const int zi = kShowZones[i];
@@ -3149,7 +3582,25 @@ void holster_frame() {
                             }
                         }
                     }
-                    if (ti >= 0 && (bi < 0 || td < bd) && (gi < 0 || td < gd)) {
+                    int si = -1;
+                    float sdd = 0.12f * 0.12f;
+                    if (sad_ok && log::now_ms() - g_sad_shown_ms < 250.0)
+                        for (int i = 0; i < 2; ++i) {
+                            if (g_sad_shown_w[i] < 0) continue;
+                            float sp[12];
+                            sad_pose(i, true, sp);
+                            const float dx = sp[9] - gb[jh][0], dy = sp[10] - gb[jh][1], dz = sp[11] - gb[jh][2];
+                            if (dx * dx + dy * dy + dz * dz < sdd) sdd = dx * dx + dy * dy + dz * dz, si = i;
+                        }
+                    if (si >= 0 && (bi < 0 || sdd < bd) && (gi < 0 || sdd < gd) && (ti < 0 || sdd < td)) {
+                        grab_s[h] = si;
+                        std::memcpy(h0[h], gb[jh], sizeof(h0[h]));
+                        std::memcpy(R0[h], bp.target_rot[jh], sizeof(R0[h]));
+                        sad_pose(si, true, G0[h]);
+                        controllers::pulse(h, 0.5f, 30);
+                        log::info("[holster] placing the %s scabbard's gun by hand (the %s hand)%s", si == 0 ? "right" : "left",
+                                  h ? "right" : "left", g_rings_follow.load(std::memory_order_relaxed) ? ": its ring with it" : "");
+                    } else if (ti >= 0 && (bi < 0 || td < bd) && (gi < 0 || td < gd)) {
                         grab_t[h] = ti;
                         std::memcpy(h0[h], gb[jh], sizeof(h0[h]));
                         std::memcpy(R0[h], bp.target_rot[jh], sizeof(R0[h]));
@@ -3227,6 +3678,47 @@ void holster_frame() {
                               go[1], go[2]);
                     grab_g[h] = -1;
                 }
+                const int gs = grab_s[h];
+                if (gs >= 0 && down && bp.hand_ok[jh] && sad_ok) {
+                    float G[9], P[3], B[12];
+                    for (int a = 0; a < 3; ++a)
+                        for (int k = 0; k < 3; ++k) G[a * 3 + k] = Rd[k * 3] * G0[h][a * 3] + Rd[k * 3 + 1] * G0[h][a * 3 + 1] + Rd[k * 3 + 2] * G0[h][a * 3 + 2];
+                    {
+                        const float q[3] = {G0[h][9] - h0[h][0], G0[h][10] - h0[h][1], G0[h][11] - h0[h][2]};
+                        for (int k = 0; k < 3; ++k) P[k] = Rd[k * 3] * q[0] + Rd[k * 3 + 1] * q[1] + Rd[k * 3 + 2] * q[2] + gb[jh][k];
+                    }
+                    sad_pose(gs, false, B);
+                    float tn[3];
+                    solve_gun_turn(G, B, right, up, fwd, tn);
+                    std::lock_guard lock(g_zone_mutex);
+                    std::memcpy(g_sad_turn[gs], tn, sizeof(tn));
+                    const float* go = g_sad_goff[gs];
+                    if (g_rings_follow.load(std::memory_order_relaxed)) {
+                        float at[3];
+                        for (int k = 0; k < 3; ++k) at[k] = P[k] - (right[k] * go[0] + up[k] * go[1] + fwd[k] * go[2]);
+                        sad_off_of(gs, at, g_saddle_off[gs]);
+                    } else {
+                        const float v[3] = {P[0] - zsad[gs][0], P[1] - zsad[gs][1], P[2] - zsad[gs][2]};
+                        const float o[3] = {v[0] * right[0] + v[2] * right[2], v[1], v[0] * fwd[0] + v[2] * fwd[2]};
+                        for (int k = 0; k < 3; ++k) g_sad_goff[gs][k] = std::fmin(0.8f, std::fmax(-0.8f, o[k]));
+                    }
+                }
+                if (gs >= 0 && !down) {
+                    save_saddle(gs, true);
+                    g_sad_placed.fetch_add(1, std::memory_order_relaxed);
+                    controllers::pulse(h, 0.3f, 20);
+                    float o[3], t[3], g[3];
+                    {
+                        std::lock_guard lock(g_zone_mutex);
+                        std::memcpy(o, g_saddle_off[gs], sizeof(o));
+                        std::memcpy(t, g_sad_turn[gs], sizeof(t));
+                        std::memcpy(g, g_sad_goff[gs], sizeof(g));
+                    }
+                    log::info("[holster] the %s scabbard's gun placed by hand: the scabbard (%.3f %.3f %.3f), the gun's angle (%.1f %.1f %.1f) "
+                              "offset (%.3f %.3f %.3f)",
+                              gs == 0 ? "right" : "left", o[0], o[1], o[2], t[0], t[1], t[2], g[0], g[1], g[2]);
+                    grab_s[h] = -1;
+                }
                 const int gt = grab_t[h];
                 if (gt >= 0 && down && bp.hand_ok[jh]) {  // (round 120) the throwable rigid with the hand; its own place solved
                     float B[12];
@@ -3302,7 +3794,7 @@ void holster_frame() {
                     grab_p[h] = -1;
                 }
                 g_piece_held[h].store(grab_p[h], std::memory_order_relaxed);
-                if (grab_p[h] >= 0 || grab_g[h] >= 0 || grab_t[h] >= 0) {
+                if (grab_p[h] >= 0 || grab_g[h] >= 0 || grab_t[h] >= 0 || grab_s[h] >= 0) {
                     g_consumed[h] = true;
                     press_zone[h] = -1;
                     pending[h] = false;
@@ -3312,11 +3804,43 @@ void holster_frame() {
         }
         {  // placing the holsters by hand: a grip in a ring takes that holster, the hand's move moves it, letting go keeps it
             static int place_z[2] = {-1, -1};
+            static int place_s[2] = {-1, -1};
             if (!g_place.load(std::memory_order_relaxed)) {
                 place_z[h] = -1;
+                place_s[h] = -1;
             } else {
                 static int ring_piece[2] = {-1, -1};  // RingsFollowHolsters: the piece moved with the ring (kPieces: the left holster)
-                if (pressed && in_z[h] >= 0) {
+                if (pressed && place_s[h] < 0 && place_z[h] < 0 && bp.hand_ok[jh] && !watch::placing(h)) watch::place_press(h, gb[jh]);
+                if (watch::placing(h)) {
+                    if (down && bp.hand_ok[jh]) watch::place_move(h, gb[jh]);
+                    if (!down) watch::place_release(h);
+                }
+                if (pressed && in_z[h] >= 0 && in_sad[h] >= 0 && place_s[h] < 0 && place_z[h] < 0 && !watch::placing(h)) {
+                    place_s[h] = in_sad[h];
+                    controllers::pulse(h, 0.5f, 30);
+                    log::info("[holster] placing the %s scabbard by hand (the %s hand)", place_s[h] == 0 ? "right" : "left", h ? "right" : "left");
+                }
+                if (place_s[h] >= 0) {
+                    const int ps = place_s[h];
+                    if (down && bp.hand_ok[jh] && sad_ok) {
+                        std::lock_guard lock(g_zone_mutex);
+                        sad_off_of(ps, gb[jh], g_saddle_off[ps]);
+                    }
+                    if (!down) {
+                        save_saddle(ps, false);
+                        g_placed.fetch_add(1, std::memory_order_relaxed);
+                        controllers::pulse(h, 0.3f, 20);
+                        float o[3];
+                        {
+                            std::lock_guard lock(g_zone_mutex);
+                            std::memcpy(o, g_saddle_off[ps], sizeof(o));
+                        }
+                        log::info("[holster] the %s scabbard placed by hand: %.3f out, %.3f up, %.3f forward of the eyes", ps == 0 ? "right" : "left",
+                                  o[0], o[1], o[2]);
+                        place_s[h] = -1;
+                    }
+                }
+                if (pressed && in_z[h] >= 0 && in_sad[h] < 0 && place_s[h] < 0 && !watch::placing(h)) {
                     place_z[h] = in_z[h];
                     controllers::pulse(h, 0.5f, 30);
                     ring_piece[h] = link_piece(in_z[h]);
@@ -3354,8 +3878,8 @@ void holster_frame() {
                     place_z[h] = -1;
                     ring_piece[h] = -1;
                 }
-                g_consumed[h] = place_z[h] >= 0;
-                press_zone[h] = place_z[h];
+                g_consumed[h] = place_z[h] >= 0 || place_s[h] >= 0 || watch::placing(h);
+                press_zone[h] = place_z[h] >= 0 ? place_z[h] : place_s[h] >= 0 ? kSaddleZone[place_s[h]] : -1;
                 pending[h] = false;
                 carry_press[h] = false;  // (the review: a hand-over's press cut short here never acts at a later let-go)
                 continue;  // no draws, put-aways or rounds while placing
@@ -3368,7 +3892,7 @@ void holster_frame() {
         // session); the distance from the take-back point, or within 60 cm of the carrying hand when there is none (take_ok 0)
         static bool tb_held_in[2] = {false, false};  // (the review: cleared between carries)
         if (!ds.carry) tb_held_in[h] = false;
-        if (ds.carry && h != ds.ctrl && bp.hand_ok[jh] && !carry_near(h, jh)) {  // (not the carrying hand's own grip)
+        if (ds.carry && h != ds.ctrl && bp.hand_ok[jh] && !carry_near(h, jh) && !carry_reach(h, jh, in_z[h])) {  // (not the carrying hand's own grip)
             static double said_ms = -1e9;
             static int said = 0;
             bool* held_in = tb_held_in;
@@ -3379,7 +3903,7 @@ void holster_frame() {
                 d2 = 0.0f;
                 for (int k = 0; k < 3; ++k) d2 += (gb[jh][k] - ref[k]) * (gb[jh][k] - ref[k]);
             }
-            const float rad = take_ok ? 0.25f : 0.6f;  // (from the carrying hand: the gun's grip 30-50 cm from it)
+            const float rad = take_ok ? std::fmax(0.25f, g_take_reach.load(std::memory_order_relaxed) + 0.15f) : 0.6f;
             const bool close_by = d2 < rad * rad;  // (not `near`: a Windows macro)
             const bool held_enter = grip_down[h] && !pressed && close_by && !held_in[h];
             held_in[h] = grip_down[h] && close_by;
@@ -3388,13 +3912,38 @@ void holster_frame() {
                 ++said;
                 log::info("[holster] the %s hand's grip (%s) %.3f m from the carried gun's %s (weapon %d), not taken back: the point %d "
                           "(returning %d, the carrying hand tracked %d), the carrying controller %d, in hand %d, the action wants this "
-                          "grip %d, from the gun's frame %d, the menu %d",
+                          "grip %d, from the gun's frame %d, the menu %d, a zone %d, the palm up %d (TakeBackReach %.2f m)",
                           h ? "right" : "left", pressed ? "pressed" : "already held", std::sqrt(d2), take_ok ? "take-back point" : "carrying hand",
                           ds.carry_weapon, take_ok ? 1 : 0, dual::carry_returning() ? 1 : 0, carrier_ok ? 1 : 0, h == ds.ctrl ? 1 : 0,
-                          in_hand ? 1 : 0, actions::grip_wanted(h) ? 1 : 0, take_gun ? 1 : 0, menu::visible() ? 1 : 0);
+                          in_hand ? 1 : 0, actions::grip_wanted(h) ? 1 : 0, take_gun ? 1 : 0, menu::visible() ? 1 : 0, in_z[h],
+                          (jh == 1 ? -1.0f : 1.0f) * bp.target_rot[jh][3] > kPalmUp ? 1 : 0, g_take_reach.load(std::memory_order_relaxed));
             }
         }
-        if ((pressed || reheld) && carry_near(h, jh) && !menu::visible()) {
+        constexpr double kTakeNearBoltMs = 150.0;
+        static double take_wait[2] = {-1.0, -1.0};
+        bool take_now = false;
+        const bool take_in = carry_near(h, jh) || carry_reach(h, jh, in_z[h]);
+        if ((pressed || reheld) && take_in && !menu::visible()) {
+            if (pressed && !reheld && actions::carried_bolt_to_work() && actions::carried_bolt_near(gb[jh])) {
+                take_wait[h] = now_ms;
+                g_consumed[h] = true;
+            } else {
+                take_now = true;
+            }
+        }
+        if (take_wait[h] >= 0.0 && !take_now) {
+            if (!ds.carry || !grip_down[h] || hands::get(h).trigger > 0.6f || actions::carried_part_held() || !take_in || menu::visible()) {
+                log::info("[holster] the %s hand's grip beside the carried bolt: not a take-back (%s)", h ? "right" : "left",
+                          !ds.carry ? "no carry now" : !grip_down[h] ? "let go" : actions::carried_part_held() ? "the bolt taken" :
+                          hands::get(h).trigger > 0.6f ? "the trigger pulled: the bolt's" : "the hand moved off");
+                take_wait[h] = -1.0;
+            } else if (now_ms - take_wait[h] >= kTakeNearBoltMs) {
+                take_wait[h] = -1.0;
+                take_now = true;
+                log::info("[holster] the %s hand's grip held %.0f ms beside the carried bolt, no trigger: the take-back", h ? "right" : "left", kTakeNearBoltMs);
+            }
+        }
+        if (take_now) {
             ho_ms[h] = 0.0;
             // [Hands] CarryByForegrip: the empty hand at the carried gun's grip takes it back: drawn at once into this hand
             // (dual places it at the carry until the game has it in hand), two-handed again if the front hand still grips
@@ -3413,11 +3962,33 @@ void holster_frame() {
                 hold_take(h, 1, w, carry_from);  // ([Holsters] HoldToKeep: held by this grip from now)
                 g_draws.fetch_add(1, std::memory_order_relaxed);
                 controllers::pulse(h, 0.5f, 30);
-                log::info("[holster] %s hand at the carried %s's grip: taken back", h ? "right" : "left", kWeaponLabel[w]);
+                float td2 = 0.0f;
+                for (int k = 0; k < 3; ++k) td2 += (gb[jh][k] - take_w[k]) * (gb[jh][k] - take_w[k]);
+                const bool far_take = !carry_near(h, jh);
+                if (far_take) g_takes_far.fetch_add(1, std::memory_order_relaxed);
+                log::info("[holster] %s hand at the carried %s's grip: taken back (%.3f m from its take-back point%s)", h ? "right" : "left",
+                          kWeaponLabel[w], std::sqrt(td2), far_take ? ", TakeBackReach: the gun goes into the hand where it is" : "");
             } else {
                 controllers::pulse(h, 0.15f, 10);
                 log::info("[holster] %s hand at the carried gun's grip: its weapon not known (%d), not taken back", h ? "right" : "left", w);
             }
+        } else if (float join_at[3]; pressed && grip_down[h] && take_wait[h] < 0.0 && !two_on && !dual::carry_rehand_pending() && !menu::visible() &&
+                                     join_near(h, jh, in_z[h], join_at)) {
+            ho_ms[h] = 0.0;
+            g_consumed[h] = true;
+            press_zone[h] = -1;
+            pending[h] = false;
+            float piv[3] = {}, Rg[9], og[3];
+            if (body::carry_frame(Rg, og))
+                for (int i = 0; i < 3; ++i)
+                    piv[i] = Rg[0 * 3 + i] * (gb[ds.john][0] - og[0]) + Rg[1 * 3 + i] * (gb[ds.john][1] - og[1]) + Rg[2 * 3 + i] * (gb[ds.john][2] - og[2]);
+            dual::carry_two_begin(h, jh, join_at, piv);
+            g_carry_two_joins.fetch_add(1, std::memory_order_relaxed);
+            controllers::pulse(h, 0.4f, 25);
+            float td2 = 0.0f;
+            for (int k = 0; k < 3; ++k) td2 += (gb[jh][k] - take_w[k]) * (gb[jh][k] - take_w[k]);
+            log::info("[holster] %s hand on the carried %s's body (%.2f m from its grip's take-back point): two hands", h ? "right" : "left",
+                      ds.carry_weapon >= 0 && ds.carry_weapon < kWeapons ? kWeaponLabel[ds.carry_weapon] : "gun", std::sqrt(td2));
         } else if (pressed && !hold_on && in_z[h] < 0 && carry_can(h) && !trig_grab[off_h]) {
             // [Hands] CarryByForegrip: the gun hand's grip pressed away from the holsters while two-handed: let go, the
             // front hand carries the long gun (below, at the let-go). ([Holsters] HoldToKeep: its grip is the gun's hold,
@@ -3432,6 +4003,21 @@ void holster_frame() {
             pending[h] = false;
             log::info("[holster] %s hand's grip pressed on the two-handed %s: let go to leave it in the front hand", h ? "right" : "left",
                       st.weapon >= 0 && st.weapon < kWeapons ? kWeaponLabel[st.weapon] : "?");
+        } else if (pressed && grip_down[h] && watch::in_reach(h) &&
+                   watch::take(h, jh,
+                               !(gun && h == gun_h) && !offhand::held(h) && !(ds.on && h == ds.ctrl) && !(ds.carry && h == ds.ctrl) &&
+                                   keep[h] == 0 && !round_held[h] && !two_hold[h] && !sup_hold[h] && !grab_any_hold[h],
+                               in_z[h] >= 0 ? std::sqrt((gb[jh][0] - zp[in_z[h]][0]) * (gb[jh][0] - zp[in_z[h]][0]) +
+                                                        (gb[jh][1] - zp[in_z[h]][1]) * (gb[jh][1] - zp[in_z[h]][1]) +
+                                                        (gb[jh][2] - zp[in_z[h]][2]) * (gb[jh][2] - zp[in_z[h]][2]))
+                                            : 1e9f)) {
+            g_consumed[h] = true;
+            press_zone[h] = -1;
+            pending[h] = false;
+        } else if (pressed && grip_down[h] && watch_summon_ok(h, jh, in_z[h]) && watch::summon(h, jh)) {
+            g_consumed[h] = true;
+            press_zone[h] = -1;
+            pending[h] = false;
         } else if (pressed && zone_rounds(in_z[h]) && h == actions::ramrod_taker()) {  // (C15h: or the gun hand's, the gun carried)
             // (C15, [Reload] RamrodAtChest) the Blunderbuss's round down the barrel: the ramrod taken at the chest
             g_consumed[h] = true;
@@ -3450,7 +4036,9 @@ void holster_frame() {
             g_consumed[h] = true;
             g_two_grips.fetch_add(1, std::memory_order_relaxed);
             controllers::pulse(h, 0.25f, 20);
-            if (bp.fore_ok)
+            grab_begin(h, "pressed on it");
+            if (grab_any_hold[h]) {
+            } else if (bp.fore_ok)
                 log::info("[holster] %s hand on the foregrip (%.2f m from its point, the game's grip): two-handed", h ? "right" : "left", fore_d);
             else
                 log::info("[holster] %s hand on the foregrip (%.2f m ahead, %.2f off the barrel): two-handed", h ? "right" : "left", fore_along,
@@ -3474,6 +4062,15 @@ void holster_frame() {
                 log::info("[holster] %s hand %s: no round (RoundSource=%s; %s)", h ? "right" : "left", by_gun ? "near the gun" : "palm up",
                           by_gun ? "gun" : "palm",
                           !actions::can_load(st.weapon) ? "its action shut" : "full, no spare rounds, Dead Eye or a reload");
+        } else if (pressed && grip_down[h] && in_z[h] < 0 && h == off_h && sup_near && keep[h] == 0 && !round_held[h] && !offhand::held(h)) {
+            sup_hold[h] = true;
+            g_consumed[h] = true;
+            press_zone[h] = -1;
+            pending[h] = false;
+            g_sup_grabs.fetch_add(1, std::memory_order_relaxed);
+            controllers::pulse(h, 0.2f, 15);
+            log::info("[holster] %s hand grips the %s's gun hand (support): its let-go hands the gun to this hand (HandSwapSidearms)", h ? "right" : "left",
+                      st.weapon >= 0 && st.weapon < kWeapons ? kWeaponLabel[st.weapon] : "?");
         } else if (((oh_w == 33 && g_torch_swap.load(std::memory_order_relaxed)) || (oh_w == 22 && g_knife_swap.load(std::memory_order_relaxed))) &&
                    dual::beside_torch(oh_w) && gun && in_hand && cur >= 0 && cur <= 7 && !ds.on &&
                    controls::draw_any_active()) {  // (the review: the torch must land in the hand that drew it)
@@ -3876,14 +4473,39 @@ void holster_frame() {
         if (retwo[h]) {  // [Hands] CarryByForegrip: taken back with this hand still on the foregrip: two-handed again (as two_paused)
             if (!grip_down[h] || now_ms - retwo_ms > 1000.0) {
                 retwo[h] = false;
-            } else if (h == off_h && long_gun && fore_near) {
-                retwo[h] = false;
-                two_hold[h] = true;
-                g_two_grips.fetch_add(1, std::memory_order_relaxed);
-                log::info("[holster] %s hand still on the foregrip as the carried gun was taken back: two-handed again", h ? "right" : "left");
+            } else if (h == off_h && long_gun) {
+                bool kept = false;
+                if (grab_any_hold[h] && !ds.on && g_grab_any.load(std::memory_order_relaxed)) {
+                    std::lock_guard lk(g_grab_mx);
+                    if (g_grab_pub.anywhere && g_grab_pub.ctrl == h && g_grab_pub.serial != 0) {
+                        kept = true;
+                        g_grab_pub.held = true;
+                        grab_swap[h] = g_hand_swap.load(std::memory_order_relaxed) && g_grab_pub.at[2] > -g_swap_front.load(std::memory_order_relaxed) &&
+                                       g_grab_pub.at[2] < g_swap_back.load(std::memory_order_relaxed);
+                        g_grab_pub.swap_zone = grab_swap[h];
+                    }
+                }
+                if (kept || fore_near || (grab_any_hold[h] && any_frame && !ds.on && any_d < 2.0f * g_grab_reach.load(std::memory_order_relaxed))) {
+                    retwo[h] = false;
+                    two_hold[h] = true;
+                    g_two_grips.fetch_add(1, std::memory_order_relaxed);
+                    if (kept) {
+                        g_glue_kept.fetch_add(1, std::memory_order_relaxed);
+                        log::info("[holster] %s hand still holding as the carried gun was taken back: two-handed again, glued where it held "
+                                  "it (the same grab)", h ? "right" : "left");
+                    } else {
+                        grab_begin(h, "still holding as the carried gun was taken back");
+                        log::info("[holster] %s hand still on the foregrip as the carried gun was taken back: two-handed again", h ? "right" : "left");
+                    }
+                }
             }
         }
         if (two_hold[h] && !(down && long_gun)) two_hold[h] = false;
+        if (sup_hold[h] && !(grip_down[h] && gun && !long_gun && !ds.on && h == off_h)) {
+            sup_hold[h] = false;
+            log::info("[holster] %s hand's support grip let go", h ? "right" : "left");
+        }
+        if (!two_hold[h]) grab_swap[h] = false;
         if (broken && two_hold[h]) {
             two_hold[h] = false;
             two_paused[h] = true;
@@ -3893,6 +4515,7 @@ void holster_frame() {
             two_paused[h] = false;
             if (h == off_h && fore_near) {
                 two_hold[h] = true;
+                grab_begin(h, "still holding as the gun shut");
                 log::info("[holster] %s hand still on the foregrip as the gun shut: two-handed again", h ? "right" : "left");
             }
         }
@@ -3903,8 +4526,12 @@ void holster_frame() {
         if (carry_press[h] && (st.flags & RDRVR_ACTOR_IN_COVER)) carry_cover[h] = true;
         g_wanted[h] = in_z[h] >= 0 || (h == off_h && fore_ok) ||
                       (h == gun_h && dual::carry_enabled() && long_gun && two_hold[off_h] && in_z[h] < 0 && wheel::wheel_mode()) ||
-                      carry_near(h, jh) || hand_take_at(h, jh, in_z[h]) ||  // ([Reload] RoundSource gun / palm: its press)
-                      hold_wants(h);  // ([Holsters] HoldToKeep: the grip of a hand holding a gun is its hold)
+                      carry_near(h, jh) || carry_reach(h, jh, in_z[h]) ||
+                      hand_take_at(h, jh, in_z[h]) ||  // ([Reload] RoundSource gun / palm: its press)
+                      hold_wants(h) ||  // ([Holsters] HoldToKeep: the grip of a hand holding a gun is its hold)
+                      join_near(h, jh, in_z[h]) || (two_on && two_now.ctrl == h) ||
+                      watch::in_reach(h) || watch::held(h) ||
+                      watch_summon_ok(h, jh, in_z[h]);
         if (released && round_held[h] && round_mag[h] && round_tgt[h] != 1) {  // [Reload] PistolMagazines: let go at the well it goes in, else it falls
             const int rj = bp.ctrl[0] == h ? 0 : 1;
             const float md = mag_top_d(rj);
@@ -3980,9 +4607,11 @@ void holster_frame() {
             // (the review: the let-go debounced, the zone the hand was at when the grip opened, not 100 ms later)
             const int oz = oh_up_zone[h] >= 0 ? oh_up_zone[h] : in_z[h];
             if (offhand::held(h)) offhand::release(h, oz >= 0 && oz == offhand::held_zone(h));
+            watch::release(h);
             round_held[h] = false;
             round_x[h] = false;
             two_hold[h] = false;
+            sup_hold[h] = grab_swap[h] = grab_any_hold[h] = false;
             if (sec_pending[h] && in_z[h] >= 0 && in_z[h] == press_zone[h]) {
                 dual::end((std::string("put back at the ") + zones[in_z[h]].key).c_str());
                 if (keep[h] == 2) keep[h] = 0;  // ([Holsters] HoldToKeep: put back here already)
@@ -4097,6 +4726,20 @@ void holster_frame() {
                 hand_since = now_ms;
             }
         }
+        const char* part_name[2] = {nullptr, nullptr};
+        for (int c = 0; c < 2; ++c) {
+            const bool held = actions::part_held(c, &part_name[c]);
+            if (part_was[c] && !held) part_let_ms[c] = now_ms;
+            part_was[c] = held;
+        }
+        const char* cpart_name = nullptr;
+        {
+            const bool held = actions::carried_part_held(&cpart_name);
+            if (cpart_was && !held) cpart_let_ms = now_ms;
+            cpart_was = held;
+        }
+        const double part_regrip = g_part_regrip.load(std::memory_order_relaxed);
+        const bool lever_gun = in_hand && actions::lever_grip_gun(st.weapon);
         for (int h = 0; h < 2; ++h) {
             const char* const side = h ? "right" : "left";
             auto what = [&]() -> const char* {
@@ -4165,6 +4808,31 @@ void holster_frame() {
                     continue;
                 }
             }
+            {
+                static bool fly_trig[2] = {false, false};
+                const int fw = keep[h] == 2 ? dn.weapon : keep_w[h];
+                int ow = -1;
+                const float oa = keep[h] == 1 ? actions::open_amount(&ow) : 0.0f;
+                const bool fly_ok = keep_seen[h] && fw >= 0 && fw <= 7 && !deadeye_now && !deadeye::duel_standoff() &&
+                                    !(st.weapon_flags & RDRVR_WEAPON_RELOADING) && !(keep[h] == 1 && ow == fw && oa > 0.01f) &&
+                                    !(keep[h] == 2 && actions::second_open());
+                const flywheel::Hold fh = flywheel::hand_frame(h, keep[h], fw, jh, grip_down[h], up_since[h], fly_ok, in_z[h] >= 0, now_ms);
+                if (fh == flywheel::Hold::TriggerCaught) {
+                    fly_trig[h] = true;
+                    keep_why[h] = nullptr;
+                    continue;
+                }
+                if (fly_trig[h]) {
+                    fly_trig[h] = false;
+                    if (!grip_down[h]) up_since[h] = now_ms;
+                }
+                if (fh == flywheel::Hold::Spinning) {
+                    if (grip_down[h]) g_consumed[h] = true;
+                    keep_why[h] = nullptr;
+                    continue;
+                }
+                if (fh == flywheel::Hold::Holster) up_since[h] = now_ms - letgo_of(h, false) - 1.0;
+            }
             if (grip_down[h]) {  // held: the grip is the hold's (and its press again after a blip); in Dead Eye the gun hand's is the game's
                 g_consumed[h] = !(deadeye_now && h == gun_h && in_z[h] < 0);
                 keep_why[h] = nullptr;
@@ -4181,8 +4849,32 @@ void holster_frame() {
             // only John's front hand on another controller than the front one is left)
             const bool carry_never = bp.hand_ok[0] && bp.hand_ok[1] && bp.ctrl[fj] != off_h;
             const bool to_carry = keep[h] == 1 && h == gun_h && long_gun && dual::carry_enabled() && two_hold[off_h] && grip_down[off_h] && !carry_never;
-            if (len < (to_carry ? std::fmin(hold_letgo, g_handover_letgo.load(std::memory_order_relaxed)) : hold_letgo))
-                continue;  // (not yet a let-go: a blip if the grip comes back in time)
+            const bool to_swap = keep[h] == 1 && h == gun_h && !(lever_gun && actions::lever_grip_hold(st.weapon)) &&
+                                 g_hand_swap.load(std::memory_order_relaxed) && !ds.on && !carry_never &&
+                                 ((two_hold[off_h] && grab_swap[off_h] && (grip_down[off_h] || trig_grab[off_h])) || (sup_hold[off_h] && grip_down[off_h]));
+            const double need = to_swap    ? std::fmax(gun_letgo_ms, g_swap_letgo.load(std::memory_order_relaxed))
+                                : to_carry ? std::fmin(hold_letgo, g_handover_letgo.load(std::memory_order_relaxed))
+                                           : letgo_of(h, false);
+            if (len < need) continue;  // (not yet a let-go: a blip if the grip comes back in time)
+            if (to_swap && keep_seen[h] && !busy && now_ms - busy_last >= kHoldBusyGraceMs && !(st.weapon_flags & RDRVR_WEAPON_RELOADING) &&
+                !dual::carry_returning()) {
+                const int nh = off_h;
+                controls::set_draw_hand(nh, -1, true);
+                hold_take(nh, 1, st.weapon, keep_from[h] >= 0 ? keep_from[h] : drawn_from);
+                two_hold[nh] = sup_hold[nh] = grab_swap[nh] = false;
+                g_consumed[nh] = true;
+                {
+                    std::lock_guard lk(g_grab_mx);
+                    g_grab_pub.held = false;
+                }
+                g_swaps.fetch_add(1, std::memory_order_relaxed);
+                controllers::pulse(h, 0.2f, 15);
+                controllers::pulse(nh, 0.45f, 25);
+                log::info("[holster] %s hand let go of the %s (HoldToKeep, %.0f ms), the %s hand holding it at its grip: the gun swapped to the %s hand (HandSwap)",
+                          side, what(), len, nh ? "right" : "left", nh ? "right" : "left");
+                keep[h] = 0;
+                continue;
+            }
             const char* wait = nullptr;
             if (!keep_seen[h]) {
                 if (keep[h] == 2) {  // let go before the second gun was ready: none
@@ -4207,8 +4899,12 @@ void holster_frame() {
             } else if (up_since[h] >= 0.0 && rounds_let_ms[h] >= up_since[h] && now_ms - rounds_let_ms[h] < kHoldRoundsMs) {
                 wait = "let go of its rounds: the grip again keeps the gun";
             } else if (keep[h] == 1 && dn.on && !dn.copy && !dn.carry && dn.ctrl == 1 - h && keep[1 - h] == 2 && !grip_down[1 - h] &&
-                       up_since[1 - h] >= 0.0 && now_ms - up_since[1 - h] < hold_letgo) {
+                       up_since[1 - h] >= 0.0 && now_ms - up_since[1 - h] < letgo_of(1 - h, false)) {
                 wait = "the second gun's hand let go too: its debounce first";
+            } else if (keep[h] == 1 && h == gun_h && actions::lever_grip_hold(st.weapon)) {
+                wait = "the lever worked by the grip (LeverControl=grip)";
+            } else if (keep[h] == 1 && h == gun_h && lever_gun && (two_hold[off_h] || trig_grab[off_h] || (retwo[off_h] && grip_down[off_h]))) {
+                wait = "a lever gun stays in the hand that drew it while the other hand holds it";
             } else if (keep[h] == 1 && h == gun_h && long_gun && dual::carry_enabled() && !carry_never && (two_hold[off_h] || (retwo[off_h] && grip_down[off_h]))) {
                 // (rule 3) two-handed: the front hand carries it, at once; until a carry can start, the gun stays in hand while
                 // the front hand holds it (taken back a moment ago: the front hand two-handed again first)
@@ -4228,6 +4924,18 @@ void holster_frame() {
                     wait = !two_hold[off_h] ? "taken back, two-handed again in a moment"
                                             : "two-handed, no carry now: cover, the game's reload, an action not worked, not fully two-handed";
                 }
+            } else if (keep[h] == 1 && h == gun_h && reload::is_gun(st.weapon) && part_name[off_h]) {
+                const char* p = part_name[off_h];
+                wait = !std::strcmp(p, "bolt")      ? "the other hand holds its bolt"
+                       : !std::strcmp(p, "breech")  ? "the other hand holds its breech"
+                       : !std::strcmp(p, "muzzle")  ? "the other hand holds its ramrod at the muzzle"
+                       : !std::strcmp(p, "handle")  ? "the other hand holds its bolt handle"
+                       : !std::strcmp(p, "slide")   ? "the other hand holds its slide"
+                       : !std::strcmp(p, "barrels") ? "the other hand holds its barrels"
+                                                    : "the other hand holds a part of it";
+                g_part_waits.fetch_add(keep_why[h] == wait ? 0 : 1, std::memory_order_relaxed);
+            } else if (keep[h] == 1 && h == gun_h && reload::is_gun(st.weapon) && now_ms - part_let_ms[off_h] < part_regrip) {
+                wait = "the other hand just let go of its part: a grip on the gun again keeps it";
             } else if (keep[h] == 1 && item_wait(h)) {
                 wait = item_wait(h);
             } else if (zone_rounds(in_z[h]) && (cross_tgt(h) >= 0 || reload::chest_squeeze() != 0)) {
@@ -4271,7 +4979,7 @@ void holster_frame() {
                     }
                 }
                 const int oc = 1 - h;
-                hold_put_away(h, len, keep[oc] == 2 && !grip_down[oc] && up_since[oc] >= 0.0 && now_ms - up_since[oc] >= hold_letgo && !own_wait(oc));
+                hold_put_away(h, len, keep[oc] == 2 && !grip_down[oc] && up_since[oc] >= 0.0 && now_ms - up_since[oc] >= letgo_of(oc, false) && !own_wait(oc));
             } else {
                 dual::end((std::string("let go (HoldToKeep): back to the ") + (keep_from[h] >= 0 && keep_from[h] < kZones ? zones[keep_from[h]].key : "holster")).c_str());
                 g_hold_sec_puts.fetch_add(1, std::memory_order_relaxed);
@@ -4280,6 +4988,7 @@ void holster_frame() {
                 keep[h] = 0;
             }
         }
+        flywheel::frame(now_ms);
         // (2026-11-01, GOAL-offhand-changes C1; round 62 check 4, the user: after a throwable is thrown the game puts another in
         // the hand; the hand should be free) HoldItems: the game's own throw (armed by the trigger) let go by hand h, launched
         // since (aim's game_throw_launch_ms), 150 ms on: a throwable in hand then (the game's next) put away, unless h's grip
@@ -4343,6 +5052,9 @@ void holster_frame() {
         g_raise_dbg[3].store(static_cast<float>((gun ? 1 : 0) | (bp.hand_ok[gj] ? 2 : 0) | (bp.bone_ok[4] ? 4 : 0) | (in_z[gun_h] < 0 ? 8 : 0) |
                                                 (!round_held[0] && !round_held[1] ? 16 : 0)),
                              std::memory_order_relaxed);
+        const bool pitch_ok = gun && bp.hand_ok[gj] && in_z[gun_h] < 0 && !round_held[0] && !round_held[1];
+        g_barrel_pitch.store(pitch_ok ? std::asin(u[1] < -1.0f ? -1.0f : u[1] > 1.0f ? 1.0f : u[1]) * 57.2957795f : 1000.0f,
+                             std::memory_order_relaxed);
         if (gun && bp.hand_ok[gj] && bp.bone_ok[4] && in_z[gun_h] < 0 && !round_held[0] && !round_held[1]) {
             const float pitch = std::asin(u[1] < -1.0f ? -1.0f : u[1] > 1.0f ? 1.0f : u[1]) * 57.2957795f;
             const float dx = bp.hand[gj][0] - bp.bone[4][0], dz = bp.hand[gj][2] - bp.bone[4][2];
@@ -4367,6 +5079,14 @@ void holster_frame() {
             }
         }
     }
+    {
+        std::lock_guard lk(g_grab_mx);
+        const int gc = g_grab_pub.ctrl;
+        g_grab_pub.held = gc >= 0 && gc < 2 && two_hold[gc];
+        if (gc >= 0 && gc < 2) g_grab_pub.swap_zone = g_grab_pub.held && grab_swap[gc];
+    }
+    controllers::set_support_steady(gun_h, sup_hold[off_h] ? g_sup_steady.load(std::memory_order_relaxed) : 1.0f);
+    controllers::set_support_steady(off_h, 1.0f);
     {  // the two-handed weight toward its target, a tenth of a second either way
         const float target = two_hold[0] || two_hold[1] ? 1.0f : 0.0f;
         float b = g_two_blend.load(std::memory_order_relaxed);
@@ -4405,6 +5125,7 @@ void holster_frame() {
         // RoundsPerGrab: every round held drawn; 2026-10-27: the gun itself (round_draw::kind_of: its own calibre's round) and
         // the body's forward (the new rounds' light, fixed in the world)
         round_draw::set_held(rh, rw, rn, hf);
+        round_draw::set_cylinder(gun ? st.weapon : -1, st.clip);
         round_draw::set_held_mag(mh, mw >= 0 ? mw : st.weapon, mn);
         {
             std::lock_guard lock(g_zone_mutex);
@@ -4484,6 +5205,7 @@ void holster_frame() {
         if (!dual::copy_W() || !dual::sidearm_fragment(dual::copy_model())) held_prop::want(1, nullptr, nullptr);
         // [Hands] OffHandItems: the off hand's item at its hand (held_prop kOffhandSlot); (O4) beside an item in hand too
         offhand::frame(&bp, &st, gb, gun_h, gun || (in_hand && hold_item_kind(st.weapon) && st.weapon != 21));
+        watch::frame(&bp, right, fwd, gb);
         // [Holsters] ShowGuns: each gun zone's gun at it (the gun it draws; automatic: its slot's last gun in hand, else
         // the highest owned of its slot), none while that gun is in a hand (the gun in hand, the second gun)
         const bool show = g_show_guns.load(std::memory_order_relaxed);
@@ -4584,6 +5306,28 @@ void holster_frame() {
             g_shown_ms = log::now_ms();
             held_prop::want(held_prop::kHolsterSlot + i, frag, frag ? gp : nullptr, anc);
         }
+        for (int i = 0; i < 2; ++i) {
+            const int zi = kSaddleZone[i];
+            const char* frag = nullptr;
+            float gp[12];
+            if (sad_ok && zok[zi] && g_show_saddle.load(std::memory_order_relaxed)) {
+                int gw = draw_weapon(zi);
+                const int s0 = zones[zi].slots[0];
+                if (gw < 0 && s0 >= 0 && s0 < 8) gw = slot_weapon[s0];
+                if (gw < 0 && choosing)
+                    for (int w = kWeapons - 1; w >= 0 && gw < 0; --w)
+                        if (owns(w) && st.equip_slot[w] == s0) gw = w;
+                const bool out = gw >= 0 && ((in_hand && st.weapon == gw) || (ds.on && (ds.weapon == gw || (ds.carry && ds.carry_weapon == gw))));
+                frag = gw >= 0 && !out ? gun_fragment(gw) : nullptr;
+                if (frag) {
+                    sad_pose(i, true, gp);
+                    g_saddle_draws.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+            g_sad_shown_w[i] = frag ? kSaddleZone[i] : -1;
+            held_prop::want(kSaddleSlot + i, frag, frag ? gp : nullptr, anc);
+        }
+        g_sad_shown_ms = log::now_ms();
         {  // [Holsters] ShowModels: the holster models at the hips (each enabled hip's, drawn or not)
             float mo[3], mr[3], raw[3];
             bool raw_on;
@@ -4682,7 +5426,9 @@ void holster_frame() {
                 bool want = k == 1 ? (model ? sheath || satchel : (satchel && (!thrown_on || tw >= 0)) || (thrown_on && tw >= 0))
                                    : on && !out && (force || torch || !body::piece_present(k + 1));
                 float pz[12], an[3] = {anc2[0], anc2[1], anc2[2]};  // (the review: a bone's prop anchored by the pelvis its set drew)
-                if (want) want = belt_prop_pose(k, hr, up, hf, k == 1 && model ? bp.root : anc2, pz, an, model, k == 1 ? tw : torch ? 33 : -1);
+                if (want)
+                    want = belt_prop_pose(k, hr, up, hf, k == 1 && model ? bp.root : anc2, pz, an, model, k == 1 ? tw : torch ? 33 : -1, true,
+                                          k == 1 && model ? nullptr : bp_ring(k));
                 const char* frag = k == 1 && model ? "player_default" : k == 1 && tw >= 0 ? tfrag : torch ? torch_frag : kBeltPropFrag[k];
                 if (k == 1) {  // (round 120) the throwable shown, for placing it by hand
                     g_thr_shown_w = want && tw >= 0 ? tw : -1;
@@ -4799,17 +5545,26 @@ void holster_frame() {
                 else if (in_z[h] == z && ms == kIdle)
                     ms = kHandIn;
             }
+            const int si = saddle_of(z);
             if (near_only && ms == kIdle) {  // [Holsters] ZonesNear: shown faint while a hand is near, else not at all
-                bool close_by = false;
+                bool close_by = false, close_sad = false;
                 for (int jh = 0; jh < 2; ++jh) {
                     if (!bp.hand_ok[jh]) continue;
                     const float dx = gb[jh][0] - zp[z][0], dy = gb[jh][1] - zp[z][1], dz = gb[jh][2] - zp[z][2];
                     close_by = close_by || std::sqrt(dx * dx + dy * dy + dz * dz) < zones[z].radius + near_d;
+                    if (si >= 0) {
+                        const float ex = gb[jh][0] - zsad[si][0], ey = gb[jh][1] - zsad[si][1], ez = gb[jh][2] - zsad[si][2];
+                        close_sad = close_sad || std::sqrt(ex * ex + ey * ey + ez * ez) < g_saddle_r + near_d;
+                    }
                 }
-                if (!close_by) continue;
+                if (!close_by && !close_sad) continue;
                 ms = kNear;
+                if (close_by) add(zp[z], zones[z].radius, kRing, ms, z);
+                if (close_sad) add(zsad[si], g_saddle_r, kRing, ms, z);
+                continue;
             }
             add(zp[z], zones[z].radius, kRing, ms, z);
+            if (si >= 0) add(zsad[si], g_saddle_r, kRing, ms, z);
         }
         if (points_shown && long_gun && reload::two_handed() && bp.hand_ok[0] && bp.hand_ok[1]) {
             const MarkerState fs = two_hold[off_h] ? kHeld : fore_ok ? kHandIn : kGunIdle;
@@ -5294,6 +6049,17 @@ void reset_rings_now() {
         std::snprintf(b, sizeof(b), "%.3f", rad[i]);
         config::set("Holsters", (k + "Radius").c_str(), b);
     }
+    {
+        float s[3] = {0.30f, -0.85f, 0.30f};
+        const std::string o = config::get_shipped("Holsters", "SaddleOffset", "");
+        float t[3];
+        if (!o.empty() && sscanf_s(o.c_str(), "%f %f %f", &t[0], &t[1], &t[2]) == 3) std::memcpy(s, t, sizeof(s));
+        {
+            std::lock_guard lock(g_zone_mutex);
+            for (int i = 0; i < 2; ++i) std::memcpy(g_saddle_off[i], s, sizeof(s));
+        }
+        for (int i = 0; i < 2; ++i) save_saddle(i, false);
+    }
     log::info("[holster] every ring back to its default place and size");
 }
 void save_zone_gun(int i) {
@@ -5457,6 +6223,7 @@ void init() {
     g_holsters = config::get_bool("Holsters", "Enabled", true);
     g_instant = config::get_bool("Holsters", "InstantDraw", true);
     g_grip_on = config::get_float("Controls", "GripThreshold", 0.6f);
+    g_turret_full_deg = std::clamp(config::get_float("Hands", "MountedGunFullPushDeg", 10.0f), 3.0f, 30.0f);
     load_zones();
     log::info("[holster] keep the gun drawn %d, body holsters %d (instant draw %d, grip at %.2f)", g_keep.load() ? 1 : 0,
               g_holsters.load() ? 1 : 0, g_instant.load() ? 1 : 0, g_grip_on);
@@ -5466,6 +6233,36 @@ void init() {
     g_hold_items = config::get_bool("Holsters", "HoldItems", true);  // (2026-10-31)
     g_instant_put = config::get_bool("Holsters", "InstantPutAway", false);  // (2026-10-31; off 2026-11-03: it steps John)
     g_handover_letgo = std::clamp(static_cast<double>(config::get_float("Holsters", "HandOverLetGoMs", 40.0f)), 20.0, 1000.0);
+    {
+        const std::string tg = config::get_string("Reload", "TwoHandedGrab", "anywhere");
+        g_grab_any = tg != "ring";
+        g_grab_reach = std::clamp(config::get_float("Reload", "GrabAnywhereReach", 0.045f), 0.01f, 0.12f);
+        g_hand_swap = config::get_bool("Hands", "HandSwap", true);
+        g_swap_sidearms = config::get_bool("Hands", "HandSwapSidearms", true);
+        float sf = 0.14f, sb = 0.10f;
+        const std::string sz = config::get_string("Hands", "SwapZone", "0.14 0.10");
+        if (std::sscanf(sz.c_str(), "%f %f", &sf, &sb) != 2) sf = 0.14f, sb = 0.10f;
+        g_swap_front = std::clamp(sf, 0.0f, 0.5f);
+        g_swap_back = std::clamp(sb, 0.0f, 0.3f);
+        g_support_reach = std::clamp(config::get_float("Hands", "SupportReach", 0.09f), 0.03f, 0.20f);
+        g_part_regrip = std::clamp(static_cast<double>(config::get_float("Holsters", "PartRegripMs", 700.0f)), 0.0, 2000.0);
+        g_grab_cyl = config::get_string("Reload", "GrabAnywhereShape", "surface") == "cylinder";
+        g_grab_radius = std::clamp(config::get_float("Reload", "GrabAnywhereRadius", 0.10f), 0.03f, 0.25f);
+        g_sup_steady = std::clamp(config::get_float("Hands", "SupportSteady", 0.5f), 0.1f, 1.0f);
+        g_swap_letgo = std::clamp(static_cast<double>(config::get_float("Hands", "SwapLetGoMs", 300.0f)), 100.0, 1000.0);
+        g_holster_letgo = std::clamp(static_cast<double>(config::get_float("Holsters", "HolsterLetGoMs", 300.0f)), 100.0, 1000.0);
+        g_take_reach = std::clamp(config::get_float("Hands", "TakeBackReach", 0.30f), 0.10f, 0.50f);
+        g_carry_two_on = config::get_bool("Hands", "CarryTwoHands", true);
+        log::info("[holster] [Hands] CarryTwoHands %d: the other hand on a carried gun's body holds it too; the carrying hand let go, it goes on "
+                  "in the other", g_carry_two_on.load() ? 1 : 0);
+        log::info("[holster] two-handed grab %s (%s %.3f m); hand swap %d (sidearms %d, zone %.2f ahead / %.2f behind the grip, support "
+                  "reach %.2f m, steadier x%.2f, after a %.0f ms let-go); a part's regrip %.0f ms; a gun's let-go before its holster %.0f ms; "
+                  "a carried gun taken back within %.2f m of its grip",
+                  g_grab_any.load() ? "anywhere on the gun" : "at the foregrip ring", g_grab_cyl.load() ? "a cylinder round its axis, radius" : "its surface, reach",
+                  g_grab_cyl.load() ? g_grab_radius.load() : g_grab_reach.load(), g_hand_swap.load() ? 1 : 0, g_swap_sidearms.load() ? 1 : 0,
+                  g_swap_front.load(), g_swap_back.load(), g_support_reach.load(), g_sup_steady.load(), g_swap_letgo.load(), g_part_regrip.load(),
+                  g_holster_letgo.load(), g_take_reach.load());
+    }
     g_carry_rounds = config::get_bool("Reload", "CarriedRounds", true);
     g_torch_swap = config::get_bool("Hands", "TorchSwap", true);
     g_knife_swap = config::get_bool("Hands", "KnifeSwap", true);
@@ -5534,6 +6331,10 @@ void init() {
         log::info("[holster] the foregrip ring: moved (%.3f %.3f %.3f) m from the grip, radius %.2f m", zo[0], zo[1], zo[2], g_fzone_radius);
         g_fore_snap = config::get_bool("Reload", "TwoHandedSnap", true);
         g_stock = config::get_bool("Reload", "PhysicalStock", false);
+        g_stock_trig_hold = config::get_bool("Reload", "StockTriggerHolds", false);
+        if (g_stock.load())
+            log::info("[holster] physical stock on: the front hand's trigger at the foregrip %s (StockTriggerHolds %d)",
+                      g_stock_trig_hold.load() ? "holds the gun as the grip does" : "holds nothing: the grip only", g_stock_trig_hold.load() ? 1 : 0);
         g_trig_round = config::get_bool("Reload", "TriggerTakesRound", false);
         {
             const int n = config::get_int("Reload", "RoundsPerGrab", 1);
@@ -5559,10 +6360,52 @@ void init() {
         const std::string lp = config::get_string("Reload", "LoadPointOffset", "0 0 0");
         sscanf_s(lp.c_str(), "%f %f %f", &lo[0], &lo[1], &lo[2]);
         set_load_point(lo, config::get_float("Reload", "LoadPointRadius", 0.12f), config::get_bool("Reload", "InsertOnTouch", true), false);
+        {
+            const float ls = config::get_float("Reload", "LoadRingScale", 1.5f);
+            g_load_scale = !(ls >= 0.5f) ? 1.0f : ls > 3.0f ? 3.0f : ls;
+            log::info("[holster] [Reload] LoadRingScale %.2f: every loading ring (its own per gun and hand, or LoadPointRadius) that much "
+                      "larger where a round is tested against it and where it is drawn; the inis keep the radii as set", g_load_scale.load());
+        }
         g_show_guns = config::get_bool("Holsters", "ShowGuns", false);
         held_prop::set_gate(config::get_float("Holsters", "PropGate", 0.30f));  // run 10 item 2
         g_show_back_guns = config::get_bool("Holsters", "ShowBackGuns", true);
-        g_anchor = config::get_string("Holsters", "Anchor", "headset") == "body" ? 0 : 1;
+        {
+            g_saddle = config::get_bool("Holsters", "SaddleScabbards", true);
+            g_show_saddle = config::get_bool("Holsters", "ShowSaddleGuns", true);
+            auto get3 = [](const char* key, float* out) {
+                const std::string s = config::get_string("Holsters", key, "");
+                float v[3];
+                if (s.empty() || sscanf_s(s.c_str(), "%f %f %f", &v[0], &v[1], &v[2]) != 3) return false;
+                std::memcpy(out, v, sizeof(v));
+                return true;
+            };
+            {
+                std::lock_guard lock(g_zone_mutex);
+                float both[3] = {0.30f, -0.85f, 0.30f};
+                get3("SaddleOffset", both);
+                for (int i = 0; i < 2; ++i) {
+                    const std::string k = kSaddleKey[i];
+                    if (!get3((k + "Offset").c_str(), g_saddle_off[i])) std::memcpy(g_saddle_off[i], both, sizeof(both));
+                    if (!get3((k + "GunTurn").c_str(), g_sad_turn[i])) std::memset(g_sad_turn[i], 0, sizeof(g_sad_turn[i]));
+                    if (!get3((k + "GunOffset").c_str(), g_sad_goff[i])) std::memset(g_sad_goff[i], 0, sizeof(g_sad_goff[i]));
+                }
+            }
+            g_saddle_bob = config::get_bool("Holsters", "SaddleBob", true);
+            g_saddle_bob_gain = std::fmin(2.0f, std::fmax(0.0f, config::get_float("Holsters", "SaddleBobGain", 1.0f)));
+            g_saddle_r = std::fmin(0.5f, std::fmax(0.05f, config::get_float("Holsters", "SaddleRadius", 0.22f)));
+            g_saddle_tilt = std::fmin(85.0f, std::fmax(-30.0f, config::get_float("Holsters", "SaddleTilt", 68.0f)));
+            for (int i = 0; i < 2; ++i)
+                log::info("[holster] [Holsters] SaddleScabbards %d, the %s scabbard (riding a horse, the %s's holster there too): %.2f out, "
+                          "%.2f up, %.2f forward of the eyes, radius %.2f; ShowSaddleGuns %d, the barrel %.0f deg down, the gun turned "
+                          "(%.1f %.1f %.1f) moved (%.3f %.3f %.3f)",
+                          g_saddle.load() ? 1 : 0, i == 0 ? "right" : "left", i == 0 ? "back" : "left shoulder", g_saddle_off[i][0],
+                          g_saddle_off[i][1], g_saddle_off[i][2], g_saddle_r, g_show_saddle.load() ? 1 : 0, g_saddle_tilt, g_sad_turn[i][0],
+                          g_sad_turn[i][1], g_sad_turn[i][2], g_sad_goff[i][0], g_sad_goff[i][1], g_sad_goff[i][2]);
+        }
+        {
+            const std::string an = config::get_string("Holsters", "Anchor", "headset");
+            g_anchor = an == "body" ? 0 : an == "auto" ? 2 : 1;
+        }
         g_turn_head = config::get_bool("Holsters", "TurnWithHead", false);
         g_turn_hands = config::get_bool("Holsters", "TurnByHands", false);
         g_lean_steady = config::get_bool("Holsters", "LeanSteady", false);
@@ -5576,6 +6419,7 @@ void init() {
         // manager's lock left taken (the game froze at the poker table's exit, a worker waiting on it)
         g_bp_model = false;
         g_bp_throwable = config::get_bool("Holsters", "OwnBeltThrowable", false);  // (round 117)
+        g_bp_at_rings = config::get_bool("Holsters", "OwnBeltPropsAtRings", true);
         if (config::get_bool("Holsters", "OwnBeltPropsDefault", false))
             log::warn("[holster] OwnBeltPropsDefault ignored: the game faults making the default outfit's model as a prop (the game's satchel shown instead)");
         {
@@ -5869,6 +6713,20 @@ void set_foregrip_zone(const float off[3], float radius, bool save) {
     }
 }
 bool foregrip_snap() { return g_fore_snap.load(); }
+bool grab_anywhere() { return g_grab_any.load(std::memory_order_relaxed); }
+void set_grab_anywhere(bool on, bool save) {
+    if (g_grab_any.exchange(on) != on) log::info("[holster] two-handed grab: %s", on ? "anywhere on the gun (glued)" : "at the foregrip ring (the game's hold)");
+    if (save) config::set("Reload", "TwoHandedGrab", on ? "anywhere" : "ring");
+}
+TwoGrab two_hand_grab() {
+    std::lock_guard lk(g_grab_mx);
+    return g_grab_pub;
+}
+bool hand_swap() { return g_hand_swap.load(std::memory_order_relaxed); }
+void set_hand_swap(bool on, bool save) {
+    if (g_hand_swap.exchange(on) != on) log::info("[holster] hand swap: %s", on ? "on" : "off");
+    if (save) config::set("Hands", "HandSwap", on ? "1" : "0");
+}
 bool physical_stock() { return g_stock.load(std::memory_order_relaxed); }
 bool trigger_takes_round() { return g_trig_round.load(std::memory_order_relaxed); }
 void set_trigger_takes_round(bool on) {
@@ -5945,6 +6803,14 @@ void set_foregrip_snap(bool on, bool save) {
 const char* weapon_label(int w) { return w >= 0 && w < kWeapons ? kWeaponLabel[w] : ""; }
 const char* weapon_token(int w) { return w >= 0 && w < kWeapons ? kWeaponToken[w] : ""; }
 bool turret_ready() { return turret_ready_now(); }  // [Hands] MountedGunFirstPerson: the mounted gun read within 0.5 s
+bool turret_ray(float m[3], float d[3]) {
+    std::lock_guard lock(g_turret_ray_mutex);
+    if (log::now_ms() - g_turret_ray_ms > 250.0) return false;
+    std::memcpy(m, g_turret_ray_m, sizeof(g_turret_ray_m));
+    std::memcpy(d, g_turret_ray_d, sizeof(g_turret_ray_d));
+    return true;
+}
+bool turret_steers() { return g_turret_on.load(std::memory_order_relaxed); }
 bool turret_hand_free(int h) {  // (round 141; any thread) h: the controller (0 left, 1 right)
     return h >= 0 && h < 2 && g_turret_on.load(std::memory_order_relaxed) && g_turret_arms_free.load(std::memory_order_relaxed) &&
            !g_turret_gun_axis.load(std::memory_order_relaxed) && !g_turret_held[h].load(std::memory_order_relaxed);
@@ -6262,6 +7128,12 @@ const char* highlight_name(int id) {
 }
 bool aim_pose() { return g_aim_pose.load(std::memory_order_relaxed); }
 bool gun_raised() { return g_raised.load(std::memory_order_relaxed); }
+bool barrel_pitch(float* deg) {
+    const float p = g_barrel_pitch.load(std::memory_order_relaxed);
+    if (!(p < 999.0f)) return false;
+    if (deg) *deg = p;
+    return true;
+}
 bool fire_ready() { return g_fire_ready.load(std::memory_order_relaxed); }
 float fire_clip_phase() { return g_fire_phase.load(std::memory_order_relaxed); }
 bool show_models() { return g_show_models.load(std::memory_order_relaxed); }
@@ -6306,7 +7178,7 @@ void set_belt_props(bool on, bool save) {
 // piece_world's order: about forward first, then right, then up), moved by Home (right, up, forward). False: no bone
 namespace {  // (the declaration's, above)
 bool belt_prop_pose(int k, const float* hr, const float* up, const float* hf, const float* origin, float* pz, float* anchor, bool model,
-                    int thrown, bool thrown_adj) {
+                    int thrown, bool thrown_adj, const float* ring) {
     float home[3], base[3], sc, adj[12];
     const int ti = thrown >= 0 && thrown_adj ? throwable_index(thrown) : -1;
     {
@@ -6331,6 +7203,8 @@ bool belt_prop_pose(int k, const float* hr, const float* up, const float* hf, co
             at[i] = W[i * 3] * q[9] + W[i * 3 + 1] * q[10] + W[i * 3 + 2] * q[11] + W[9 + i];
         }
     }
+    if (ring)
+        for (int i = 0; i < 3; ++i) at[i] = ring[i];
     const float r = 0.0174532925f;
     if (thrown >= 0) {  // (round 117) the throwable's own roll and drop (kThrownOnBone)
         const ThrownOnBone& t = thrown_on_bone(thrown);
@@ -6404,14 +7278,30 @@ void set_turn_dead_zone(float deg, bool save) {
     }
 }
 void set_anchor(int a, bool save) {
-    a = a == 1 ? 1 : 0;
-    if (g_anchor.exchange(a) != a) log::info("[holster] the holsters anchored to the %s", a ? "headset (the neck's offset)" : "body");
-    if (save) config::set("Holsters", "Anchor", a ? "headset" : "body");
+    a = a == 1 ? 1 : a == 2 ? 2 : 0;
+    if (g_anchor.exchange(a) != a)
+        log::info("[holster] the holsters anchored to the %s", a == 1 ? "headset (the neck's offset)" : a == 2 ? "headset while crouched, else the body" : "body");
+    if (save) config::set("Holsters", "Anchor", a == 1 ? "headset" : a == 2 ? "auto" : "body");
 }
 bool show_back_guns() { return g_show_back_guns.load(std::memory_order_relaxed); }
 void set_show_back_guns(bool on, bool save) {
     if (g_show_back_guns.exchange(on) != on) log::info("[holster] the long guns shown on the back: %s", on ? "on" : "off");
     if (save) config::set("Holsters", "ShowBackGuns", on ? "1" : "0");
+}
+bool saddle_scabbards() { return g_saddle.load(std::memory_order_relaxed); }
+void set_saddle_scabbards(bool on, bool save) {
+    if (g_saddle.exchange(on) != on) log::info("[holster] the saddle scabbards: %s", on ? "on" : "off");
+    if (save) config::set("Holsters", "SaddleScabbards", on ? "1" : "0");
+}
+bool saddle_bob() { return g_saddle_bob.load(std::memory_order_relaxed); }
+void set_saddle_bob(bool on, bool save) {
+    if (g_saddle_bob.exchange(on) != on) log::info("[holster] the saddle scabbards bob with the horse: %s", on ? "on" : "off");
+    if (save) config::set("Holsters", "SaddleBob", on ? "1" : "0");
+}
+bool show_saddle_guns() { return g_show_saddle.load(std::memory_order_relaxed); }
+void set_show_saddle_guns(bool on, bool save) {
+    if (g_show_saddle.exchange(on) != on) log::info("[holster] the guns shown in the saddle scabbards: %s", on ? "on" : "off");
+    if (save) config::set("Holsters", "ShowSaddleGuns", on ? "1" : "0");
 }
 bool gun_at_zone() { return g_gun_at_zone.load(std::memory_order_relaxed); }
 bool unarmed_after_holster() { return g_unarmed.load(); }
@@ -6687,6 +7577,13 @@ std::string command(const std::string& line) {
         log::info("[holster] anything in any holster: %s (the session)", g_any_weapon.load() ? "on" : "off");
         v = "weapons";
     }
+    if (v == "flat") {
+        std::string x;
+        in >> x;
+        if (x == "on" || x == "off") g_flat_test = x == "on";
+        log::info("[holster] the holsters in a flat run (test): %s", g_flat_test.load() ? "on" : "off");
+        return std::string("holsters in a flat run ") + (g_flat_test.load() ? "on" : "off");
+    }
     if (v == "beltprops") {  // holster beltprops [on|off|force on|off|home <k> x y z|turn <k> a b c|scale <k> s] (item 2; the session)
         std::string x;
         in >> x;
@@ -6695,6 +7592,12 @@ std::string command(const std::string& line) {
             std::string y;
             in >> y;
             g_belt_props_force = y == "on";
+        }
+        if (x == "rings") {
+            std::string y;
+            in >> y;
+            g_bp_at_rings = y == "on";
+            log::info("[holster] the belt's props at their rings: %s (the session)", g_bp_at_rings.load() ? "on" : "off");
         }
         if (x == "throwable") {  // holster beltprops throwable on|off (round 117, the session)
             std::string y;

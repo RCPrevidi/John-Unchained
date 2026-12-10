@@ -41,8 +41,8 @@ struct Place {
     const char* how;
 };
 Place g_places[] = {
-    {19, "Rolling Block", {0.0f, 0.0916f, 0.0483f}, {0.0f, 0.0916f, -0.7104f}, "tube"},
-    {20, "Carcano", {0.0f, 0.1277f, 0.0190f}, {0.0f, 0.1277f, -0.2500f}, "tube"},
+    {19, "Rolling Block", {0.0f, 0.1175f, 0.0483f}, {0.0f, 0.1175f, -0.2124f}, "tube"},
+    {20, "Carcano", {0.0f, 0.1460f, 0.0598f}, {0.0f, 0.1460f, -0.2009f}, "tube"},
     {14, "Buffalo", {0.0f, 0.0808f, 0.0571f}, {0.0f, 0.0808f, -0.6968f}, "sights"},
 };
 std::mutex g_place_mx;  // g_places (the session's "scope place")

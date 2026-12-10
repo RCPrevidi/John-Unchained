@@ -47,7 +47,10 @@ void set_by_peak(bool on);  // GunMeleeByPeak for the session (the test channel'
 int hit(const RdrvrMeleeHit* h);
 // RdrvrApi::actor_handles (API v8): every live actor's object handle (the objects pool walked; the plugin's script tick
 // only). Returns how many were written (up to cap), -1 not now or the pool not as this build has it.
-int actor_handles(uint32_t* out, int cap);
+int actor_handles(uint32_t* out, int cap, bool any_thread = false);
+bool actor_root(uint32_t h, float pos[3], float* hp);
+uintptr_t actor_ptr(uint32_t h);
+int object_handles(uint32_t* out, uint8_t* types, int cap);
 // aim.cpp's punch start (the game thread, inside the game's call, the player's melee controller M): the game's own
 // melee force scale [[M +0x10] +0xd4] read (SEH) and logged, the GunMeleeForce calibration (research 6.3.6). GunMelee only.
 void note_punch(uintptr_t m);

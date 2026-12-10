@@ -17,6 +17,7 @@
 #include "core/api.h"
 #include "core/diag.h"
 #include "core/dual_pass.h"
+#include "core/fps_move.h"
 #include "core/frame_probe.h"
 #include "core/taa.h"
 #include "core/hooks.h"
@@ -345,6 +346,7 @@ uint32_t g_judder_n = 0, g_judder_head = 0;  // under g_judder_mutex
 double g_judder_sum = 0.0;
 uint64_t g_judder_over = 0, g_judder_total = 0;
 std::atomic<float> g_room_taken{0.0f}, g_room_judder{0.0f}, g_room_refused{0.0f};  // metres taken off; the eye's largest step in a frame (the head still); not taken
+std::atomic<float> g_room_plat_left{0.0f};
 std::atomic<uint64_t> g_room_frames{0}, g_room_rejects{0};
 std::atomic<float> g_room_allow_m{0.0f};        // room_allow_step: the raised cap and until when
 std::atomic<double> g_room_allow_until{0.0};
@@ -714,8 +716,11 @@ void room_take_frame(const float* cam) {
             return;
         }
         const double now = log::now_ms();
+        static double s_pacc[2] = {0.0, 0.0};
+        static bool s_pacc_ok = false;
+        if (!s_last_ok) s_pacc_ok = false;
         if (s_last_ok) {
-            const float dx = cam[12] - s_last[0], dz = cam[14] - s_last[2];
+            float dx = cam[12] - s_last[0], dz = cam[14] - s_last[2];
             // (cycle r159) the cap over the time since the camera last moved: it moves once a game tick, a step of a tick's
             // walk in one render frame, which a cap over the render frame clipped (the clipped part left in the view: the
             // 23 mm judder)
@@ -726,6 +731,28 @@ void room_take_frame(const float* cam) {
             dt = dt < 0.05 ? 0.05 : dt > 0.25 ? 0.25 : dt;
             const double fdt = (now - s_ms) / 1000.0;
             if (stepped) s_move_ms = now;
+            if (stepped) {
+                double pax = 0.0, paz = 0.0;
+                if (fps_move::platform_carry(&pax, &paz) && s_pacc_ok) {
+                    const float px = static_cast<float>(pax - s_pacc[0]), pz = static_cast<float>(paz - s_pacc[1]);
+                    if (std::isfinite(px + pz) && px * px + pz * pz < 25.0f) {
+                        dx -= px;
+                        dz -= pz;
+                        if (px != 0.0f || pz != 0.0f) {
+                            g_room_plat_left.store(g_room_plat_left.load(std::memory_order_relaxed) + std::sqrt(px * px + pz * pz),
+                                                   std::memory_order_relaxed);
+                            static double s_plog_ms = 0.0;
+                            if (now - s_plog_ms > 5000.0) {
+                                s_plog_ms = now;
+                                log::limited("cam.room.platform", 60, "[cam] room take-off: a platform's carry left in the view, %.1f m so far (this step %.3f m)",
+                                             g_room_plat_left.load(), std::sqrt(px * px + pz * pz));
+                            }
+                        }
+                    }
+                }
+                s_pacc[0] = pax, s_pacc[1] = paz;
+                s_pacc_ok = true;
+            }
             // the move along the camera's own rows a (right) and c (back): the head's offset is in those
             const float dr = dx * cam[0] + dz * cam[2], db = dx * cam[8] + dz * cam[10];
             // (cycle r163: five rounds of a part along the walk's direction and its limits never converged) John's whole
@@ -751,6 +778,10 @@ void room_take_frame(const float* cam) {
         std::memcpy(s_last, cam + 12, sizeof(s_last));
         s_ms = now;
         s_last_ok = true;
+        if (!s_pacc_ok) {
+            fps_move::platform_carry(&s_pacc[0], &s_pacc[1]);
+            s_pacc_ok = true;
+        }
         std::memcpy(q0, g_q0, sizeof(q0));
         std::memcpy(p0, g_p0, sizeof(p0));
     }
@@ -917,7 +948,8 @@ bool light_cones_code_ok() {
     static const uint8_t a[] = {0x48, 0x63, 0x42, 0x48, 0x48, 0x8b, 0x44, 0xc2, 0x08, 0x48, 0x05, 0x90, 0x01, 0x00, 0x00};
     static const uint8_t b[] = {0xf3, 0x0f, 0x10, 0x80, 0x40, 0x03, 0x00, 0x00};
     const uintptr_t f = anchors::addr(anchors::Id::LightConesDraw);
-    return !std::memcmp(reinterpret_cast<const void*>(f + 0x96), a, sizeof(a)) && !std::memcmp(reinterpret_cast<const void*>(f + 0xc25), b, sizeof(b));
+    const uintptr_t at = anchors::is_v42() ? 0xc25 : 0xc4e;
+    return !std::memcmp(reinterpret_cast<const void*>(f + 0x96), a, sizeof(a)) && !std::memcmp(reinterpret_cast<const void*>(f + at), b, sizeof(b));
 }
 
 Offset current() {
@@ -1917,6 +1949,7 @@ void set_first_person_moments(bool on) {
     if (g_fpm.exchange(on) != on) log::info("[cam] first-person moments (a script's camera: the eyes kept at John's head) %s", on ? "on" : "off");
 }
 bool first_person_moments() { return g_fpm.load(); }
+bool eyes_at_head() { return g_eyes_at_head.load(std::memory_order_relaxed); }
 bool first_person_ready() {
     if (!g_fpm.load(std::memory_order_relaxed)) return false;
     std::lock_guard lock(g_fp_mutex);
@@ -2039,6 +2072,17 @@ bool head_offset(float out[3]) {
     return true;
 }
 
+bool raise_origin(float* by) {
+    xr::EyeView v[2];
+    if (!xr::eye_views_peek(v)) return false;
+    const float y = 0.5f * (v[0].position[1] + v[1].position[1]);
+    std::lock_guard lock(g_recentre_mutex);
+    if (!g_recentred) return false;
+    if (by) *by = y - g_p0[1];
+    g_p0[1] = y;
+    g_p0_base[1] = y;
+    return true;
+}
 uint32_t recentre_gen() { return g_recentre_gen.load(std::memory_order_relaxed); }
 void room_set_owns(bool on) {
     if (on) g_room_state.fetch_or(1, std::memory_order_relaxed);

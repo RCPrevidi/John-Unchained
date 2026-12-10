@@ -47,6 +47,7 @@ bool first_person_moments();
 // (round 137) the eyes can be drawn at John's head while another camera holds the channel: the option on and the
 // reference taken (the anchor's own camera seen current and still once this session)
 bool first_person_ready();
+bool eyes_at_head();
 std::string near_cones(int set);        // (round 134, test only) "cam near cones on|off": the light cones' part of it
 std::string near_fix_status(int set);   // (round 130) "cam near [on|off]": the eyes' near plane never a script shot's
 std::string train_cam_status(int set);  // (round 129) "cam train [on|off]": the frame's camera steadied on a train
@@ -220,6 +221,7 @@ uint64_t scene_calls();  // SceneRender calls so far (a frame without one shows 
 // the perf status's mean over its window.
 void scene_time(uint64_t* us, uint64_t* frames);
 void recentre();
+bool raise_origin(float* by);
 // R3 diagnostic: during the next double frame, right after pass 1, search memory for copies of the centre camera's
 // position and log where they are (module, stack, or a heap object by its vtable).
 void find_centre_camera();

@@ -143,12 +143,26 @@ int place_mode(float T[16]);
 void carry_return();        // the gun hand took it back (its draw queued): placed at the carry until the game has it in hand
 bool carry_returning();
 
+struct CarryTwo {
+    bool on = false;
+    int ctrl = -1, john = -1;
+    float at[3] = {}, piv[3] = {};
+    double ms = 0.0;
+};
+void carry_two_begin(int ctrl, int john, const float at[3], const float piv[3]);
+bool carry_two(CarryTwo* out);
+void carry_rehand(int ctrl, int john, const char* why);
+bool carry_rehand_pending(int* ctrl = nullptr, int* john = nullptr);
+bool carry_rehand_apply(const float P[16], const float hand0[3], const float rot0[9]);
+uint64_t carry_rehands(int* from_john = nullptr, int* to_john = nullptr);
+
 struct State {
     bool on = false;      // a second gun is wanted (begun, not ended)
     bool carry = false;   // [Hands] CarryByForegrip: a long gun carried by the front hand (never fired)
     int carry_weapon = -1;  // its eWeapon
     bool carry_T_ok = false;  // its T is made (its first holstered update)
     double carry_ms = 0.0;    // begin_carry's time (log::now_ms)
+    uint64_t carry_line = 0;
     bool ready = false;   // the game thread has found it (its W) this generation
     int ctrl = -1;        // the controller holding it
     int john = -1;        // John's hand holding it (0 left, 1 right)

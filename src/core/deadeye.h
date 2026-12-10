@@ -34,7 +34,16 @@ void set_duel_trigger_fires(bool on, bool save = true);
 bool duel_no_turn();
 void set_duel_no_turn(bool on, bool save = true);
 bool in_duel();
+int duel_style();
+void set_duel_style(int style, bool save = true);
+bool draw_gate();
+void set_draw_gate(bool on, bool save = true);
+bool duel_standoff();
 void set_sepia(bool on);  // also written to the user ini
+bool tap_paint();
+void set_tap_paint(bool on, bool save = true);
+float tap_paint_window();
+void set_tap_paint_window(float s, bool save = true);
 
 // Run 28 item 1c (after optimumbox's fork, v0.8.11.9, commit ac942427, MIT; research\run28\deadeye.md):
 // - [Hands] DeadEyeMarks (off): the game draws each mark's X as an element of its "DeadeyeLocks" UI movie, placed where
@@ -76,8 +85,6 @@ bool band(int out[4]);
 void note_drawn(int k, int eye, float px, float py, float u, float v, uint32_t layer_w, uint32_t layer_h);
 void note_layer();  // xr.cpp: the X's layer submitted this frame
 
-// deadeye [level 0-3] [sepia on|off] [marks on|off] [barrel on|off] [deg <d>] [pitch <px>] [shift <x> <y>]: the
-// session's settings, the state
 std::string command(const std::string& line);
 
 }  // namespace rdrvr::deadeye

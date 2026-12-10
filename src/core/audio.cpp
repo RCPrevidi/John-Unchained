@@ -10,8 +10,11 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include "core/config.h"
@@ -68,6 +71,59 @@ IXAudio2* g_xa = nullptr;
 IXAudio2MasteringVoice* g_master = nullptr;
 IXAudio2SourceVoice* g_voice[kVoices] = {};
 uint32_t g_next = 0;
+
+constexpr int kFx = 8;
+constexpr int kFxSynth = 5;
+constexpr int kFxVoices = 4;
+const char* const kFxName[kFx] = {"whoosh", "kick", "stomp", "punch", "chop", "spin", "catch", "tick"};
+const char* const kFxKey[kFx] = {"SoundWhoosh", "SoundKick", "SoundStomp", "SoundPunch", "SoundChop", "SoundSpin", "SoundCatch", "SoundWatchTick"};
+const char* const kFxSection[kFx] = {"Strike", "Strike", "Strike", "Strike", "Strike", "Flywheel", "Flywheel", "Holsters"};
+struct FxSound {
+    std::vector<int16_t> pcm;
+    std::string path;
+    bool from_wav = false;
+    std::vector<std::vector<int16_t>> alt;
+    size_t turn = 0;
+};
+constexpr int kFxAltMax = 8;
+FxSound g_fx[kFx];
+std::atomic<bool> g_fx_ready{false}, g_fx_on{false}, g_fly_fx_on{false}, g_watch_fx_on{false};
+IXAudio2SourceVoice* g_fx_voice[kFxVoices] = {};
+uint32_t g_fx_next = 0;
+constexpr int kFxSpin = 5;
+std::vector<int16_t> g_fx_scratch[kFxVoices];
+uint32_t g_fx_rng = 0;
+uint32_t fx_rand() {
+    if (!g_fx_rng) {
+        LARGE_INTEGER c{};
+        QueryPerformanceCounter(&c);
+        g_fx_rng = static_cast<uint32_t>(c.QuadPart ^ (c.QuadPart >> 32)) | 1u;
+    }
+    g_fx_rng ^= g_fx_rng << 13;
+    g_fx_rng ^= g_fx_rng >> 17;
+    g_fx_rng ^= g_fx_rng << 5;
+    return g_fx_rng;
+}
+struct FxReq {
+    int id;
+    float gain, pan;
+};
+std::mutex g_fx_mu;
+FxReq g_fx_q[8];
+int g_fx_n = 0;
+std::atomic<uint64_t> g_fx_played{0}, g_fx_dropped{0};
+constexpr int kVarId = 1000;
+constexpr int kVars = 3;
+constexpr int kVarMax = 64;
+const char* const kVarName[kVars] = {"Casings", "Spurs", "Reins"};
+const char* const kVarFile[kVars] = {"RDRVR_fx_casing_%02d.wav", "RDRVR_fx_spur_%d.wav", "RDRVR_fx_reins_%d.wav"};
+const char* const kVarSingle[kVars] = {nullptr, nullptr, "RDRVR_fx_reins.wav"};
+std::vector<std::vector<int16_t>> g_var[kVars];
+std::atomic<bool> g_var_ready{false};
+std::atomic<bool> g_var_on[kVars] = {};
+std::atomic<int> g_var_n[kVars] = {};
+int g_var_last[kVars] = {-1, -1, -1};
+std::atomic<uint64_t> g_var_played{0}, g_var_dropped{0};
 
 struct EngineCb final : IXAudio2EngineCallback {
     void STDMETHODCALLTYPE OnProcessingPassStart() override {}
@@ -133,6 +189,92 @@ void synth_click(std::vector<int16_t>& out) {
         if (i < fin) g *= static_cast<float>(i) / fin;
         if (i > kSynthSamples - fout) g *= static_cast<float>(kSynthSamples - i) / fout;
         out[static_cast<size_t>(i)] = static_cast<int16_t>(std::lrintf(std::clamp(x[static_cast<size_t>(i)] * g, -1.0f, 1.0f) * 32767.0f));
+    }
+}
+
+void synth_thump(std::vector<float>& x, float f0, float f1, float dur, float tau, float noise, float ntau, float lp, uint32_t seed) {
+    const int n = static_cast<int>(dur * kRate);
+    if (static_cast<int>(x.size()) < n) x.resize(static_cast<size_t>(n), 0.0f);
+    float ph = 0.0f, lo = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float t = static_cast<float>(i) / kRate;
+        const float f = f1 + (f0 - f1) * std::exp(-t / 0.04f);
+        ph += 6.2831853f * f / kRate;
+        const float env = (1.0f - std::exp(-t / 0.002f)) * std::exp(-t / tau);
+        seed = seed * 1664525u + 1013904223u;
+        const float w = static_cast<float>(static_cast<int32_t>(seed)) * (1.0f / 2147483648.0f);
+        lo += lp * (w - lo);
+        x[static_cast<size_t>(i)] += std::sin(ph) * env + noise * lo * std::exp(-t / ntau);
+    }
+}
+void synth_whoosh(std::vector<float>& x, float dur, float lo_hz, float peak, float end_hz, uint32_t seed) {
+    const int n = static_cast<int>(dur * kRate);
+    x.assign(static_cast<size_t>(n), 0.0f);
+    float low = 0.0f, band = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float u = static_cast<float>(i) / static_cast<float>(n);
+        const float fc = u < 0.55f ? lo_hz + (peak - lo_hz) * (u / 0.55f) : peak + (end_hz - peak) * ((u - 0.55f) / 0.45f);
+        const float f = 2.0f * std::sin(3.14159265f * fc / kRate);
+        seed = seed * 1664525u + 1013904223u;
+        const float w = static_cast<float>(static_cast<int32_t>(seed)) * (1.0f / 2147483648.0f);
+        low += f * band;
+        const float high = w - low - 0.9f * band;
+        band += f * high;
+        const float s = std::sin(3.14159265f * u);
+        x[static_cast<size_t>(i)] = band * s * s;
+    }
+}
+void add_slap(std::vector<float>& x, float gain, float tau, uint32_t seed) {
+    const int n = std::min(static_cast<int>(x.size()), static_cast<int>(tau * 8.0f * kRate));
+    float hp = 0.0f, prev = 0.0f;
+    for (int i = 0; i < n; ++i) {
+        const float t = static_cast<float>(i) / kRate;
+        seed = seed * 1664525u + 1013904223u;
+        const float w = static_cast<float>(static_cast<int32_t>(seed)) * (1.0f / 2147483648.0f) * std::exp(-t / tau);
+        hp = 0.85f * (hp + w - prev);
+        prev = w;
+        x[static_cast<size_t>(i)] += gain * hp;
+    }
+}
+void finish(const std::vector<float>& x, float peak, std::vector<int16_t>& out) {
+    float m = 1e-6f;
+    for (float v : x) m = std::max(m, std::fabs(std::tanh(1.4f * v)));
+    const size_t n = x.size();
+    const size_t fin = kRate / 2000, fout = kRate / 100;
+    out.resize(n);
+    for (size_t i = 0; i < n; ++i) {
+        float g = peak / m;
+        if (i < fin) g *= static_cast<float>(i) / static_cast<float>(fin);
+        if (i + fout > n) g *= static_cast<float>(n - i) / static_cast<float>(fout);
+        out[i] = static_cast<int16_t>(std::lrintf(std::clamp(std::tanh(1.4f * x[i]) * g, -1.0f, 1.0f) * 32767.0f));
+    }
+}
+void synth_fx(int id, std::vector<int16_t>& out) {
+    std::vector<float> x;
+    switch (id) {
+        case 0:
+            synth_whoosh(x, 0.24f, 350.0f, 1600.0f, 600.0f, 0x1B873593u);
+            finish(x, 0.45f, out);
+            break;
+        case 1:
+            synth_thump(x, 140.0f, 48.0f, 0.30f, 0.10f, 0.5f, 0.006f, 0.25f, 0x85EBCA6Bu);
+            add_slap(x, 0.25f, 0.004f, 0xC2B2AE35u);
+            finish(x, 0.85f, out);
+            break;
+        case 2:
+            synth_thump(x, 110.0f, 38.0f, 0.38f, 0.13f, 0.8f, 0.030f, 0.08f, 0x27D4EB2Fu);
+            finish(x, 0.90f, out);
+            break;
+        case 3:
+            synth_thump(x, 170.0f, 70.0f, 0.18f, 0.05f, 0.6f, 0.004f, 0.35f, 0x165667B1u);
+            add_slap(x, 0.35f, 0.003f, 0xD3A2646Cu);
+            finish(x, 0.75f, out);
+            break;
+        default:
+            synth_thump(x, 220.0f, 110.0f, 0.14f, 0.03f, 0.2f, 0.004f, 0.4f, 0xFD7046C5u);
+            add_slap(x, 0.9f, 0.006f, 0xB55A4F09u);
+            finish(x, 0.80f, out);
+            break;
     }
 }
 
@@ -257,6 +399,11 @@ void engine_close() {
             v->DestroyVoice();
             v = nullptr;
         }
+    for (auto& v : g_fx_voice)
+        if (v) {
+            v->DestroyVoice();
+            v = nullptr;
+        }
     if (g_master) {
         g_master->DestroyVoice();
         g_master = nullptr;
@@ -297,6 +444,8 @@ bool engine_open() {
     g_out_rate = vd.InputSampleRate;
     for (auto& v : g_voice)
         if (FAILED(hr = g_xa->CreateSourceVoice(&v, &g_wf, 0, XAUDIO2_DEFAULT_FREQ_RATIO, &g_voice_cb))) return fail("CreateSourceVoice", hr);
+    for (auto& v : g_fx_voice)
+        if (FAILED(hr = g_xa->CreateSourceVoice(&v, &g_wf, 0, XAUDIO2_DEFAULT_FREQ_RATIO, &g_voice_cb))) return fail("CreateSourceVoice (strike)", hr);
     g_fail_what = nullptr;
     g_fail_hr = 0;
     g_ready = true;
@@ -349,6 +498,127 @@ void play_one() {
     g_dropped.fetch_add(1, std::memory_order_relaxed);
 }
 
+void play_fx(const FxReq& q) {
+    if (!g_ready.load() || !g_fx_ready.load(std::memory_order_acquire) || q.id < 0 || q.id >= kFx || g_fx[q.id].pcm.empty()) {
+        g_fx_dropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const float a = (std::clamp(q.pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
+    const UINT32 dc = g_channels.load();
+    for (int k = 0; k < kFxVoices; ++k) {
+        const uint32_t vi = g_fx_next++ % kFxVoices;
+        IXAudio2SourceVoice* v = g_fx_voice[vi];
+        if (!v) break;
+        XAUDIO2_VOICE_STATE s{};
+        v->GetState(&s, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        if (s.BuffersQueued) continue;
+        float lv[8] = {};
+        if (dc == 1) {
+            lv[0] = 1.0f;
+        } else {
+            lv[0] = std::cos(a);
+            lv[1] = std::sin(a);
+        }
+        if (dc >= 1 && dc <= 8) v->SetOutputMatrix(nullptr, 1, dc, lv);
+        v->SetVolume(std::clamp(q.gain, 0.0f, 1.0f));
+        XAUDIO2_BUFFER b{};
+        b.Flags = XAUDIO2_END_OF_STREAM;
+        FxSound& fs = g_fx[q.id];
+        const size_t takes = 1 + fs.alt.size();
+        const size_t t = fs.turn++ % takes;
+        const std::vector<int16_t>& pcm = t == 0 ? fs.pcm : fs.alt[t - 1];
+        const int16_t* data = pcm.data();
+        size_t n = pcm.size();
+        if (q.id == kFxSpin && n >= 960) {
+            const size_t len = n / 2;
+            const size_t start = static_cast<size_t>(fx_rand() % static_cast<uint32_t>(n - len + 1));
+            std::vector<int16_t>& sc = g_fx_scratch[vi];
+            sc.assign(pcm.begin() + static_cast<std::ptrdiff_t>(start), pcm.begin() + static_cast<std::ptrdiff_t>(start + len));
+            const size_t fade = std::min<size_t>(384, len / 4);
+            for (size_t i = 0; i < fade; ++i) {
+                const float g = static_cast<float>(i) / static_cast<float>(fade);
+                sc[i] = static_cast<int16_t>(static_cast<float>(sc[i]) * g);
+                sc[len - 1 - i] = static_cast<int16_t>(static_cast<float>(sc[len - 1 - i]) * g);
+            }
+            data = sc.data();
+            n = len;
+        }
+        b.AudioBytes = static_cast<UINT32>(n * sizeof(int16_t));
+        b.pAudioData = reinterpret_cast<const BYTE*>(data);
+        if (SUCCEEDED(v->SubmitSourceBuffer(&b)) && SUCCEEDED(v->Start(0))) g_fx_played.fetch_add(1, std::memory_order_relaxed);
+        else g_fx_dropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    g_fx_dropped.fetch_add(1, std::memory_order_relaxed);
+}
+
+void load_vars() {
+    char name[48];
+    for (int f = 0; f < kVars; ++f) {
+        auto add = [&](const char* nm) {
+            std::vector<int16_t> pcm, out;
+            WAVEFORMATEX wf{};
+            const WavRead r = read_wav(resolve(nm), pcm, wf);
+            if (r == WavRead::NotPcm) log::warn("[audio] [%s] %s: not a 16-bit PCM WAV of 1-2 channels at 8-96 kHz; skipped", kVarName[f], nm);
+            if (r != WavRead::Ok) return;
+            to_voice_format(pcm, wf, out, nullptr);
+            if (!out.empty()) g_var[f].push_back(std::move(out));
+        };
+        if (kVarSingle[f]) add(kVarSingle[f]);
+        for (int i = 1; i <= kVarMax; ++i) {
+            std::snprintf(name, sizeof name, kVarFile[f], i);
+            add(name);
+        }
+        g_var_n[f].store(static_cast<int>(g_var[f].size()), std::memory_order_relaxed);
+        log::info("[audio] [%s] %zu sounds (%s)%s", kVarName[f], g_var[f].size(), kVarFile[f], g_var[f].empty() ? ": none, silent" : "");
+    }
+    g_var_ready.store(true, std::memory_order_release);
+}
+
+void play_var(const FxReq& q) {
+    const int f = q.id - kVarId;
+    const int n = (f >= 0 && f < kVars) ? static_cast<int>(g_var[f].size()) : 0;
+    if (!g_ready.load() || !g_var_ready.load(std::memory_order_acquire) || n == 0) {
+        g_var_dropped.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    int pick = static_cast<int>(fx_rand() % static_cast<uint32_t>(n));
+    if (n > 1 && pick == g_var_last[f]) pick = (pick + 1 + static_cast<int>(fx_rand() % static_cast<uint32_t>(n - 1))) % n;
+    const float gain = std::clamp(q.gain, 0.0f, 1.0f) * (0.7f + 0.3f * static_cast<float>(fx_rand() % 1001u) / 1000.0f);
+    const float a = (std::clamp(q.pan, -1.0f, 1.0f) + 1.0f) * 0.78539816f;
+    const UINT32 dc = g_channels.load();
+    for (int k = 0; k < kFxVoices; ++k) {
+        const uint32_t vi = g_fx_next++ % kFxVoices;
+        IXAudio2SourceVoice* v = g_fx_voice[vi];
+        if (!v) break;
+        XAUDIO2_VOICE_STATE s{};
+        v->GetState(&s, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        if (s.BuffersQueued) continue;
+        float lv[8] = {};
+        if (dc == 1) {
+            lv[0] = 1.0f;
+        } else {
+            lv[0] = std::cos(a);
+            lv[1] = std::sin(a);
+        }
+        if (dc >= 1 && dc <= 8) v->SetOutputMatrix(nullptr, 1, dc, lv);
+        v->SetVolume(gain);
+        XAUDIO2_BUFFER b{};
+        b.Flags = XAUDIO2_END_OF_STREAM;
+        const std::vector<int16_t>& pcm = g_var[f][static_cast<size_t>(pick)];
+        b.AudioBytes = static_cast<UINT32>(pcm.size() * sizeof(int16_t));
+        b.pAudioData = reinterpret_cast<const BYTE*>(pcm.data());
+        if (SUCCEEDED(v->SubmitSourceBuffer(&b)) && SUCCEEDED(v->Start(0))) {
+            g_var_last[f] = pick;
+            g_var_played.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            g_var_dropped.fetch_add(1, std::memory_order_relaxed);
+        }
+        return;
+    }
+    g_var_dropped.fetch_add(1, std::memory_order_relaxed);
+}
+
 DWORD WINAPI audio_thread(void*) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);  // this thread only
     for (int si = 0; si < kSounds; ++si) {  // the default (0), then the families' (1-3)
@@ -379,10 +649,57 @@ DWORD WINAPI audio_thread(void*) {
     g_from_wav = g_snd[0].from_wav;
     g_override = g_from_wav;  // EmptyClickWav, when set, plays for every family
     g_pcm_ready.store(true, std::memory_order_release);
+    for (int i = 0; i < kFx; ++i) {
+        FxSound& s = g_fx[i];
+        std::vector<int16_t> pcm;
+        WAVEFORMATEX wf{};
+        const bool is_default = s.path == std::string("RDRVR_fx_") + kFxName[i] + ".wav";
+        if (!s.path.empty()) {
+            const WavRead r = read_wav(resolve(s.path), pcm, wf);
+            if (r == WavRead::Ok) {
+                to_voice_format(pcm, wf, s.pcm, nullptr);
+                s.from_wav = !s.pcm.empty();
+            } else if (!is_default || r == WavRead::NotPcm) {
+                log::warn("[audio] [%s] %s %s: %s; %s instead", kFxSection[i], kFxKey[i], s.path.c_str(),
+                          r == WavRead::CannotOpen ? "cannot open" : "not a 16-bit PCM WAV of 1-2 channels at 8-96 kHz",
+                          i < kFxSynth ? "synthesised" : "silent");
+            }
+        }
+        if (!s.from_wav && i < kFxSynth) synth_fx(i, s.pcm);
+        const size_t dot = s.path.rfind('.');
+        if (s.from_wav && dot != std::string::npos) {
+            for (int k = 2; k <= kFxAltMax; ++k) {
+                const std::string ap = s.path.substr(0, dot) + "_" + std::to_string(k) + s.path.substr(dot);
+                std::vector<int16_t> apcm, aout;
+                WAVEFORMATEX awf{};
+                const WavRead ar = read_wav(resolve(ap), apcm, awf);
+                if (ar == WavRead::NotPcm)
+                    log::warn("[audio] [%s] %s: not a 16-bit PCM WAV of 1-2 channels at 8-96 kHz; skipped", kFxSection[i], ap.c_str());
+                if (ar != WavRead::Ok) break;
+                to_voice_format(apcm, awf, aout, nullptr);
+                if (aout.empty()) break;
+                s.alt.push_back(std::move(aout));
+            }
+            if (!s.alt.empty())
+                log::info("[audio] [%s] %s: %zu takes in turn (%s and %s_2..%zu)", kFxSection[i], kFxName[i], 1 + s.alt.size(), s.path.c_str(),
+                          s.path.substr(0, dot).c_str(), 1 + s.alt.size());
+        }
+    }
+    g_fx_ready.store(true, std::memory_order_release);
+    log::info("[audio] [Strike] sounds: whoosh %s, kick %s, stomp %s, punch %s, chop %s", g_fx[0].from_wav ? g_fx[0].path.c_str() : "synthesised",
+              g_fx[1].from_wav ? g_fx[1].path.c_str() : "synthesised", g_fx[2].from_wav ? g_fx[2].path.c_str() : "synthesised",
+              g_fx[3].from_wav ? g_fx[3].path.c_str() : "synthesised", g_fx[4].from_wav ? g_fx[4].path.c_str() : "synthesised");
+    log::info("[audio] [Flywheel] sounds: spin %s, catch %s", g_fx[5].from_wav ? g_fx[5].path.c_str() : "none (no WAV: silent)",
+              g_fx[6].from_wav ? g_fx[6].path.c_str() : "none (no WAV: silent)");
+    log::info("[audio] [Holsters] the pocket watch's tick: %s", g_fx[7].from_wav ? g_fx[7].path.c_str() : "none (no WAV: silent)");
+    load_vars();
     uint32_t seen = g_req.load(std::memory_order_acquire);
     for (;;) {
         const int m = g_mode.load();
-        const bool want = m == 0 || m == 2;
+        bool var_on = false;
+        for (int f = 0; f < kVars; ++f) var_on = var_on || g_var_on[f].load(std::memory_order_relaxed);
+        const bool want = m == 0 || m == 2 || g_fx_on.load(std::memory_order_relaxed) || g_fly_fx_on.load(std::memory_order_relaxed) ||
+                          g_watch_fx_on.load(std::memory_order_relaxed) || var_on;
         if (g_lost.exchange(false)) {
             engine_close();
             if (want) log::warn("[audio] the device was lost or changed: reopening");
@@ -400,6 +717,22 @@ DWORD WINAPI audio_thread(void*) {
                 g_dropped.fetch_add(1, std::memory_order_relaxed);
         }
         seen = cur;
+        {
+            FxReq q[8];
+            int n = 0;
+            {
+                std::lock_guard lk(g_fx_mu);
+                n = g_fx_n;
+                std::copy(g_fx_q, g_fx_q + n, q);
+                g_fx_n = 0;
+            }
+            for (int i = 0; i < n; ++i) {
+                if (q[i].id >= kVarId)
+                    play_var(q[i]);
+                else
+                    play_fx(q[i]);
+            }
+        }
         if (g_xa) {
             XAUDIO2_PERFORMANCE_DATA pd{};
             g_xa->GetPerformanceData(&pd);
@@ -442,6 +775,8 @@ void init() {
     g_pan_max = clamp01(config::get_float("Reload", "EmptyClickPan", 0.5f));
     g_wav_path = config::get_string("Reload", "EmptyClickWav", "");
     for (int si = 1; si < kSounds; ++si) g_family_path[si] = config::get_string("Reload", kFamilyKey[si], kFamilyFile[si]);
+    for (int i = 0; i < kFx; ++i)
+        g_fx[i].path = config::get_string(kFxSection[i], kFxKey[i], (std::string("RDRVR_fx_") + kFxName[i] + ".wav").c_str());
     g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     bool started = false;
     if (g_wake)
@@ -453,6 +788,63 @@ void init() {
     log::info("[audio] empty gun: %s (volume %.2f, pan %.2f)%s", mode_name(g_mode.load()), g_volume.load(), g_pan_max.load(),
               started ? "" : "; NO AUDIO THREAD: the buzz only");
 }
+
+void fx(Fx f, float gain, float pan) {
+    const int id = static_cast<int>(f);
+    if (id < 0 || id >= kFx || !(gain > 0.0f)) return;
+    {
+        std::lock_guard lk(g_fx_mu);
+        if (g_fx_n >= 8) {
+            g_fx_dropped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        g_fx_q[g_fx_n++] = {id, gain, pan};
+    }
+    if (g_wake) SetEvent(g_wake);
+}
+void set_fx_enabled(bool on) {
+    if (g_fx_on.exchange(on) != on) log::info("[audio] [Strike] sounds %s", on ? "on" : "off");
+    if (g_wake) SetEvent(g_wake);
+}
+void set_flywheel_fx_enabled(bool on) {
+    if (g_fly_fx_on.exchange(on) != on) log::info("[audio] [Flywheel] sounds %s", on ? "on" : "off");
+    if (g_wake) SetEvent(g_wake);
+}
+void set_watch_fx_enabled(bool on) {
+    if (g_watch_fx_on.exchange(on) != on) log::info("[audio] [Holsters] the pocket watch's tick %s", on ? "on" : "off");
+    if (g_wake) SetEvent(g_wake);
+}
+float fx_seconds(Fx f) {
+    const int id = static_cast<int>(f);
+    if (id < 0 || id >= kFx || !g_fx_ready.load(std::memory_order_acquire)) return 0.0f;
+    return static_cast<float>(g_fx[id].pcm.size()) / 48000.0f;
+}
+void var(Var v, float gain, float pan) {
+    const int f = static_cast<int>(v);
+    if (f < 0 || f >= kVars || !(gain > 0.0f) || !g_var_on[f].load(std::memory_order_relaxed)) return;
+    {
+        std::lock_guard lk(g_fx_mu);
+        if (g_fx_n >= 8) {
+            g_var_dropped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        g_fx_q[g_fx_n++] = {kVarId + f, gain, pan};
+    }
+    if (g_wake) SetEvent(g_wake);
+}
+void set_var_enabled(Var v, bool on) {
+    const int f = static_cast<int>(v);
+    if (f < 0 || f >= kVars) return;
+    if (g_var_on[f].exchange(on) != on) log::info("[audio] [%s] sounds %s", kVarName[f], on ? "on" : "off");
+    if (g_wake) SetEvent(g_wake);
+}
+int var_count(Var v) {
+    const int f = static_cast<int>(v);
+    return (f >= 0 && f < kVars) ? g_var_n[f].load(std::memory_order_relaxed) : 0;
+}
+void casing(float gain, float pan) { var(Var::Casing, gain, pan); }
+void set_casings_enabled(bool on) { set_var_enabled(Var::Casing, on); }
+int casing_variants() { return var_count(Var::Casing); }
 
 int click_family(int w) {
     if (w >= 0 && w <= 7) return 1;                                     // revolvers and pistols
@@ -514,6 +906,39 @@ std::string command(const std::string& line) {
     } else if (v == "reset") {
         g_lost = true;
         if (g_wake) SetEvent(g_wake);
+    } else if (v == "fx" || v == "fxdump") {
+        std::string nm, arg;
+        in >> nm >> arg;
+        int id = -1;
+        for (int i = 0; i < kFx; ++i)
+            if (nm == kFxName[i]) id = i;
+        if (id < 0) return "ERROR usage: sound fx <whoosh|kick|stomp|punch|chop> [gain] | sound fxdump <name> <file.wav>";
+        if (v == "fx") {
+            const float g = arg.empty() ? 0.8f : static_cast<float>(std::atof(arg.c_str()));
+            fx(static_cast<Fx>(id), g, 0.0f);
+            return std::string("played the ") + kFxName[id] + (g_fx_ready.load() ? "" : " (not made yet)");
+        }
+        if (!g_fx_ready.load(std::memory_order_acquire)) return "ERROR the strike sounds are not made yet";
+        FILE* f = nullptr;
+        if (arg.empty() || fopen_s(&f, arg.c_str(), "wb") != 0 || !f) return "ERROR cannot write " + arg;
+        const std::vector<int16_t>& pcm = g_fx[id].pcm;
+        const uint32_t data = static_cast<uint32_t>(pcm.size() * 2), riff = 36 + data, fmt_len = 16;
+        const uint16_t pcm_tag = WAVE_FORMAT_PCM;
+        std::fwrite("RIFF", 1, 4, f);
+        std::fwrite(&riff, 4, 1, f);
+        std::fwrite("WAVEfmt ", 1, 8, f);
+        std::fwrite(&fmt_len, 4, 1, f);
+        std::fwrite(&pcm_tag, 2, 1, f);
+        std::fwrite(&g_wf.nChannels, 2, 1, f);
+        std::fwrite(&g_wf.nSamplesPerSec, 4, 1, f);
+        std::fwrite(&g_wf.nAvgBytesPerSec, 4, 1, f);
+        std::fwrite(&g_wf.nBlockAlign, 2, 1, f);
+        std::fwrite(&g_wf.wBitsPerSample, 2, 1, f);
+        std::fwrite("data", 1, 4, f);
+        std::fwrite(&data, 4, 1, f);
+        std::fwrite(pcm.data(), 2, pcm.size(), f);
+        std::fclose(f);
+        return "wrote " + arg;
     } else if (v == "dump") {
         std::string path;
         in >> path;

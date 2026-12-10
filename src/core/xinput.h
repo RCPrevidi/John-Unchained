@@ -14,6 +14,7 @@ bool install();
 void press(uint16_t buttons, uint32_t ms);
 // Test aid ("stick lx ly rx ry ms"): pad 0's sticks held at these (-1..1) for `ms`, no buttons.
 void press_sticks(float lx, float ly, float rx, float ry, uint32_t ms);
+void tap(uint16_t buttons, uint32_t ms);
 // The gameplay layer's pad (controls.cpp: the controllers mapped onto the game's pad; pose.cpp turns the left stick
 // for head-relative walking): while `on`, merged into pad 0 with a real pad's state: buttons or'd, each stick the one
 // pushed further, each trigger the larger. Presenting thread.

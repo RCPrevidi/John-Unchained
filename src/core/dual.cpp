@@ -28,6 +28,7 @@
 #include "core/pose.h"
 #include "core/offhand.h"
 #include "core/reload.h"
+#include "core/strike.h"
 #include "core/whistle.h"
 
 namespace rdrvr::dual {
@@ -141,6 +142,18 @@ std::atomic<bool> g_carry_T_made{false};
 std::atomic<double> g_carry_ms{0.0}, g_carry_ret_ms{0.0};  // begin_carry's time, carry_return's
 std::atomic<int> g_carry_weapon{-1};
 std::atomic<uint64_t> g_carries{0}, g_carry_takes{0};
+std::atomic<uint32_t> g_two_seq{0};
+CarryTwo g_two;
+std::atomic<int> g_rehand_ctrl{-1}, g_rehand_john{-1}, g_rehand_from{-1}, g_rehand_to{-1};
+std::atomic<double> g_rehand_ms{0.0};
+char g_rehand_why[96] = {};
+std::atomic<uint64_t> g_rehands{0}, g_rehand_lost{0}, g_carry_line{0}, g_two_begins{0};
+constexpr double kRehandMaxMs = 500.0;
+void two_write(const CarryTwo& t) {
+    g_two_seq.fetch_add(1, std::memory_order_acq_rel);  // odd while writing
+    g_two = t;
+    g_two_seq.fetch_add(1, std::memory_order_release);
+}
 // [Hands] DualWieldCopy (run 4 item 3): the same sidearm in the free hand, a copy of the gun in hand
 std::atomic<bool> g_copy_en{false};
 std::atomic<bool> g_same_at_its{true};  // [Hands] DualWieldSameAtItsHolster
@@ -1148,6 +1161,7 @@ ActorHit_t o_actor_hit = nullptr;
 std::atomic<bool> g_hitlog{false};
 std::atomic<uint64_t> g_hitlog_n{0};
 void hk_actor_hit(uintptr_t actor, uint8_t* info) {
+    strike::on_actor_hit(actor, info, false);
     if (g_copy_dmg.load(std::memory_order_relaxed) && info) {  // [Hands] CopyOwnDamage (above)
         const uintptr_t ip = reinterpret_cast<uintptr_t>(info);
         int32_t kind = -1, wpn = -1;
@@ -1197,6 +1211,7 @@ void hk_actor_hit(uintptr_t actor, uint8_t* info) {
                   static_cast<double>(g_copy_last));
     }
     o_actor_hit(actor, info);
+    strike::on_actor_hit(actor, info, true);
 }
 
 // FUN_140301680(W, &matrix ptr, &local): the muzzle flash's followed matrix. For the copy's shot it is ours, kept on
@@ -1484,13 +1499,13 @@ bool install() {
                          &o_muzzle_fx);
     g_copy_dmg = config::get_bool("Hands", "CopyOwnDamage", true);  // (2026-11-04, item 4; on by default 2026-11-05, the user)
     const bool hitlog_cfg = config::get_bool("Debug", "HitLog", false);
-    if ((hitlog_cfg || g_copy_dmg.load()) && anchors::addr(anchors::Id::ActorHit) && !anchors::stand_down()) {  // (research: not ok's)
+    if ((hitlog_cfg || g_copy_dmg.load() || strike::enabled()) && anchors::addr(anchors::Id::ActorHit) && !anchors::stand_down()) {  // (research: not ok's)
         // (the hook also scales the copy's hits: installed with either, the lines only with HitLog)
         const bool inst = hooks::install("RDR actor hit (the hit log, the copy's damage)", reinterpret_cast<void*>(anchors::addr(anchors::Id::ActorHit)),
                                          hk_actor_hit, &o_actor_hit);
         g_hitlog = inst && hitlog_cfg;
-        log::info("[wield] the actor hit hook: %s (the hit log %d, the copy's own damage %d)", inst ? "installed" : "NOT installed", g_hitlog.load() ? 1 : 0,
-                  g_copy_dmg.load() ? 1 : 0);
+        log::info("[wield] the actor hit hook: %s (the hit log %d, the copy's own damage %d, the strikes' knockback %d)", inst ? "installed" : "NOT installed",
+                  g_hitlog.load() ? 1 : 0, g_copy_dmg.load() ? 1 : 0, strike::enabled() ? 1 : 0);
         if (!inst) g_copy_dmg = false;
     } else if (g_copy_dmg.load()) {
         g_copy_dmg = false;
@@ -1785,6 +1800,10 @@ void end(const char* why) {
     g_want_john.store(-1, std::memory_order_relaxed);
     g_carry.store(false, std::memory_order_release);
     g_carry_ret.store(false);
+    if (carry) {
+        g_rehand_ctrl.store(-1, std::memory_order_release);
+        two_write(CarryTwo{});
+    }
     g_want_gen.fetch_add(1, std::memory_order_release);
     g_ends.fetch_add(1, std::memory_order_relaxed);
     if (const int fs = g_forced.exchange(-1); fs >= 0) {  // the slot's force flag cleared again (the gun stays shown on its holster)
@@ -1837,6 +1856,9 @@ void begin_carry(int ctrl, int john, int slot, uintptr_t item, uintptr_t W, cons
         g_carry_adopt_tick.store(0, std::memory_order_relaxed);
     }
     g_carries.fetch_add(1, std::memory_order_release);  // (before the carry: the game thread's carry_serial sees a new carry's number with it)
+    g_carry_line.store(g_carries.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    g_rehand_ctrl.store(-1, std::memory_order_release);
+    two_write(CarryTwo{});
     g_carry.store(true, std::memory_order_release);
     g_want_slot.store(slot, std::memory_order_relaxed);
     g_want_john.store(john, std::memory_order_relaxed);
@@ -1896,6 +1918,109 @@ void carry_return() {
 }
 bool carry_returning() { return g_carry.load() && g_carry_ret.load(); }
 
+void carry_two_begin(int ctrl, int john, const float at[3], const float piv[3]) {
+    std::lock_guard lock(g_mx);
+    if (!g_carry.load() || g_carry_ret.load() || ctrl < 0 || ctrl > 1 || john < 0 || john > 1 || ctrl == g_want_ctrl.load() || !at || !piv) return;
+    for (int k = 0; k < 3; ++k)
+        if (!std::isfinite(at[k]) || !std::isfinite(piv[k])) return;
+    CarryTwo t;
+    t.on = true;
+    t.ctrl = ctrl;
+    t.john = john;
+    std::memcpy(t.at, at, sizeof(t.at));
+    std::memcpy(t.piv, piv, sizeof(t.piv));
+    t.ms = log::now_ms();
+    two_write(t);
+    g_two_begins.fetch_add(1, std::memory_order_relaxed);
+    const float dx = at[0] - piv[0], dy = at[1] - piv[1], dz = at[2] - piv[2];
+    log::info("[wield] the %s hand joins the carried gun (John's %s): two hands, turned about the carrying hand's grip; its grip %.2f m from "
+              "that one, at (%.3f %.3f %.3f) in the gun's frame", ctrl ? "right" : "left", john ? "right" : "left", std::sqrt(dx * dx + dy * dy + dz * dz),
+              at[0], at[1], at[2]);
+}
+bool carry_two(CarryTwo* out) {
+    if (!out || !g_carry.load(std::memory_order_acquire)) return false;
+    for (int tries = 0; tries < 8; ++tries) {
+        const uint32_t s0 = g_two_seq.load(std::memory_order_acquire);
+        if (s0 & 1) continue;
+        const CarryTwo t = g_two;
+        if (g_two_seq.load(std::memory_order_acquire) != s0) continue;
+        if (!t.on) return false;
+        *out = t;
+        return true;
+    }
+    return false;
+}
+void carry_rehand(int ctrl, int john, const char* why) {
+    std::lock_guard lock(g_mx);
+    if (!g_carry.load() || g_carry_ret.load() || ctrl < 0 || ctrl > 1 || john < 0 || john > 1 || g_rehand_ctrl.load() >= 0) return;
+    std::snprintf(g_rehand_why, sizeof(g_rehand_why), "%s", why ? why : "?");
+    g_rehand_john.store(john, std::memory_order_relaxed);
+    g_rehand_ms.store(log::now_ms(), std::memory_order_relaxed);
+    g_rehand_ctrl.store(ctrl, std::memory_order_release);
+    log::limited("dual.rehand.ask", 60, "[wield] the carry to the %s hand (John's %s): %s", ctrl ? "right" : "left", john ? "right" : "left", g_rehand_why);
+}
+bool carry_rehand_pending(int* ctrl, int* john) {
+    int c = g_rehand_ctrl.load(std::memory_order_acquire);
+    if (c < 0) return false;
+    if (log::now_ms() - g_rehand_ms.load(std::memory_order_relaxed) > kRehandMaxMs) {
+        if (g_rehand_ctrl.compare_exchange_strong(c, -1)) {
+            g_rehand_lost.fetch_add(1, std::memory_order_relaxed);
+            log::limited("dual.rehand.lost", 30, "[wield] the carry's hand-over to the %s hand not made within %.0f ms (the gun not placed): dropped",
+                         c ? "right" : "left", kRehandMaxMs);
+        }
+        return false;
+    }
+    if (ctrl) *ctrl = c;
+    if (john) *john = g_rehand_john.load(std::memory_order_relaxed);
+    return true;
+}
+bool carry_rehand_apply(const float P[16], const float hand0[3], const float rot0[9]) {
+    std::unique_lock<std::recursive_mutex> lock(g_mx, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    int c = g_rehand_ctrl.load(std::memory_order_acquire);
+    if (c < 0 || !P || !hand0 || !rot0) return false;
+    const int j = g_rehand_john.load(std::memory_order_relaxed);
+    if (!g_carry.load() || g_carry_ret.load() || j < 0 || j > 1) {
+        g_rehand_ctrl.store(-1, std::memory_order_release);
+        return false;
+    }
+    for (int i = 0; i < 16; ++i)
+        if ((i & 3) != 3 && !std::isfinite(P[i])) return false;
+    for (int k = 0; k < 3; ++k)
+        if (!std::isfinite(hand0[k])) return false;
+    for (int i = 0; i < 9; ++i)
+        if (!std::isfinite(rot0[i])) return false;
+    if (!g_rehand_ctrl.compare_exchange_strong(c, -1)) return false;
+    const int from = g_want_john.load(std::memory_order_relaxed);
+    g_carry_T_made.store(false, std::memory_order_release);
+    g_carry_seq.fetch_add(1, std::memory_order_acq_rel);     // odd while writing
+    std::memcpy(g_carry_P, P, sizeof(g_carry_P));
+    std::memcpy(g_carry_hand0, hand0, sizeof(g_carry_hand0));
+    std::memcpy(g_carry_rot0, rot0, sizeof(g_carry_rot0));
+    g_carry_seq.fetch_add(1, std::memory_order_release);
+    {
+        float clip_now = -1.0f;
+        const uintptr_t W = g_W.load(std::memory_order_relaxed);
+        if (W && rd(W + 0x12c, &clip_now) && std::isfinite(clip_now) && clip_now >= 0.0f) g_carry_clip0.store(clip_now, std::memory_order_relaxed);
+    }
+    g_carries.fetch_add(1, std::memory_order_release);
+    g_want_john.store(j, std::memory_order_relaxed);
+    g_want_ctrl.store(c, std::memory_order_relaxed);
+    g_john.store(j, std::memory_order_relaxed);
+    two_write(CarryTwo{});
+    g_rehand_from.store(from, std::memory_order_relaxed);
+    g_rehand_to.store(j, std::memory_order_relaxed);
+    g_rehands.fetch_add(1, std::memory_order_release);
+    log::limited("dual.rehand.made", 60, "[wield] the carried gun goes on in the %s hand (John's %s, was his %s) from where it is: the game's slot untouched (%s)",
+                 c ? "right" : "left", j ? "right" : "left", from == 1 ? "right" : from == 0 ? "left" : "?", g_rehand_why);
+    return true;
+}
+uint64_t carry_rehands(int* from_john, int* to_john) {
+    if (from_john) *from_john = g_rehand_from.load(std::memory_order_relaxed);
+    if (to_john) *to_john = g_rehand_to.load(std::memory_order_relaxed);
+    return g_rehands.load(std::memory_order_acquire);
+}
+
 State state() {
     State s;
     s.ctrl = g_want_ctrl.load(std::memory_order_relaxed);
@@ -1909,6 +2034,7 @@ State state() {
         s.carry_weapon = g_carry_weapon.load(std::memory_order_relaxed);
         s.carry_T_ok = g_carry_T_made.load(std::memory_order_acquire);
         s.carry_ms = g_carry_ms.load(std::memory_order_relaxed);
+        s.carry_line = g_carry_line.load(std::memory_order_relaxed);
     }
     s.ready = (s.copy ? g_copy_W.load(std::memory_order_relaxed) : g_W.load(std::memory_order_relaxed)) != 0 &&
               g_valid_gen.load(std::memory_order_acquire) == g_want_gen.load(std::memory_order_acquire);

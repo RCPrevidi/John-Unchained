@@ -34,6 +34,13 @@ uintptr_t g_max_addr[kSlots] = {};
 SRWLOCK g_max_lock[kSlots] = {SRWLOCK_INIT, SRWLOCK_INIT, SRWLOCK_INIT};
 double g_us_per_tick = 0.0;
 constexpr int kMaxPages = 8;  // the fast path's longest range (a skeleton's matrices: 0x40 a bone, a few pages)
+struct PageProof {
+    uintptr_t page = 0;
+    uint64_t tick = 0;
+    unsigned prot = 0;
+};
+thread_local PageProof t_proof[64];
+std::atomic<uint64_t> g_proof_hits{0};
 
 // The loaded image's own section table (GetModuleHandle(nullptr): the headers as mapped)
 void parse() {
@@ -124,6 +131,17 @@ bool fast_readable(uintptr_t a, size_t n, unsigned mask) {
     const uintptr_t p0 = a & ~uintptr_t{0xfff}, p1 = (a + n - 1) & ~uintptr_t{0xfff};
     const size_t pages = static_cast<size_t>((p1 - p0) >> 12) + 1;
     if (pages > kMaxPages) return false;
+    const uint64_t tick = GetTickCount64();
+    bool known = true;
+    for (size_t i = 0; i < pages && known; ++i) {
+        const PageProof& c = t_proof[((p0 >> 12) + i) & 63];
+        known = c.page == p0 + (i << 12) && c.tick == tick && (c.prot & mask & 0xffu);
+    }
+    if (known) {
+        g_proof_hits.fetch_add(1, std::memory_order_relaxed);
+        g_hits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
     PSAPI_WORKING_SET_EX_INFORMATION ws[kMaxPages];
     for (size_t i = 0; i < pages; ++i) {
         ws[i].VirtualAddress = reinterpret_cast<void*>(p0 + (i << 12));
@@ -150,6 +168,7 @@ bool fast_readable(uintptr_t a, size_t n, unsigned mask) {
             return false;
         }
     }
+    for (size_t i = 0; i < pages; ++i) t_proof[((p0 >> 12) + i) & 63] = {p0 + (i << 12), tick, static_cast<unsigned>(ws[i].VirtualAttributes.Win32Protection)};
     g_hits.fetch_add(1, std::memory_order_relaxed);
     return true;
 }

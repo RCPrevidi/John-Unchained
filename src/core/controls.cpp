@@ -26,9 +26,16 @@
 #include "core/log.h"
 #include "core/menu.h"
 #include "core/offhand.h"
+#include "core/watch.h"
 #include "core/pose.h"
+#include "core/climb.h"
+#include "core/npc_grab.h"
+#include "core/reins.h"
+#include "core/world_coll.h"
+#include "core/fps_move.h"
 #include "core/reload.h"
 #include "core/round_draw.h"
+#include "core/strike.h"
 #include "core/wheel.h"
 #include "core/whistle.h"
 #include "core/vr_mode.h"
@@ -86,6 +93,8 @@ bool g_lclk_was = false;
 constexpr double kChordWaitMs = 150.0;
 double g_lclk_since = 0.0, g_lclk_tap_until = 0.0;
 std::atomic<uint64_t> g_chord_held{0};  // chords whose L3 was kept from the game
+std::atomic<bool> g_left_recentre{false};
+std::atomic<uint64_t> g_click_recentres{0};
 // the physical crouch's press (pose.cpp): L3 for the game until then, a timer of its own (not inject's single slot, the
 // punch's and the lasso's; not xinput::press, the test aids'). Presenting thread
 double g_crouch_until = 0.0;
@@ -100,7 +109,11 @@ std::atomic<bool> g_trigger_aims{true}, g_aims_riding{true};
 // [Gestures] FistsBothTriggers (2026-10-14, the user: "Currently melee is triggered by pressing either trigger while
 // unarmed, I would like it to be triggered by holding both triggers at the same time while unarmed")
 std::atomic<bool> g_fists_both{true};
-std::atomic<bool> g_fist_armed{false};  // both triggers held with the fists: the stance (the pad thread writes)
+std::atomic<bool> g_fist_armed{false};
+std::atomic<bool> g_ohf_on{true};
+std::atomic<int> g_ohf_ctrl{-1};
+std::atomic<uint64_t> g_ohf_arms{0};
+std::atomic<bool> g_kick_on{true};
 double g_fist_arm_ms = 0.0;     // when the stance began (its LT waits for the fists' selection)
 double g_fist_select_ms = -1e9;  // the last SET_PLAYER_MELEE_MODE_SELECTED sent by the stance
 bool g_fist_hold_rt = false;     // a gun came into the hand during a stance: RT held back until it is let go
@@ -123,10 +136,30 @@ std::atomic<bool> g_aim_raised{true}, g_ready_gate{true};
 std::atomic<bool> g_sprint_drops{true};  // [Hands] SprintDropsAim: on foot, the game's sprint button lets the raised gun's LT go
 float g_sprint_hold_ms = 700.0f;         // [Hands] SprintHoldMs: how long after the last sprint press it stays let go
 double g_sprint_until = 0;
+std::atomic<bool> g_gait_on{true}, g_horse_hold{true};
+float g_gait_walk_from = 0.10f, g_gait_sprint_from = 0.90f, g_gait_walk_min = 0.38f, g_gait_walk_max = 0.60f;
+float g_tap_ms = 90.0f, g_tap_period_ms = 250.0f;
+float g_fps_walk_min = 1.0f, g_fps_walk_max = 3.65f, g_fps_sprint = 5.8f, g_fps_aim_max = 2.0f;
+float g_fps_aim_pitch = 30.0f;
+bool g_fps_aim_slow = false;
+std::atomic<uint64_t> g_fps_aim_slow_frames{0}, g_fps_aim_free_frames{0};
+std::atomic<bool> g_sprint_on_a{true};
+float g_fps_gun = 4.8f, g_fps_boost = 1.5f;
+bool g_st_gate = true, g_winded = false;  // (the pad's thread)
+float g_st_resume = 0.3f, g_st_max = 0.0f, g_st_start = 0.0f;
+double g_st_log_ms = 0.0;
+std::atomic<uint64_t> g_winds{0};
+bool g_full = false, g_boost = false;
+double g_boost_t0 = 0;
+std::atomic<uint64_t> g_boosts{0};
+bool g_gait_sprint = false, g_horse_spur = false;  // (the pad's thread)
+double g_gait_sprint_t0 = 0, g_horse_spur_t0 = 0;
+std::atomic<uint64_t> g_gait_sprints{0}, g_horse_spurs{0}, g_gait_tap_frames{0}, g_horse_tap_frames{0};
 std::atomic<bool> g_jump_drops{false};  // [Hands] JumpDropsAim (run 7 item 1f, off until the headset round)
 float g_jump_hold_ms = 1500.0f;         // [Hands] JumpHoldMs: LT let go that long from the jump's press (a vault's length)
 double g_jump_until = 0, g_jump_since = 0, g_jump_pulse_until = 0;
 bool g_jump_prev = false, g_jump_pending = false;
+bool g_fj_prev = false, g_fj_ours = false;
 std::atomic<uint64_t> g_jump_presses{0}, g_jump_waits{0};
 std::atomic<float> g_jump_wait_ms{0.0f};
 // [Gestures] Whistle (run 9 item 1, the user: "Add ability to whistle with off hand when weapon equipped in the
@@ -323,6 +356,10 @@ void init() {
     g_click_brake = config::get_bool("Horse", "StickClickBrake", true);
     g_trigger_aims = config::get_bool("Hands", "TriggerAims", true);
     g_fists_both = config::get_bool("Gestures", "FistsBothTriggers", true);
+    g_kick_on = config::get_bool("Gestures", "KickStomp", true);
+    g_ohf_on = config::get_bool("Gestures", "OneHandFists", true);
+    log::info("[controls] [Gestures] OneHandFists %d: a gun in one hand, the free hand's trigger + grip together = a fist that punches, "
+              "the right stick kicks", g_ohf_on.load() ? 1 : 0);
     g_aims_riding = config::get_bool("Hands", "TriggerAimsRiding", true);
     g_ride_no_draw = config::get_bool("Horse", "TriggerNoDraw", true);
     log::info("[controls] riding with nothing in hand, the triggers draw no gun (TriggerNoDraw) %d", g_ride_no_draw.load() ? 1 : 0);
@@ -331,10 +368,41 @@ void init() {
     g_sprint_drops = config::get_bool("Hands", "SprintDropsAim", true);
     g_sprint_hold_ms = config::get_float("Hands", "SprintHoldMs", 700.0f);
     g_sprint_hold_ms = g_sprint_hold_ms < 0 ? 0 : g_sprint_hold_ms > 5000 ? 5000 : g_sprint_hold_ms;
+    {
+        auto clampf = [](float v, float lo, float hi) { return !(v >= lo) ? lo : v > hi ? hi : v; };
+        g_gait_on = config::get_bool("Controls", "StickGait", true);
+        g_horse_hold = config::get_bool("Horse", "HoldSprint", true);
+        g_gait_walk_from = clampf(config::get_float("Controls", "StickWalkFrom", 0.10f), 0.0f, 0.5f);
+        g_gait_sprint_from = clampf(config::get_float("Controls", "StickSprintFrom", 0.90f), g_gait_walk_from + 0.1f, 1.01f);
+        g_gait_walk_min = clampf(config::get_float("Controls", "StickWalkMin", 0.38f), 0.0f, 1.0f);
+        g_gait_walk_max = clampf(config::get_float("Controls", "StickWalkMax", 0.60f), g_gait_walk_min, 1.0f);
+        g_tap_ms = clampf(config::get_float("Controls", "SprintTapMs", 90.0f), 30.0f, 500.0f);
+        g_tap_period_ms = clampf(config::get_float("Controls", "SprintTapPeriodMs", 250.0f), g_tap_ms + 30.0f, 2000.0f);
+        g_fps_walk_min = clampf(config::get_float("Controls", "FpsWalkMinSpeed", 1.0f), 0.0f, 8.0f);
+        g_fps_walk_max = clampf(config::get_float("Controls", "FpsWalkMaxSpeed", 3.65f), g_fps_walk_min, 8.0f);
+        g_fps_sprint = clampf(config::get_float("Controls", "FpsSprintSpeed", 5.8f), 0.0f, 12.0f);
+        g_fps_aim_max = clampf(config::get_float("Controls", "FpsAimMaxSpeed", 4.0f), 0.0f, 12.0f);
+        g_sprint_on_a = config::get_bool("Controls", "SprintOnA", true);
+        g_fps_gun = clampf(config::get_float("Controls", "FpsGunSpeed", 4.8f), 0.0f, 12.0f);
+        g_fps_boost = clampf(config::get_float("Controls", "FpsSprintBoost", 1.5f), 1.0f, 2.0f);
+        g_st_gate = config::get_bool("Controls", "StaminaGate", true);
+        g_st_resume = clampf(config::get_float("Controls", "StaminaResume", 0.3f), 0.05f, 1.0f);
+        g_fps_aim_pitch = clampf(config::get_float("Controls", "FpsAimSlowPitch", 30.0f), 0.0f, 90.0f);
+        log::info("[controls] the port's FPS movement speeds ([fps] says whether FpsMove is on): %.2f-%.2f m/s over the stick "
+                  "%.2f-%.2f, the sprint %.2f m/s (forward only: the stick within 45 degrees of where the head looks), aiming (LT or a "
+                  "two-handed hold) at most %.2f m/s while the barrel points within %.0f degrees of level (FpsAimSlowPitch; 90 = always)",
+                  g_fps_walk_min, g_fps_walk_max, g_gait_walk_from, g_gait_sprint_from, g_fps_sprint, g_fps_aim_max, g_fps_aim_pitch);
+        log::info("[controls] the port's stick gait (StickGait) %d: still below %.2f, a walk to %.2f (the game's stick %.2f-%.2f), beyond it a sprint "
+                  "(A tapped %.0f ms of every %.0f); riding, A held with the stick full forward taps the spur (HoldSprint) %d",
+                  g_gait_on.load() ? 1 : 0, g_gait_walk_from, g_gait_sprint_from, g_gait_walk_min, g_gait_walk_max, g_tap_ms, g_tap_period_ms,
+                  g_horse_hold.load() ? 1 : 0);
+    }
     g_jump_drops = config::get_bool("Hands", "JumpDropsAim", false);
     g_jump_hold_ms = config::get_float("Hands", "JumpHoldMs", 1500.0f);
     g_jump_hold_ms = !(g_jump_hold_ms >= 0) ? 0 : g_jump_hold_ms > 5000 ? 5000 : g_jump_hold_ms;
     log::info("[controls] a jump with a gun in hand lets the aim go first (JumpDropsAim) %d, for %.0f ms", g_jump_drops.load() ? 1 : 0, g_jump_hold_ms);
+    g_left_recentre = config::get_bool("Controls", "LeftClickRecentre", false);
+    log::info("[controls] the left stick click on foot recentres (LeftClickRecentre, with [XR] PhysicalCrouch) %d", g_left_recentre.load() ? 1 : 0);
     g_draw_any = config::get_bool("Hands", "DrawToGrabbingHand", true);
     g_ready_gate = config::get_bool("Hands", "TriggerAimReady", true);
     g_aim_tail_ms = config::get_float("Hands", "TriggerAimTailMs", 500.0f);
@@ -413,6 +481,26 @@ bool pad(xinput::PadState* out) {
     if (round_draw::hand_placing_buttons()) {
         l.buttons &= ~static_cast<uint32_t>(hands::kA | hands::kB);
         r.buttons &= ~static_cast<uint32_t>(hands::kA | hands::kB);
+    }
+    {
+        static bool wa_was = false, wb_was = false;
+        const bool on = watch::holder() >= 0 && watch::buttons_enabled() && !chord && !game_menu_open();
+        const bool a = on && ((l.buttons | r.buttons) & hands::kA) != 0;
+        const bool b = on && ((l.buttons | r.buttons) & hands::kB) != 0;
+        if (a && !wa_was) {
+            inject(XINPUT_GAMEPAD_START, 0, 0, 120);
+            log::info("[controls] A / X with the pocket watch in hand: the map (Start)");
+        }
+        if (b && !wb_was) {
+            inject(XINPUT_GAMEPAD_BACK, 0, 0, 120);
+            log::info("[controls] B / Y with the pocket watch in hand: the satchel (Back)");
+        }
+        wa_was = a;
+        wb_was = b;
+        if (on) {
+            l.buttons &= ~static_cast<uint32_t>(hands::kA | hands::kB);
+            r.buttons &= ~static_cast<uint32_t>(hands::kA | hands::kB);
+        }
     }
     // menu button: tap, hold, or a modifier for the right stick (D-pad) and A (Back)
     bool menu_down = chord || ((l.buttons | r.buttons) & hands::kMenu) != 0;
@@ -505,6 +593,31 @@ bool pad(xinput::PadState* out) {
         bool rclick = (r.buttons & hands::kStick) != 0;
         RdrvrActorState s0{};
         const bool seated = api::actor_state(&s0) && (s0.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING));
+        {
+            static bool kick_latched = false, knife_armed = false;
+            const bool need_grips = strike::kick_needs_grips();
+            bool knife_gate = false;
+            if (!need_grips && s0.valid && s0.weapon == 22) {
+                const dual::State ds = dual::state();
+                const int gun_c = ds.on ? ds.ctrl : -1;
+                const float th = knife_armed ? 0.3f : 0.5f;
+                knife_gate = (gun_c == 0 || hands::get(0).trigger > th) && (gun_c == 1 || hands::get(1).trigger > th);
+            }
+            knife_armed = knife_gate;
+            const bool fists = (g_fist_armed.load(std::memory_order_relaxed) && (!need_grips || (l.grip > 0.6f && r.grip > 0.6f))) ||
+                               g_ohf_ctrl.load(std::memory_order_relaxed) >= 0;
+            const bool stance = g_kick_on.load(std::memory_order_relaxed) && (fists || knife_gate) && !seated && !wheel_right;
+            if (stance) {
+                if (!kick_latched && std::fabs(ry) > 0.7f && std::fabs(rx) < 0.6f * std::fabs(ry)) {
+                    kick_latched = true;
+                    body::kick_request(ry > 0.0f ? 1 : 2);
+                    log::info("[controls] %s: the right stick %s -> the %s", knife_gate && !fists ? "the knife, its trigger(s) held" : "the fists stance",
+                              ry > 0.0f ? "up" : "down", ry > 0.0f ? "kick" : "stomp");
+                }
+                if (std::fabs(ry) > std::fabs(rx)) ry = 0.0f;
+            }
+            if (std::hypot(rx, ry) < 0.3f && std::fabs(r.stick[1]) < 0.3f) kick_latched = false;
+        }
         if (!wheel_right)  // (before the actions' filter: it returns early with ManualActions off; the down cone is its own)
             flick_up_rb(rx, ry, now, seated, (s0.weapon_flags & RDRVR_WEAPON_DEADEYE) != 0,
                         game_menu_now() || menu::visible() || map_open() || !pose::anchor_active() ||
@@ -554,7 +667,15 @@ bool pad(xinput::PadState* out) {
             g_click_route = g_click_brake.load(std::memory_order_relaxed) && seated && !rclk && !(st.weapon_flags & RDRVR_WEAPON_DEADEYE) ? 1 : 0;
             if (g_click_route == 1) g_brakes.fetch_add(1, std::memory_order_relaxed);
             // (2026-10-29: a press DualWieldOpen already held back, DualWieldClickHoldMs, waits no more for the chord)
-            if (g_click_route == 0 && chord_guard) {
+            if (g_click_route == 0 && chord_guard && g_left_recentre.load(std::memory_order_relaxed)) {
+                g_click_route = 2;
+                const float lm = std::sqrt(l.stick[0] * l.stick[0] + l.stick[1] * l.stick[1]);
+                if (!rclk && lm < 0.5f) {
+                    g_recentre = true;
+                    g_click_recentres.fetch_add(1, std::memory_order_relaxed);
+                    log::info("[controls] the left stick click: recentre (LeftClickRecentre)");
+                }
+            } else if (g_click_route == 0 && chord_guard) {
                 g_click_route = rclk ? 2 : actions::second_click_waited() ? 0 : 3;  // the right one down already: the chord; else wait for it
                 g_lclk_since = now;
                 if (rclk) g_chord_held.fetch_add(1, std::memory_order_relaxed);
@@ -576,6 +697,9 @@ bool pad(xinput::PadState* out) {
         }
         g_lclk_was = lclk;
     }
+    npc_grab::frame(now);
+    reins::frame(now);
+    climb::frame(now);
     const float grips[2] = {l.grip, r.grip};
     const bool swapped = g_left_handed.load(std::memory_order_relaxed);
     for (int h = 0; h < 2; ++h) {
@@ -586,7 +710,16 @@ bool pad(xinput::PadState* out) {
         const bool was = g_grip_raw[h];
         if (grips[h] > g_grip_on) g_grip_raw[h] = true;
         else if (grips[h] < g_grip_off) g_grip_raw[h] = false;
-        if (g_grip_raw[h] && !was && (holster::grip_wanted(ph) || actions::grip_wanted(ph) || aim::grip_throw_wanted(ph))) g_grip_held_back[h] = true;
+        static bool s_climb_only[2] = {false, false};
+        if (g_grip_raw[h] && !was &&
+            (holster::grip_wanted(ph) || actions::grip_wanted(ph) || aim::grip_throw_wanted(ph) || npc_grab::grip_wanted(ph) || reins::grip_wanted(ph) ||
+             climb::grip_wanted(ph))) {
+            g_grip_held_back[h] = true;
+            s_climb_only[h] = !(holster::grip_wanted(ph) || actions::grip_wanted(ph) || aim::grip_throw_wanted(ph) || npc_grab::grip_wanted(ph) ||
+                                reins::grip_wanted(ph));
+        }
+        if (g_grip_held_back[h] && s_climb_only[h] && g_grip_raw[h] && !climb::grip_wanted(ph)) g_grip_held_back[h] = false;
+        if (!g_grip_raw[h]) s_climb_only[h] = false;
         // [Physics] Grab: an empty hand's press held back until the grab is known (kept if a prop is held, the game's
         // if none was there, or after 200 ms)
         static bool grab_wait[2] = {false, false};
@@ -640,6 +773,76 @@ bool pad(xinput::PadState* out) {
             (at == 0 ? l : r).trigger = 0.0f;
         }
     }
+    {
+        static double grip_wait_ms[2] = {-1.0, -1.0};
+        static bool after_t[2] = {false, false}, after_g[2] = {false, false};
+        int fc = -1;
+        RdrvrActorState s1{};
+        const bool st1 = api::actor_state(&s1) && s1.valid;
+        if (g_ohf_on.load(std::memory_order_relaxed) && st1 && !(s1.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) &&
+            !(s1.weapon_flags & RDRVR_WEAPON_DEADEYE) && pose::anchor_active() && !game_menu_now() && !menu::visible()) {
+            const dual::State ds = dual::state();
+            const int gc = gun_hand();
+            if (ds.carry && ds.ctrl >= 0 && ds.ctrl <= 1) {
+                if (s1.weapon < 0) fc = 1 - ds.ctrl;
+            } else if (reload::is_gun(s1.weapon) && gc >= 0 && gc <= 1 && !(ds.on && ds.ctrl == 1 - gc)) {
+                fc = 1 - gc;
+            }
+        }
+        int armed = g_ohf_ctrl.load(std::memory_order_relaxed);
+        if (armed >= 0 && armed != fc) {
+            log::info("[controls] one-hand fist over: the hands changed (the free controller now %d)", fc);
+            armed = -1;
+        }
+        if (fc >= 0) {
+            const hands::Hand fh = hands::get(fc);
+            const int hs = swapped ? 1 - fc : fc;
+            const holster::TwoGrab tg = holster::two_hand_grab();
+            const bool claimed = holster::grip_wanted(fc) || actions::grip_wanted(fc) || aim::grip_throw_wanted(fc) || npc_grab::grip_wanted(fc) ||
+                                 reins::grip_wanted(fc) || climb::grip_wanted(fc) || physics::grip_wanted(fc) || holster::wheel_zone(fc) >= 0 ||
+                                 offhand::held(fc) || watch::held(fc) || (tg.held && tg.ctrl == fc) ||
+                                 wheel::wheel_mode();
+            if (armed < 0) {
+                if (fh.trigger > 0.5f && fh.grip > 0.6f && !claimed) {
+                    bool rounds = false;
+                    body::BodyPoints bp1;
+                    if (round_draw::held_hand() >= 0 && body::body_points(&bp1)) rounds = round_draw::held_hand() == (bp1.ctrl[0] == fc ? 0 : 1);
+                    if (!rounds) {
+                        armed = fc;
+                        g_ohf_arms.fetch_add(1, std::memory_order_relaxed);
+                        log::info("[controls] one-hand fist: the %s controller's trigger and grip with weapon %d in the other hand%s: punches and "
+                                  "kicks", fc ? "right" : "left", s1.weapon, s1.weapon < 0 ? " (a carried long gun: Caveman John)" : "");
+                    }
+                }
+            } else if (!(fh.trigger > 0.3f && fh.grip > 0.3f)) {
+                armed = -1;
+                after_t[hs] = after_g[hs] = true;
+                log::info("[controls] one-hand fist over: the %s controller let go", fc ? "right" : "left");
+            }
+            if (armed < 0) {
+                if (g_grip_raw[hs] && !g_grip_held_back[hs] && !claimed && fh.trigger <= 0.5f && !after_g[hs]) {
+                    if (grip_wait_ms[hs] < 0.0) grip_wait_ms[hs] = now;
+                    if (now - grip_wait_ms[hs] < 150.0) g_grip_down[hs] = false;
+                } else if (!g_grip_raw[hs]) {
+                    grip_wait_ms[hs] = -1.0;
+                }
+            } else {
+                (hs == 0 ? l : r).trigger = 0.0f;
+                g_grip_down[hs] = false;
+            }
+            if (after_t[hs]) {
+                if (fh.trigger < 0.15f) after_t[hs] = false;
+                else (hs == 0 ? l : r).trigger = 0.0f;
+            }
+            if (after_g[hs]) {
+                if (!g_grip_raw[hs]) after_g[hs] = false;
+                else g_grip_down[hs] = false;
+            }
+        } else {
+            after_t[0] = after_t[1] = after_g[0] = after_g[1] = false;
+        }
+        g_ohf_ctrl.store(armed, std::memory_order_relaxed);
+    }
     // each source's value (0..1: a button is 0 or 1, a trigger analog), then onto its target: a button target is
     // pressed above half, an LT/RT target takes the largest value mapped to it
     const float value[kSources] = {right_a ? 1.0f : 0.0f,
@@ -669,6 +872,103 @@ bool pad(xinput::PadState* out) {
     if (now < g_rb_until) p.buttons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;  // [Controls] FlickUpRB's press
     if (p.buttons & XINPUT_GAMEPAD_LEFT_THUMB) g_user_l3_ms.store(now, std::memory_order_relaxed);  // the player's own L3 (any source)
     if (now < g_crouch_until) p.buttons |= XINPUT_GAMEPAD_LEFT_THUMB;  // [XR] PhysicalCrouch's press: the game's @FOOT.CROUCH (L3)
+    bool gait_foot = false, fps_foot = false, aiming_now = false;
+    {
+        const float mag = std::hypot(l.stick[0], l.stick[1]);
+        const bool free_hands = pose::anchor_active() && !game_menu_now() && !menu::visible() && !wheel::open() && wheel::holder() < 0 &&
+                                !round_draw::hand_placing_buttons() && (holster::game_gate() & 3) == 0 && holster::minigame() == 0 &&
+                                !holster::table_game();
+        const uint32_t seat = RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING | RDRVR_ACTOR_VEHICLE | RDRVR_ACTOR_PASSENGER;
+        const bool turret = holster::turret_steers();
+        const bool on_foot = have_st && !(st.flags & seat) && st.mount == 0 && !turret;
+        const bool on_horse = have_st && (st.flags & RDRVR_ACTOR_MOUNTED) && !(st.flags & (RDRVR_ACTOR_DRIVING | RDRVR_ACTOR_VEHICLE | RDRVR_ACTOR_PASSENGER));
+        const auto tap = [&](double t0) { return std::fmod(now - t0, static_cast<double>(g_tap_period_ms)) < g_tap_ms; };
+        const bool aiming = lt >= 0.3f || holster::two_hand_blend() > 0.5f ||
+                            (g_aim_raised.load(std::memory_order_relaxed) && (holster::gun_raised() || holster::aim_pose()));
+        gait_foot = g_gait_on.load(std::memory_order_relaxed) && on_foot && free_hands && !aiming && rt < 0.3f &&
+                    !(st.flags & RDRVR_ACTOR_IN_COVER);
+        aiming_now = aiming;
+        fps_foot = fps_move::hooked() && on_foot && free_hands && !(st.flags & RDRVR_ACTOR_IN_COVER);
+        const float sprint_at = g_gait_sprint_from - (g_gait_sprint ? 0.05f : 0.0f);
+        const bool sprint = gait_foot && mag >= sprint_at && (!fps_foot || l.stick[1] >= 0.7071f * mag);
+        if (sprint != g_gait_sprint) {
+            g_gait_sprint = sprint;
+            if (sprint) {
+                g_gait_sprint_t0 = now;
+                g_gait_sprints.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+        const bool on_a = g_sprint_on_a.load(std::memory_order_relaxed);
+        g_full = mag >= g_gait_sprint_from - (g_full ? 0.05f : 0.0f);
+        float stam = 0.0f;
+        const bool have_stam = on_a && g_st_gate && fps_move::player_stamina(&stam);
+        if (have_stam) {
+            if (stam > g_st_max) g_st_max = stam;
+            if (!g_winded && g_boost && g_st_max > 0.0f && stam < g_st_start && stam <= g_st_max * 0.02f) {
+                g_winded = true;
+                const uint64_t n = g_winds.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 20 || n % 50 == 0)
+                    log::info("[controls] A's sprint: the game's stamina ran out (%.3f of %.3f): no sprint until %.0f %% (the %llu. time)",
+                              stam, g_st_max, g_st_resume * 100.0f, static_cast<unsigned long long>(n));
+            } else if (g_winded && stam >= g_st_max * g_st_resume) {
+                g_winded = false;
+                if (g_winds.load(std::memory_order_relaxed) <= 20) log::info("[controls] A's sprint: the game's stamina back to %.3f of %.3f", stam, g_st_max);
+            }
+            if (g_boost && now - g_st_log_ms >= 1000.0 && g_boosts.load(std::memory_order_relaxed) <= 10) {
+                g_st_log_ms = now;
+                log::info("[controls] A's sprint: the game's stamina %.3f (the fullest seen %.3f)", stam, g_st_max);
+            }
+        } else {
+            g_winded = false;
+        }
+        const bool boost = on_a && on_foot && free_hands && (p.buttons & XINPUT_GAMEPAD_A) != 0 && mag >= g_gait_walk_from &&
+                           !(st.flags & RDRVR_ACTOR_IN_COVER) && (!fps_foot || l.stick[1] >= 0.7071f * mag) && !g_winded;
+        if (boost != g_boost) {
+            g_boost = boost;
+            if (boost) {
+                g_boost_t0 = now;
+                g_st_start = stam;
+                const uint64_t n = g_boosts.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 20 || n % 50 == 0)
+                    log::info("[controls] A held on foot: the sprint (empty hands x%.2f the stick's speed, a weapon %.2f m/s at the full stick; "
+                              "the game's A tapped; SprintOnA, the %llu. time)",
+                              g_fps_boost, g_fps_sprint, static_cast<unsigned long long>(n));
+            }
+        }
+        fps_move::set_sprinting(boost);
+        if (on_a) {
+            if (boost) {
+                p.buttons &= ~static_cast<uint16_t>(XINPUT_GAMEPAD_A);
+                if (tap(g_boost_t0)) {
+                    p.buttons |= XINPUT_GAMEPAD_A;
+                    g_gait_tap_frames.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        } else if (sprint && tap(g_gait_sprint_t0)) {
+            p.buttons |= XINPUT_GAMEPAD_A;
+            g_gait_tap_frames.fetch_add(1, std::memory_order_relaxed);
+        }
+        const bool a_held = (p.buttons & XINPUT_GAMEPAD_A) != 0;
+        const bool spur = g_horse_hold.load(std::memory_order_relaxed) && on_horse && free_hands && a_held && mag >= g_gait_sprint_from - (g_horse_spur ? 0.05f : 0.0f) &&
+                          l.stick[1] >= 0.5f;
+        if (spur != g_horse_spur) {
+            g_horse_spur = spur;
+            if (spur) {
+                g_horse_spur_t0 = now;
+                const uint64_t n = g_horse_spurs.fetch_add(1, std::memory_order_relaxed) + 1;
+                if (n <= 20 || n % 50 == 0)
+                    log::info("[controls] riding: A held with the stick full forward: the spur tapped non-stop (HoldSprint, the %llu. time)",
+                              static_cast<unsigned long long>(n));
+            }
+        }
+        if (spur) {
+            p.buttons &= ~static_cast<uint16_t>(XINPUT_GAMEPAD_A);
+            if (tap(g_horse_spur_t0)) {
+                p.buttons |= XINPUT_GAMEPAD_A;
+                g_horse_tap_frames.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
     if (actions::fire_blocked()) rt = 0.0f;  // [Reload] ManualActions: the gun's action not worked (open, or not cycled)
     // [Reload] CarriedBoltTrigger (2026-10-30): the free gun hand's trigger at (or holding) the carried gun's bolt is the bolt's
     if (actions::carried_trigger_wanted(gun_hand())) rt = 0.0f;
@@ -718,6 +1018,26 @@ bool pad(xinput::PadState* out) {
     if (gated && (lt > 0.5f || rt > 0.5f)) g_fist_gated.fetch_add(1, std::memory_order_relaxed);
     const bool unarmed = have_st && st.weapon < 0 && !(st.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) && pose::anchor_active() &&
                          !game_menu_now() && !menu::visible() && !gated;
+    {
+        static double since = 0.0, said = -1e12;
+        const bool want = ctrl_trig[0] > 0.5f && ctrl_trig[1] > 0.5f && have_st && st.weapon < 0 &&
+                          !(st.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) && !g_fist_armed.load(std::memory_order_relaxed);
+        if (!want) since = 0.0;
+        else if (since == 0.0) since = now;
+        if (want && now - since >= 400.0 && now - said >= 5000.0) {
+            said = now;
+            const int gh = gun_hand();
+            log::info("[controls] both triggers held with nothing in hand, no fists stance for %.0f ms: the controllers' triggers %.2f %.2f, the "
+                      "game's lt %.2f rt %.2f (rt before the guard %.2f) | FistsBothTriggers %d, unarmed %d: anchor %d, game menu %d, mod menu %d, "
+                      "gated %d (gate %d) | trigger takers: action not worked %d, carried bolt (gun hand %d) %d / off hand %d, cross reload %d, "
+                      "guard %d, lasso %d, wheel at a holster %d %d",
+                      now - since, ctrl_trig[0], ctrl_trig[1], lt, rt, rt_unguarded, g_fists_both.load(std::memory_order_relaxed) ? 1 : 0,
+                      unarmed ? 1 : 0, pose::anchor_active() ? 1 : 0, game_menu_now() ? 1 : 0, menu::visible() ? 1 : 0, gated ? 1 : 0,
+                      holster::game_gate(), actions::fire_blocked() ? 1 : 0, gh, actions::carried_trigger_wanted(gh) ? 1 : 0,
+                      actions::carried_trigger_wanted(1 - gh) ? 1 : 0, holster::cross_holds_fire(gh) ? 1 : 0, gestures::guard_up() ? 1 : 0,
+                      gestures::lasso_trigger_owned() ? 1 : 0, holster::wheel_zone(0), holster::wheel_zone(1));
+        }
+    }
     // (the guard's pose takes both triggers as before: its fighting stance from the player's LT at once)
     if (g_fists_both.load(std::memory_order_relaxed) && unarmed) {
         const bool was = g_fist_armed.load(std::memory_order_relaxed), guard = gestures::guard_up();
@@ -829,6 +1149,16 @@ bool pad(xinput::PadState* out) {
         // of 150 ms (a tap shorter than the wait is not lost).
         {
             const bool x = (p.buttons & XINPUT_GAMEPAD_X) != 0;
+            if (x && !g_fj_prev)
+                g_fj_ours = (!riding && !menu_mode && !on_map && climb::jump_pressed(now)) ||
+                            (fps_foot && !riding && !menu_mode && !on_map && fps_move::jump_press(now));
+            if (!x) g_fj_ours = false;
+            g_fj_prev = x;
+            if (g_fj_ours) p.buttons &= static_cast<WORD>(~XINPUT_GAMEPAD_X);
+            if (fps_move::ledge_x(now)) p.buttons |= XINPUT_GAMEPAD_X;
+        }
+        {
+            const bool x = (p.buttons & XINPUT_GAMEPAD_X) != 0;
             const bool on = !riding && gun && g_jump_drops.load(std::memory_order_relaxed);
             if (on && x && !g_jump_prev && !g_jump_pending && now >= g_jump_pulse_until) {
                 g_jump_until = now + g_jump_hold_ms;
@@ -922,6 +1252,7 @@ bool pad(xinput::PadState* out) {
         } else {
             stop();
         }
+        if (g_boost && rt <= 0.15f && !de) lt = 0.0f;
     }
     p.lt = trig(lt);
     p.rt = trig(rt);
@@ -929,8 +1260,56 @@ bool pad(xinput::PadState* out) {
         g_fist_last_lt.store(p.lt, std::memory_order_relaxed);
         g_fist_last_rt.store(p.rt, std::memory_order_relaxed);
     }
-    p.lx = axis(l.stick[0]);
-    p.ly = axis(l.stick[1]);
+    {
+        float sx = l.stick[0], sy = l.stick[1];
+        const float mag = std::hypot(sx, sy);
+        float gait = mag;
+        if (gait_foot && !menu_mode && !on_map) {
+            if (mag < g_gait_walk_from) gait = 0.0f;
+            else if (g_gait_sprint) gait = 1.0f;
+            else gait = g_gait_walk_min + (g_gait_walk_max - g_gait_walk_min) *
+                                              std::fmin(1.0f, (mag - g_gait_walk_from) / (g_gait_sprint_from - g_gait_walk_from));
+            const float k = mag > 1e-4f ? gait / mag : 0.0f;
+            sx *= k;
+            sy *= k;
+        }
+        float mh = 0.0f;
+        const bool fps = fps_foot && !menu_mode && !on_map && pose::move_heading_deg(&mh, now);
+        if (fps) {
+            const float t = mag >= g_gait_walk_from ? std::fmin(1.0f, (mag - g_gait_walk_from) / (g_gait_sprint_from - g_gait_walk_from)) : 0.0f;
+            float speed = 0.0f;
+            const bool on_a = g_sprint_on_a.load(std::memory_order_relaxed);
+            const bool full = on_a ? g_full : g_gait_sprint;
+            const float top = on_a && have_st && reload::is_gun(st.weapon) ? g_fps_gun : g_fps_sprint;
+            if (mag >= g_gait_walk_from) speed = full ? top : g_fps_walk_min + (std::fmin(g_fps_walk_max, top) - g_fps_walk_min) * t;
+            if (aiming_now) {
+                float pitch_deg = 0.0f;
+                const float lim = g_fps_aim_slow ? g_fps_aim_pitch + 5.0f : g_fps_aim_pitch;
+                g_fps_aim_slow = g_fps_aim_pitch >= 90.0f || (holster::barrel_pitch(&pitch_deg) && std::fabs(pitch_deg) < lim);
+                if (speed > 0.0f) (g_fps_aim_slow ? g_fps_aim_slow_frames : g_fps_aim_free_frames).fetch_add(1, std::memory_order_relaxed);
+            } else {
+                g_fps_aim_slow = false;
+            }
+            if (g_fps_aim_slow && !g_boost) speed = std::fmin(speed, g_fps_aim_max);
+            if (g_boost) {
+                const float armed = g_fps_sprint * std::fmin(1.0f, mag / g_gait_sprint_from);
+                speed = have_st && st.weapon < 0 ? std::fmax(armed, speed * g_fps_boost) : std::fmax(speed, armed);
+            }
+            const float ux = mag > 1e-4f ? l.stick[0] / mag : 0.0f, uy = mag > 1e-4f ? l.stick[1] / mag : 0.0f;
+            fps_move::set_frame(true, speed * uy, speed * ux, mh, now);
+            if (!aiming_now) {
+                const float top = std::fmin(1.0f, std::fmax(g_gait_walk_max, 0.6f + 0.4f * (g_fps_walk_max - 1.53f) / (3.65f - 1.53f)));
+                const float g = mag < g_gait_walk_from ? 0.0f : g_gait_sprint ? 1.0f : g_gait_walk_min + (top - g_gait_walk_min) * t;
+                sx = 0.0f;
+                sy = g * std::fmax(0.0f, uy);
+            }
+        } else {
+            fps_move::set_frame(false, 0.0f, 0.0f, 0.0f, now);
+        }
+        if (holster::turret_steers()) sx = sy = 0.0f;
+        p.lx = axis(sx);
+        p.ly = axis(sy);
+    }
     if (menu_mode) {  // [Controls] MenuControls: the left stick as the D-pad's steps, its axes held back
         const float sx = l.stick[0], sy = l.stick[1];
         const float ax = std::fabs(sx), ay = std::fabs(sy);
@@ -1034,7 +1413,13 @@ bool pad(xinput::PadState* out) {
 
 bool take_menu_toggle() { return g_menu_toggle.exchange(false); }
 bool fists_both_triggers() { return g_fists_both.load(std::memory_order_relaxed); }
+bool kick_stomp_on() { return g_kick_on.load(std::memory_order_relaxed); }
+void set_kick_stomp_on(bool on, bool save) {
+    if (g_kick_on.exchange(on) != on) log::info("[controls] [Gestures] KickStomp %s", on ? "on" : "off");
+    if (save) config::set("Gestures", "KickStomp", on ? "1" : "0");
+}
 bool fist_stance() { return g_fists_both.load(std::memory_order_relaxed) && g_fist_armed.load(std::memory_order_relaxed); }
+int one_hand_fist() { return g_ohf_ctrl.load(std::memory_order_relaxed); }
 void set_fists_both_triggers(bool on, bool save) {
     g_fists_both = on;
     if (save) config::set("Gestures", "FistsBothTriggers", on ? "1" : "0");
@@ -1222,6 +1607,17 @@ void status_text(char* out, size_t len) {
                   static_cast<unsigned long long>(g_wh_drops.load()), g_wh_wait_ms.load(), map_open() ? 1 : 0,
                   static_cast<unsigned long long>(g_map_frames.load()), g_flick_rb.load() ? 1 : 0,
                   static_cast<unsigned long long>(g_up_flicks.load()), static_cast<unsigned long long>(g_up_skipped.load()));
+    if (const size_t used = std::strlen(out); used + 1 < len)
+        std::snprintf(out + used, len - used, " | port: stick gait %d (sprints %llu, A tap frames %llu, sprinting %d), horse held sprint %d (%llu, tap frames %llu, on %d)",
+                      g_gait_on.load() ? 1 : 0, static_cast<unsigned long long>(g_gait_sprints.load()),
+                      static_cast<unsigned long long>(g_gait_tap_frames.load()), g_gait_sprint ? 1 : 0, g_horse_hold.load() ? 1 : 0,
+                      static_cast<unsigned long long>(g_horse_spurs.load()), static_cast<unsigned long long>(g_horse_tap_frames.load()),
+                      g_horse_spur ? 1 : 0);
+    if (const size_t used = std::strlen(out); used + 1 < len)
+        std::snprintf(out + used, len - used, " | port: %s | %s | %s | %s | aim walk: capped %llu, free %llu frames (FpsAimSlowPitch %.0f)",
+                      fps_move::status().c_str(), climb::status().c_str(), npc_grab::status().c_str(), world_coll::status().c_str(),
+                      static_cast<unsigned long long>(g_fps_aim_slow_frames.load()),
+                      static_cast<unsigned long long>(g_fps_aim_free_frames.load()), g_fps_aim_pitch);
 }
 
 }  // namespace rdrvr::controls

@@ -308,7 +308,7 @@ public class MainForm : Form {
     public static bool TestNoCountdown;
 
     public MainForm() {
-        Text = "RDRVR Launcher";
+        Text = "John Unchained";
         Width = 1180;
         Height = 860;
         MinimumSize = new Size(900, 600);
@@ -366,7 +366,7 @@ public class MainForm : Form {
                 return;
             }
             if (Game.Running()) {
-                MessageBox.Show(this, "The game is already running.", "RDRVR Launcher", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "The game is already running.", "John Unchained", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             if (settings.Pending > 0 && !DoSave()) return;
@@ -374,7 +374,7 @@ public class MainForm : Form {
                 status.Text = Game.Start(gameDir, steam);
                 Close();
             } catch (Exception ex) {
-                MessageBox.Show(this, ex.Message, "RDRVR Launcher", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, ex.Message, "John Unchained", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         };
         close.Click += (o, e) => Close();
@@ -386,7 +386,7 @@ public class MainForm : Form {
         Controls.Add(tabs);
         Controls.Add(bar);
         if (AtStart.Active) {
-            Text = "RDRVR Launcher - Red Dead Redemption is waiting";
+            Text = "John Unchained - Red Dead Redemption is waiting";
             atStartStrip = new Panel { Dock = DockStyle.Top, Height = 42, Padding = new Padding(12, 4, 12, 4), BackColor = Color.FromArgb(255, 241, 200) };
             atStartStrip.Controls.Add(atStartText);
             Controls.Add(atStartStrip);
@@ -397,7 +397,7 @@ public class MainForm : Form {
         FormClosing += (o, e) => {
             if (noPrompt) return;  // the countdown's end, the game gone or gone on: nothing to ask
             if (settings.Pending > 0 &&
-                MessageBox.Show(this, settings.Pending + " change(s) not saved. Close anyway?", "RDRVR Launcher", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
+                MessageBox.Show(this, settings.Pending + " change(s) not saved. Close anyway?", "John Unchained", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.No)
                 e.Cancel = true;
         };
         // back from the game (or a release installed meanwhile): show the files as they are now, the edits kept
@@ -508,7 +508,7 @@ public class MainForm : Form {
             Close();
             return;
         }
-        Text = "RDRVR Launcher";
+        Text = "John Unchained";
         atStartStrip.BackColor = Color.FromArgb(255, 222, 222);
         atStartText.Text = "The game went on without waiting. Your " + settings.Pending + " unsaved change" + (settings.Pending == 1 ? "" : "s") +
                            " can be saved once the game is closed.";
@@ -541,7 +541,7 @@ public class MainForm : Form {
             using (FolderBrowserDialog fb = new FolderBrowserDialog { Description = "The game was not found. Choose the Red Dead Redemption folder (with RDR.exe and RDRVR.ini):" }) {
                 if (fb.ShowDialog(this) != DialogResult.OK) return false;
                 if (!File.Exists(Path.Combine(fb.SelectedPath, "RDR.exe"))) {
-                    MessageBox.Show(this, "RDR.exe is not in that folder.", "RDRVR Launcher: not saved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "RDR.exe is not in that folder.", "John Unchained: not saved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
                 }
                 gameDir = fb.SelectedPath;
@@ -554,7 +554,7 @@ public class MainForm : Form {
             status.Text = msg;
             return true;
         } catch (Exception ex) {
-            MessageBox.Show(this, ex.Message, "RDRVR Launcher: not saved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, ex.Message, "John Unchained: not saved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
     }
@@ -910,7 +910,7 @@ public class MainForm : Form {
                 Console.WriteLine("FAIL: " + ex);
                 return 2;
             }
-            MessageBox.Show("The launcher could not start: " + ex.Message, "RDRVR Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show("The launcher could not start: " + ex.Message, "John Unchained", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 2;
         }
     }

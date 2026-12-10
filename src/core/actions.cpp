@@ -183,6 +183,10 @@ std::atomic<bool> g_lever_hold{false};  // the right stick held down now (filter
 std::atomic<bool> g_lever_hold_lock{false};
 double g_lever_shut_ms = -1e12;
 constexpr double kHoldReleaseMs = 200.0;
+std::atomic<int> g_lgrip_weapon{-1};
+bool g_lgrip_down = true, g_lgrip_opened = false;
+double g_lgrip_up_ms = -1.0;
+constexpr double kGripLetGoMs = 60.0;
 // 5 roll (2026-11-06, the user: "simpler lever action use. Rotate hand slightly left or right to pull lever down and back
 // to pull it up"): the gun hand's roll about its pointing axis (the aim pose's -z, near the barrel: the roll of a yaw,
 // pitch, roll reading, so aiming up, down or round leaves it) turned LeverRollDeg either way opens the lever and it stays
@@ -259,6 +263,8 @@ int lever_mode_of(int w) { return w == 0 && g_volc_stick.load(std::memory_order_
 std::atomic<int> g_rev_mode{0};
 std::atomic<bool> g_cock_req{false};  // filter_stick's flick (cock), consumed by the frame end
 std::atomic<bool> g_rev_hold{false};  // the stick held down now (cock): a click opens the revolver
+std::atomic<float> g_rev_hold_open_ms{400.0f};
+std::atomic<uint64_t> g_rev_hold_opens{0};
 bool g_click_was = false;             // filter_stick's thread
 std::atomic<float> g_rev_hammer{1.0f};  // the single action's drawn hammer, 0 down - 1 cocked (eased)
 std::atomic<int> g_rev_weapon{-1};      // that revolver in hand with RevolverControl=cock, else -1
@@ -399,8 +405,7 @@ struct Breech {
 const Breech kBreeches[] = {
     // the Springfield: the trapdoor's thumb piece behind its hinge (y 66.7, z -117.8 mm), up and over it open
     {12, 2, 0.05f, {0.0f, 0.070f, -0.060f}, {0.0f, 0.1245f, -0.1211f}, false},
-    // the Rolling Block: the breech block's spur above its pivot (y 52.7, z 24.5 mm), back and down as it rolls
-    {19, 1, 0.025f, {0.0f, 0.075f, 0.020f}, {0.0f, 0.0627f, 0.0450f}, true},
+    {19, 1, 0.037f, {0.0226f, 0.1000f, -0.0260f}, {0.0226f, 0.0657f, 0.0106f}, true},
     // the Buffalo: the falling block by the gun's flicks (the lever under its grip)
     {14, 0, 0.0f, {}, {}, false},
 };
@@ -501,9 +506,9 @@ struct PistolDef {
 // along its chord
 // (kToggleDeg, kToggleHinge, kToggleKnee, kToggleDy, kToggleDz, kToggleFrontDeg, kSlideTravelHP, kBoltTravelMauser:
 // actions.h, body.cpp's kGunModels rows share them)
-const float kTogglePull[3] = {0.0f, 0.7510f, 0.6603f};  // the knee's pull: its chord, up and back
+const float kTogglePull[3] = {0.0f, 0.9242f, 0.3821f};  // the knee's pull: its chord, up and back
 const PistolDef kPistols[] = {
-    {1, {0.0f, 0.0740f, 0.0835f}, 0.0323f, {0.0f, -0.049f, 0.056f}, "PISTOL_ACTION1_HIPWR_MASTER", "PISTOL_ACTION2_HIPWR_MASTER", "PISTOL_RELEASE_SHORT_MASTER"},
+    {1, {0.0f, 0.0713f, 0.0793f}, 0.0323f, {0.0f, -0.049f, 0.056f}, "PISTOL_ACTION1_HIPWR_MASTER", "PISTOL_ACTION2_HIPWR_MASTER", "PISTOL_RELEASE_SHORT_MASTER"},
     {2, {0.0f, 0.0720f, 0.0500f}, kSlideTravelHP, {0.0f, -0.049f, 0.046f}, "PISTOL_ACTION1_HIPWR_MASTER", "PISTOL_ACTION2_HIPWR_MASTER", "PISTOL_RELEASE_MASTER"},
     {3, {-0.0016f, 0.0740f, 0.0720f}, kBoltTravelMauser, {-0.0016f, 0.076f, -0.024f}, "PISTOL_ACTION1_HIPWR_MASTER", "PISTOL_MAUSER_PST_MASTER", "PISTOL_RELEASE_SHORT_MASTER"},
 };
@@ -532,22 +537,17 @@ void part_hz(const float* hz, int gj, float* out) {
 constexpr float kPistolGripR = 0.07f;  // the slide's zone (m)
 constexpr int kClipRounds = 10;        // the C96's stripper clip
 // the Semi-Auto's toggle at a (0 shut - 1 at the fire clip's top): the knee (the gun's frame) and the front link's turn
-// (its curve against the rear link's, optimumbox's measure of the game's fire clip, MIT [I])
 void toggle_pose(float a, float knee[3], float* front_deg) {
     const float th = a * kToggleDeg * 0.0174532925f, c = std::cos(th), s = std::sin(th);
     const float ry = kToggleKnee[1] - kToggleHinge[1], rz = kToggleKnee[2] - kToggleHinge[2];
     knee[0] = 0.0f;
     knee[1] = kToggleHinge[1] + c * ry - s * rz;
     knee[2] = kToggleHinge[2] + s * ry + c * rz;
-    static const float kAt[4][2] = {{0.0f, 0.0f}, {24.6f, -15.36f}, {59.3f, -32.24f}, {66.6f, -30.47f}};
-    const float d = a * kToggleDeg;
-    *front_deg = kAt[3][1];
-    for (int i = 0; i < 3; ++i)
-        if (d <= kAt[i + 1][0]) {
-            const float t = (d - kAt[i][0]) / (kAt[i + 1][0] - kAt[i][0]);
-            *front_deg = kAt[i][1] + t * (kAt[i + 1][1] - kAt[i][1]);
-            break;
-        }
+    const float y0 = kToggleFront[1] - kToggleKnee[1], z0 = kToggleFront[2] - kToggleKnee[2], y1 = kToggleFront[1] - knee[1];
+    const float z1 = -std::sqrt(std::fmax(0.0f, y0 * y0 + z0 * z0 - y1 * y1));
+    float d = (std::atan2(z1, y1) - std::atan2(z0, y0)) * 57.29578f;
+    d -= 360.0f * std::round(d / 360.0f);
+    *front_deg = d;
 }
 std::atomic<bool> g_mag_req{false};  // filter_stick's flick down with a magazine pistol in hand, consumed by the frame end
 bool g_mag_out[4] = {};              // each pistol's magazine out (kept over a put-away, for the session)
@@ -686,11 +686,16 @@ bool g_stick_armed = true;
 std::atomic<bool> g_bolt_want[2] = {false, false};
 bool g_bolt_grip = false, g_bolt_back = false, g_grip_was = false, g_ooo = false;  // g_ooo: this stroke's out-of-order counted
 int g_bolt_ctrl = -1;
+constexpr double kBoltLatePressMs = 350.0;
+double g_bolt_press_ms = -1e12;
+std::atomic<uint64_t> g_bolt_late_grabs{0};
+std::atomic<int> g_bolt_zone_ctrl{-1};
+std::atomic<float> g_bolt_zone_d{1e9f};
 float g_bolt_s0 = 0.0f, g_bolt_s = 0.0f, g_bolt_zone[3] = {}, g_bolt_d = 1e9f;
 // (2026-11-01, step 7, R9) each bolt gun's knob in its own frame (bind space, m): its bolt's outermost vertex along +x
 // ("holster glow" far: r288, r88 K1) in by the knob's radius (6 mm along x)
 constexpr float kKnob13a[3] = {0.022f, 0.047f, 0.002f};   // the Bolt Action's (far (0.0283 0.0469 0.0024))
-constexpr float kKnob20[3] = {0.0345f, 0.1006f, -0.0249f};  // the Carcano's (far (0.0405 0.1006 -0.0249))
+constexpr float kKnob20[3] = {0.0313f, 0.0794f, -0.0765f};  // the Carcano's (far (0.0405 0.1006 -0.0249))
 float g_bolt_z0_gun[3] = {};  // (r88 K2) the in-hand zone shut, in the drawn gun's frame (the status), under g_mutex
 bool g_bolt_z0_gun_ok = false;
 // [Reload] CarriedBolt (2026-10-28, off; GOAL-weapons-handling.md item 1, the user: "When holding bolt action with
@@ -704,6 +709,7 @@ bool g_bolt_z0_gun_ok = false;
 // never fired). research\run28\bolt.md
 struct BoltState {
     bool needs = false, grip = false, back = false, up = false, cycled = false, ooo = false, grip_was = false;
+    double press_ms = -1e12;
     int ctrl = -1;
     float s0 = 0.0f, s = 0.0f, h0 = 0.0f, lift = 0.0f, slide = 0.0f;
 };
@@ -757,6 +763,7 @@ BoltState bolt_get() {
     b.cycled = g_bolt_cycled;
     b.ooo = g_ooo;
     b.grip_was = g_grip_was;
+    b.press_ms = g_bolt_press_ms;
     b.ctrl = g_bolt_ctrl;
     b.s0 = g_bolt_s0;
     b.s = g_bolt_s;
@@ -773,6 +780,7 @@ void bolt_put(const BoltState& b) {
     g_bolt_cycled = b.cycled;
     g_ooo = b.ooo;
     g_grip_was = b.grip_was;
+    g_bolt_press_ms = b.press_ms;
     g_bolt_ctrl = b.ctrl;
     g_bolt_s0 = b.s0;
     g_bolt_s = b.s;
@@ -849,6 +857,7 @@ float g_w[3] = {}, g_w_peak[3] = {};  // the last angular velocity (rad/s, contr
 int g_close_hits = 0;
 bool g_trig_was = false;
 std::atomic<uint64_t> g_opens{0}, g_closes{0}, g_cycles{0}, g_held{0}, g_out_of_order{0}, g_shots_seen{0};
+std::atomic<uint64_t> g_action_opens{0};
 std::atomic<double> g_last_shot_ms{-1e12};  // the last shot seen (the game's count dropped): body.cpp's steadying
 // [Hands] DualWieldOpen (2026-10-28, off; round 37 check 4, the user: "works but we need an input to open second gun"):
 // with a second gun out (DualWield's of another slot, or DualWieldCopy's copy) that is a revolver (its kind's switch on,
@@ -1089,7 +1098,14 @@ void bolt_step(int w, const char* tag, bool bparts, int bh, int holder, const fl
     const float s = -((oh[0] - ref[0]) * u[0] + (oh[1] - ref[1]) * u[1] + (oh[2] - ref[2]) * u[2]);
     const float hgt = (oh[0] - ref[0]) * up[0] + (oh[1] - ref[1]) * up[1] + (oh[2] - ref[2]) * up[2];
     g_bolt_want[bh] = in || g_bolt_grip;
-    if (grip && !g_grip_was && in) {
+    const double now_b = log::now_ms();
+    if (grip && !g_grip_was) g_bolt_press_ms = now_b;
+    const bool late = grip && g_grip_was && !g_bolt_grip && now_b - g_bolt_press_ms < kBoltLatePressMs;
+    if (grip && (!g_grip_was || late) && in) {
+        if (late) {
+            g_bolt_late_grabs.fetch_add(1, std::memory_order_relaxed);
+            log::info("[actions] bolt (%d%s): its press made %.0f ms before the hand reached it: taken (the late press)", w, tag, now_b - g_bolt_press_ms);
+        }
         g_bolt_grip = true;
         g_bolt_ctrl = bh;
         // a bolt already back stays back (BoltParts: where it is drawn, its handle as turned)
@@ -1135,6 +1151,7 @@ void bolt_step(int w, const char* tag, bool bparts, int bh, int holder, const fl
             if (!g_bolt_back && g_bolt_s >= g_bolt_travel) {
                 if (g_needs) {
                     g_bolt_back = true;
+                    g_action_opens.fetch_add(1, std::memory_order_relaxed);
                     if (gs) play_at(gs->open2, oh);
                     controllers::pulse(bh, 0.5f, 15);
                     controllers::pulse(holder, 0.3f, 10);
@@ -1159,6 +1176,7 @@ void bolt_step(int w, const char* tag, bool bparts, int bh, int holder, const fl
         if (!g_bolt_back && g_bolt_s >= g_bolt_travel) {
             if (g_needs) {
                 g_bolt_back = true;
+                g_action_opens.fetch_add(1, std::memory_order_relaxed);
                 controllers::pulse(bh, 0.5f, 15);
                 controllers::pulse(holder, 0.3f, 10);
                 log::info("[actions] bolt (%d%s): back %.3f m", w, tag, g_bolt_s);
@@ -2180,6 +2198,7 @@ void carried_pump_frame(double now, bool on) {
         if (!g_cp_back && g_cp_v <= -need) {
             if (g_cp_needs) {
                 g_cp_back = true;
+                g_action_opens.fetch_add(1, std::memory_order_relaxed);
                 controllers::pulse(ds.ctrl, 0.5f, 15);
                 if (const GunSounds* gs = gun_sounds(g_cp_weapon); gs && at_ok) play_at(gs->open, at);
                 log::info("[actions] pump (%d, carried): back by a jerk (%.2f m/s)", g_cp_weapon, -g_cp_v);
@@ -2934,7 +2953,7 @@ void frame() {
         // (0.0283 0.0469 0.0024), the gun's frame), and the gun hand holds it otherwise (the game's grip: r313 B21 K2, the
         // zone less the knob 3.1 cm from the Bolt Action's with the knobs' difference alone, (-0.0014 0.0176 -0.0253)): its
         // zone moved by the knobs' difference less that (its learned carried zone too)
-        static constexpr float kZoneShift20[3] = {0.0139f, 0.0360f, -0.0020f};
+        static constexpr float kZoneShift20[3] = {0.0107f, 0.0148f, -0.0536f};
         if (w == 20 && bp.gun_frame_ok)
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 3; ++j) z0[i] += bp.gun_frame_R[i * 3 + j] * kZoneShift20[j];
@@ -2982,6 +3001,8 @@ void frame() {
         const hands::Hand ohh = hands::get(off_h);
         const float opress = !ob_trig ? ohh.grip : menu::visible() ? 0.0f : ohh.trigger > (g_bolt_grip ? 0.4f : 0.6f) ? 1.0f : 0.0f;
         bolt_step(w, "", bparts, off_h, gun_h, ogb, opress, bp.hand[gj], u, up, z0, 1e9f, blift, bslide);
+        g_bolt_zone_ctrl.store(off_h, std::memory_order_relaxed);
+        g_bolt_zone_d.store(g_bolt_grip ? 0.0f : g_bolt_d, std::memory_order_relaxed);
         if (ob_trig && (g_bolt_grip || g_bolt_d < g_bolt_r) && off_h >= 0 && off_h < 2)
             g_cb_trig_latch[off_h].store(true, std::memory_order_relaxed);  // (its LT held from the game there)
         if (ob_trig) g_bolt_want[off_h] = false;  // (the review: the grip is never the bolt's then: the foregrip's, as before)
@@ -2990,6 +3011,7 @@ void frame() {
         g_grip_was = hands::get(off_h).grip > 0.6f;
         g_bolt_z0_gun_ok = false;  // (the review: the status never a stale zone)
         g_bolt_mframe = false;
+        g_bolt_zone_ctrl.store(-1, std::memory_order_relaxed);
     }
     // [Reload] BoltParts: the drawn bolt (a hand away or not tracked: as it was left)
     g_bolt_lift.store(bparts ? blift : 0.0f, std::memory_order_relaxed);
@@ -3739,20 +3761,45 @@ void frame() {
     // hold: the gun's flicks with the stick held down)
     const bool stick_flick = k == kLever && g_lever_req.exchange(false);
     const bool held = lmode == 4 && g_lever_hold.load(std::memory_order_relaxed);
-    const bool lv_down = lmode == 1 ? stick_flick : lmode == 4 ? held && g_w[0] <= -g_lever_speed : lmode == 5 ? roll > 0 : g_w[0] <= -g_lever_speed;
+    bool lg_two = false, grip_open = false, grip_shut = false;
+    if (k == kLever && lmode == 6 && !deadeye) {
+        lg_two = holster::two_hand_blend() > 0.5f;
+        if (!g_lever_open) g_lgrip_opened = false;
+        const float gv = hands::get(gun_h).grip;
+        if (g_lgrip_down ? gv < 0.3f : gv > 0.6f) {
+            g_lgrip_down = !g_lgrip_down;
+            g_lgrip_up_ms = g_lgrip_down ? -1.0 : now;
+        }
+        grip_open = lg_two && !g_lgrip_down && g_lgrip_up_ms >= 0.0 && now - g_lgrip_up_ms >= kGripLetGoMs;
+        grip_shut = g_lgrip_opened && g_lgrip_down;
+        g_lgrip_weapon.store(lg_two && (g_needs || g_lever_open || now - g_lever_shut_ms < 400.0) ? w : -1, std::memory_order_relaxed);
+    } else {
+        g_lgrip_down = true;
+        g_lgrip_up_ms = -1.0;
+        g_lgrip_opened = false;
+        g_lgrip_weapon.store(-1, std::memory_order_relaxed);
+    }
+    const bool lv_down = lmode == 1   ? stick_flick
+                         : lmode == 4 ? held && g_w[0] <= -g_lever_speed
+                         : lmode == 5 ? roll > 0
+                         : lmode == 6 ? (lg_two ? grip_open : g_w[0] <= -g_lever_speed)
+                                      : g_w[0] <= -g_lever_speed;
     if (lmode == 1 && stick_flick && g_needs && parts && !g_lever_open) g_lever_stick_close_ms = now + kStickCloseMs;
     const bool lv_up = lmode == 1   ? (g_lever_open && g_lever_stick_close_ms > 0 && now >= g_lever_stick_close_ms)
                        : lmode == 4 ? held && g_w[0] >= g_lever_speed
                        : lmode == 5 ? roll < 0
+                       : lmode == 6 ? grip_shut || g_w[0] >= g_lever_speed
                                     : g_w[0] >= g_lever_speed;
     if (lmode == 1 && k == kLever && !parts && stick_flick && g_needs && !deadeye) {  // undrawn: the stick's flick works it at once
         g_needs = false;
         g_cycles.fetch_add(1, std::memory_order_relaxed);
         controllers::pulse(gun_h, 0.6f, 20);
         log::info("[actions] lever (%d): worked by the stick's flick", w);
-    } else if (k == kLever && (parts || lmode == 4 || lmode == 5) && !deadeye) {  // hold or roll, drawn or not: two strokes, the lever open between them
+    } else if (k == kLever && (parts || lmode == 4 || lmode == 5 || lmode == 6) && !deadeye) {
         if (!g_lever_open && g_needs && lv_down) {
             g_lever_open = true;
+            g_action_opens.fetch_add(1, std::memory_order_relaxed);
+            g_lgrip_opened = lmode == 6 && grip_open;
             g_hammer_down = false;
             g_lever_down_ms = now;
             if (pts && bp.hand_ok[gj]) play_at(gun_sounds(w) ? gun_sounds(w)->open : nullptr, bp.hand[gj]);
@@ -3760,9 +3807,12 @@ void frame() {
             if (lmode == 5)
                 log::info("[actions] lever (%d): opened by a roll (cant %.1f deg from %.1f)", w, g_roll_now, g_roll_ref);
             else
-                log::info("[actions] lever (%d): opened by %s (%.1f rad/s)", w, lmode == 1 ? "the stick's flick" : lmode == 4 ? "a flick down, the stick held" : "a flick down", g_w[0]);
+                log::info("[actions] lever (%d): opened by %s (%.1f rad/s)", w,
+                          lmode == 1 ? "the stick's flick" : lmode == 4 ? "a flick down, the stick held" : g_lgrip_opened ? "the gun hand's grip let go" : "a flick down", g_w[0]);
         } else if (g_lever_open && lv_up) {
+            const bool by_grip = grip_shut;
             g_lever_open = false;
+            g_lgrip_opened = false;
             g_lever_stick_close_ms = 0;
             g_needs = false;
             if (pts && bp.hand_ok[gj]) play_at(gun_sounds(w) ? gun_sounds(w)->close : nullptr, bp.hand[gj]);
@@ -3770,7 +3820,8 @@ void frame() {
             g_lever_shut_ms = now;
             controllers::pulse(gun_h, 0.6f, 20);
             log::info("[actions] lever (%d): closed %s (%.0f ms open), chambered", w,
-                      lmode == 1 ? "after the stick's flick" : lmode == 4 ? "by a flick up, the stick held" : lmode == 5 ? "by the roll back" : "by a flick up",
+                      lmode == 1 ? "after the stick's flick" : lmode == 4 ? "by a flick up, the stick held" : lmode == 5 ? "by the roll back"
+                                 : by_grip ? "by the gun hand's grip again" : "by a flick up",
                       now - g_lever_down_ms);
         }
     } else if (k == kLever && g_needs && !deadeye && lmode != 1) {  // lever actions: a flick of the gun hand, muzzle down then up, within the window
@@ -3839,6 +3890,7 @@ void frame() {
         }
         if (g_needs && !g_pump_back && s <= g_pump_s0 - g_pump_travel) {
             g_pump_back = true;
+            g_action_opens.fetch_add(1, std::memory_order_relaxed);
             controllers::pulse(1 - gun_h, 0.5f, 15);
             if (const GunSounds* gs = gun_sounds(w)) play_at(gs->open, fh);
             log::info("[actions] pump (%d): back %.3f m", w, g_pump_s0 - s);
@@ -3942,17 +3994,23 @@ void init() {
         // worked lever just by hand flick") or the gun's flick: the menu's four. The others (lock, front) only for the tests'
         // inis, with [Debug] LeverModes=1 (the review: one a player once saved from the old menu would win, with no row left
         // to change it)
-        const std::string lc = config::get_string("Reload", "LeverControl", "hold");
-        if (lc == "roll") g_lever_mode = 5;
+        const std::string lc = config::get_string("Reload", "LeverControl", "grip");
+        if (lc == "grip") g_lever_mode = 6;
+        else if (lc == "roll") g_lever_mode = 5;
         else if (lc == "stick") g_lever_mode = 1;
         else if (lc == "flick") g_lever_mode = 0;
-        else if (!config::get_bool("Debug", "LeverModes", false)) g_lever_mode = 4;
+        else if (!config::get_bool("Debug", "LeverModes", false)) g_lever_mode = lc == "hold" ? 4 : 6;
         else g_lever_mode = lc == "lock" ? 2 : lc == "front" ? 3 : lc == "hold" ? 4 : 0;
         const float rd = config::get_float("Reload", "LeverRollDeg", 20.0f);
         g_roll_deg = std::isfinite(rd) && rd >= 8.0f && rd <= 60.0f ? rd : 20.0f;
     }
     g_volc_stick = config::get_string("Reload", "VolcanicControl", "lever") == "stick";
     g_rev_mode = config::get_string("Reload", "RevolverControl", "open") == "cock" ? 1 : 0;
+    {
+        const float h = config::get_float("Reload", "RevolverHoldOpenMs", 400.0f);
+        g_rev_hold_open_ms = std::isfinite(h) && h > 0.0f ? std::fmin(h, 3000.0f) : 0.0f;
+        log::info("[actions] revolver: held down %.0f ms opens it (RevolverHoldOpenMs; 0 = the click only)", g_rev_hold_open_ms.load());
+    }
     g_pump_parts = config::get_bool("Reload", "PumpParts", false);
     g_bolt_parts = config::get_bool("Reload", "BoltParts", false);
     g_carried_bolt = config::get_bool("Reload", "CarriedBolt", false);
@@ -4110,6 +4168,27 @@ void filter_stick(float* rx, float* ry, bool* click, bool seated) {
     s_held = (hold || cock || brk) && (cone && y <= -g_open_y ? true : std::fabs(y) < 0.3f ? false : s_held);
     g_lever_hold.store(hold && s_held, std::memory_order_relaxed);
     g_rev_hold.store(cock && s_held, std::memory_order_relaxed);
+    {
+        static double s_hold_t0 = -1.0;
+        static bool s_hold_done = false;
+        const float hold_ms = g_rev_hold_open_ms.load(std::memory_order_relaxed);
+        if (cock && s_held && hold_ms > 0.0f) {
+            const double now_h = log::now_ms();
+            if (s_hold_t0 < 0.0) s_hold_t0 = now_h, s_hold_done = false;
+            const float flick_end = (g_flick_ms > 0.0f ? g_flick_ms : 300.0f) + 50.0f;
+            if (!s_hold_done && now_h - s_hold_t0 >= std::fmax(hold_ms, flick_end)) {
+                s_hold_done = true;
+                g_open_req = true;
+                g_flick_t0 = 0.0;
+                g_stick_armed = false;
+                g_rev_hold_opens.fetch_add(1, std::memory_order_relaxed);
+                log::info("[actions] revolver: the right stick held down %.0f ms: opened for loading (RevolverHoldOpenMs)", now_h - s_hold_t0);
+            }
+        } else {
+            s_hold_t0 = -1.0;
+            s_hold_done = false;
+        }
+    }
     const bool clicked = click && *click;
     static bool s_click_ours = false;  // a click taken by the revolver stays its own until let go (the review: the stick
                                        // back at the centre first would hand the game a fresh R3, its Dead Eye)
@@ -4511,6 +4590,49 @@ bool grip_wanted(int ctrl) {
             g_breech_want[ctrl].load(std::memory_order_relaxed) || g_semi_want[ctrl].load(std::memory_order_relaxed) ||
             g_pslide_want[ctrl].load(std::memory_order_relaxed));
 }
+bool part_held(int ctrl, const char** what) {
+    if (what) *what = nullptr;
+    if (ctrl < 0 || ctrl > 1 || !g_on.load(std::memory_order_relaxed)) return false;
+    const char* w = nullptr;
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_bolt_grip && g_bolt_ctrl == ctrl) w = "bolt";
+        else if (g_breech_grip && g_breech_want[ctrl].load(std::memory_order_relaxed)) w = "breech";
+        else if (g_muz_grip && g_breech_want[ctrl].load(std::memory_order_relaxed)) w = "muzzle";
+        else if (g_semi_grip && g_semi_want[ctrl].load(std::memory_order_relaxed)) w = "handle";
+        else if (g_pgrip && g_pslide_want[ctrl].load(std::memory_order_relaxed)) w = "slide";
+        else if (g_barrel_hold && g_barrel_want[ctrl].load(std::memory_order_relaxed)) w = "barrels";
+    }
+    if (!w && g_rod_hand.load(std::memory_order_relaxed) == ctrl) w = "ramrod";
+    if (what) *what = w;
+    return w != nullptr;
+}
+bool part_zone(int ctrl) {
+    if (ctrl < 0 || ctrl > 1 || !g_on.load(std::memory_order_relaxed)) return false;
+    if (grip_wanted(ctrl)) return true;
+    return g_bolt_zone_ctrl.load(std::memory_order_relaxed) == ctrl && g_bolt_zone_d.load(std::memory_order_relaxed) < g_bolt_r + 0.02f;
+}
+bool lever_grip_gun(int weapon) {
+    return weapon >= 0 && g_on.load(std::memory_order_relaxed) && kind_of(weapon) == kLever && kind_on(kLever) && lever_mode_of(weapon) == 6;
+}
+bool carried_bolt_to_work() {
+    if (!g_on.load(std::memory_order_relaxed) || !g_cb_trigger.load(std::memory_order_relaxed)) return false;
+    std::lock_guard lock(g_mutex);
+    return g_cb_active && g_cb_ran && (g_cbs.needs || g_cbs.back || g_cbs.up);
+}
+bool carried_part_held(const char** what) {
+    if (what) *what = nullptr;
+    if (!g_on.load(std::memory_order_relaxed)) return false;
+    const char* w = nullptr;
+    {
+        std::lock_guard lock(g_mutex);
+        if (g_cb_active && g_cbs.grip) w = "bolt";
+        else if (g_gcb_grip) w = "breech";
+    }
+    if (!w && g_gcr_hand.load(std::memory_order_relaxed) >= 0) w = "ramrod";
+    if (what) *what = w;
+    return w != nullptr;
+}
 bool break_open() { return g_on.load(std::memory_order_relaxed) && g_break_open.load(std::memory_order_relaxed); }
 float barrel_snap() { return g_on.load(std::memory_order_relaxed) ? g_barrel_snap.load(std::memory_order_relaxed) : 0.0f; }
 bool barrel_hand_snap() { return g_barrel_snap_cfg.load(std::memory_order_relaxed); }
@@ -4686,6 +4808,7 @@ void round_in(int weapon, const float at[3], int n, bool second) {
         return;
     }
     g_hand_round_ms.store(log::now_ms(), std::memory_order_relaxed);
+    round_draw::gate_round(weapon, n);
     if (const GunSounds* gs = gun_sounds(weapon)) play_at(gs->insert, at);
     const Kind k = kind_of(weapon);
     if ((k == kRevolver || k == kTopBreak) && weapon >= 0 && weapon < 40 && g_open_cyl.load(std::memory_order_relaxed))
@@ -5092,7 +5215,7 @@ void set_lever_control(int mode, bool save) {
                                                               : "worked by the gun's moves, the stick held");
         reset_lever_mode_state();
     }
-    if (save) config::set("Reload", "LeverControl", mode == 5 ? "roll" : mode == 1 ? "stick" : mode == 0 ? "flick" : "hold");
+    if (save) config::set("Reload", "LeverControl", mode == 6 ? "grip" : mode == 5 ? "roll" : mode == 1 ? "stick" : mode == 0 ? "flick" : "hold");
 }
 float lever_roll_deg() { return g_roll_deg.load(std::memory_order_relaxed); }
 void set_lever_roll_deg(float deg, bool save) {
@@ -5182,6 +5305,10 @@ int second_thumb_on_hammer(float* weight) {
 bool lever_lock() { return g_on.load(std::memory_order_relaxed) && g_lever_lock.load(std::memory_order_relaxed); }
 bool lever_front() { return g_on.load(std::memory_order_relaxed) && g_lever_front.load(std::memory_order_relaxed); }
 bool lever_hold_lock() { return g_on.load(std::memory_order_relaxed) && g_lever_hold_lock.load(std::memory_order_relaxed); }
+bool lever_grip_busy() { return g_on.load(std::memory_order_relaxed) && g_lgrip_weapon.load(std::memory_order_relaxed) >= 0; }
+bool lever_grip_hold(int weapon) {
+    return weapon >= 0 && g_on.load(std::memory_order_relaxed) && g_lgrip_weapon.load(std::memory_order_relaxed) == weapon;
+}
 double since_shot_ms() { return log::now_ms() - g_last_shot_ms.load(std::memory_order_relaxed); }
 int parts_weapon() {
     if (!g_on.load(std::memory_order_relaxed)) return -1;
@@ -5306,7 +5433,7 @@ std::string command(const std::string& line) {
         if (w == "levercontrol") {  // levercontrol flick|stick|lock|front|hold|roll: [Reload] LeverControl for the session
             std::string v;
             in >> v;
-            g_lever_mode = v == "stick" ? 1 : v == "lock" ? 2 : v == "front" ? 3 : v == "hold" ? 4 : v == "roll" ? 5 : 0;
+            g_lever_mode = v == "stick" ? 1 : v == "lock" ? 2 : v == "front" ? 3 : v == "hold" ? 4 : v == "roll" ? 5 : v == "grip" ? 6 : 0;
             reset_lever_mode_state();
             continue;
         }
@@ -5699,6 +5826,24 @@ std::string command(const std::string& line) {
         o += b;
     }
     return o;
+}
+
+CasingView casing_view() {
+    CasingView v;
+    v.shots = g_shots_seen.load(std::memory_order_relaxed);
+    v.cycles = g_cycles.load(std::memory_order_relaxed);
+    v.opens = g_opens.load(std::memory_order_relaxed);
+    v.strokes = g_action_opens.load(std::memory_order_relaxed);
+    std::lock_guard lock(g_mutex);
+    const Kind k = g_kind;
+    v.weapon = g_weapon;
+    v.cls = (k == kSemi || k == kPistol || k == kMauser)                     ? 1
+          : (k == kBolt || k == kLever || k == kPump)                        ? 2
+          : (k == kRevolver || k == kTopBreak || k == kBreak || k == kBreech) ? 3
+                                                                              : 0;
+    v.manual = g_on.load(std::memory_order_relaxed) && kind_on(k);
+    v.needs = g_needs;
+    return v;
 }
 
 }  // namespace rdrvr::actions

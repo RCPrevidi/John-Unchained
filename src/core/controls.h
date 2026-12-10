@@ -96,7 +96,10 @@ void set_aim_when_raised(bool on, bool save = true);
 // foot, both triggers held are the fighting stance (the game's LT; never its RT: the punches are the swings', gestures);
 // either let go ends it; a trigger alone does nothing. The guard's pose takes the triggers as before.
 bool fists_both_triggers();
-bool fist_stance();  // both triggers held now with the fists (the swings punch only then, gestures.cpp)
+bool fist_stance();
+int one_hand_fist();
+bool kick_stomp_on();
+void set_kick_stomp_on(bool on, bool save);  // both triggers held now with the fists (the swings punch only then, gestures.cpp)
 void set_fists_both_triggers(bool on, bool save = true);
 std::string fists_status();
 bool jump_drops_aim();  // [Hands] JumpDropsAim (run 7 item 1f): a jump with a gun in hand lets the aim go first

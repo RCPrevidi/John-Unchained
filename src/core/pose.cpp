@@ -1,4 +1,5 @@
 #include "core/pose.h"
+#include "core/fps_move.h"
 
 #include <atomic>
 #include <cmath>
@@ -25,6 +26,7 @@
 #include "core/wheel.h"
 #include "core/vr_mode.h"
 #include "core/reload.h"
+#include "core/reins.h"
 #include "core/xinput.h"
 #include "core/xr.h"
 #include "core/xr_blit.h"
@@ -38,6 +40,8 @@ std::atomic<bool> g_keep_cam{true};  // [Body] KeepAnchorCamera: the anchor's ca
 bool g_active = false, g_have_heading = false, g_snapped = false;
 std::atomic<bool> g_active_shared{false};
 std::atomic<float> g_heading_shared{0.0f};
+std::atomic<float> g_move_heading_shared{0.0f};
+std::atomic<double> g_move_heading_ms{-1e12};
 // headset round 5: the eye height follows the head bone's height over the root (crouching, riding), low-passed so the
 // walk bob stays out ([Body] EyeHeightFollow, HeightSmoothing seconds)
 bool g_height_follow = true;
@@ -70,6 +74,31 @@ bool g_auto_height = true, g_have_scale = false;
 float g_measured_head = 0;
 double g_last_ms = 0;
 bool g_snap = false;
+bool g_hybrid = false;
+std::atomic<float> g_hyb_speed{240.0f}, g_hyb_ease{15.0f};
+float g_hyb_pend = 0.0f, g_ride_hyb_pend = 0.0f;
+std::atomic<uint64_t> g_hyb_steps{0}, g_hyb_done{0};
+float hybrid_step(float& pend, float dt) {
+    const float a = std::fabs(pend);
+    if (!(a > 0.0f)) {
+        pend = 0.0f;
+        return 0.0f;
+    }
+    const float v = g_hyb_speed.load(std::memory_order_relaxed), e = std::fmax(0.5f, g_hyb_ease.load(std::memory_order_relaxed));
+    float s = std::fmin(v * dt, a * (1.0f - std::exp(-dt * v / e)));
+    if (a - s < 0.05f) {
+        s = a;
+        g_hyb_done.fetch_add(1, std::memory_order_relaxed);
+    }
+    const float d = pend > 0.0f ? s : -s;
+    pend -= d;
+    if (s == a) pend = 0.0f;
+    return d;
+}
+void hybrid_add(float& pend, float step) {
+    pend = std::fmax(-180.0f, std::fmin(180.0f, pend + step));
+    g_hyb_steps.fetch_add(1, std::memory_order_relaxed);
+}
 // [Comfort] ThirdPersonSnap (2026-11-06, GOAL-remaining 6c; another player: "Snap turn ... in third person"; off by
 // default): with First person off, in VR, a push of the controllers' right stick past 0.7 turns the view by SnapAngle
 // at once: the game camera is driven by the stick toward the step (it eases and coasts: r139, so the stick brakes ahead
@@ -563,6 +592,7 @@ bool pc_carry_reference() {
     camera_lever::room_shift_total(g_pc_ref_shift);
     return true;
 }
+std::atomic<bool> g_su_on{true};
 // every frame, whatever the anchor: the reference at a recentre (the generation the eyes' origin was taken in) or at the
 // calibrate's end, and the drop below it (the headset tracked: a reference is never taken from a lost pose)
 void pc_reference(double now) {
@@ -669,6 +699,24 @@ void pc_reference(double now) {
         n[2] -= sh[2] - g_pc_ref_shift[2];
         lean = camera_lever::lean_split(n, holster::torso_length());  // a bend's drop given back
         g_pc_drop = -n[1];
+    }
+    {
+        static double since = -1.0;
+        const bool foot = g_su_on.load(std::memory_order_relaxed) && g_anchor.load(std::memory_order_relaxed) && g_pc_ref && neck && !crouched &&
+                          api::actor_state(&st) && st.mount == 0 &&
+                          !(st.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING | RDRVR_ACTOR_IN_COVER | RDRVR_ACTOR_CAM_AWAY)) && !menu::visible();
+        if (!foot || !(g_pc_drop < -0.20f)) since = -1.0;
+        else if (since < 0.0) since = now;
+        else if (now - since > 2000.0) {
+            since = -1.0;
+            float by = 0.0f;
+            if (camera_lever::raise_origin(&by)) {
+                log::info("[pose] standing up: the head stayed %.2f m over the centring's height: the view's height taken again here (%.2f m)", -g_pc_drop, by);
+                g_pc_H_stage = false;
+                pc_take_reference(nl, "standing up", false);
+                g_pc_drop = 0.0f;
+            }
+        }
     }
     g_pc_drop_pub.store(g_pc_drop, std::memory_order_relaxed);
     g_pc_lean_pub.store(lean, std::memory_order_relaxed);
@@ -1172,6 +1220,11 @@ void pc_frame(const RdrvrActorState& st, bool have_st, bool controllers, double 
 // (r186-r193): SET_ACTOR_HEADING at a walk's start, TELEPORT_ACTOR at its end (rs_face, rs_snap); John's place the
 // plugin's GET_POSITION every tick.
 std::atomic<bool> g_rs_on{false}, g_rs_fade_on{true};
+std::atomic<bool> g_rs_glue{true};
+std::atomic<float> g_rs_glue_tau{0.08f}, g_rs_glue_max{2.5f}, g_rs_glue_off{0.30f};
+std::atomic<uint64_t> g_rs_glue_frames{0};
+double g_rs_glue_log_ms = 0.0;
+float g_rs_glue_peak = 0.0f;
 // (cycle r159: the game's walk starts between stick 0.30 and 0.35: 0.30 for 1.5 s moved John 0.0 m, 0.35 2.6 m; so
 // MinStick is 0.38, its floor too, and MaxStick 0.40-0.60)
 // (cycle r163: MaxOffset 0.65 by default: the fade from geometry starts 0.10 m under it, so a 0.5 m step never fades)
@@ -1459,6 +1512,7 @@ const char* rs_gate(const RdrvrActorState& st, bool have_st, double now) {
     if (!have_st) return "no actor state";
     if (!camera_lever::eyes_follow_head()) return "the head's position off";
     if (st.mount != 0 || (st.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING))) return "riding or driving";
+    if (g_on_mounted_gun_shared.load(std::memory_order_relaxed)) return "on a mounted gun";
     if (st.flags & RDRVR_ACTOR_IN_COVER) return "in cover";
     if (st.flags & RDRVR_ACTOR_CAM_AWAY) return "a script's camera";
     if (controls::game_menu_open() || menu::visible()) return "a menu";
@@ -1511,6 +1565,13 @@ void rs_finish(bool owns, float fade, float dx, float dz, float dist, float ws, 
 // player's own left stick's length (the controllers' or the gamepad's)
 RsCmd rs_frame(const RdrvrActorState& st, bool have_st, float user, double now) {
     RsCmd c;
+    struct GlueOut {
+        bool on = false;
+        float vx = 0.0f, vz = 0.0f;
+        double now = 0.0;
+        ~GlueOut() { fps_move::set_glue(on, vx, vz, now); }
+    } glue_out;
+    glue_out.now = now;
     g_rs_lx_pub.store(0.0f, std::memory_order_relaxed);  // (the published stick: 0 unless commanded below)
     g_rs_ly_pub.store(0.0f, std::memory_order_relaxed);
     const bool on = g_rs_on.load(std::memory_order_relaxed);
@@ -1677,7 +1738,7 @@ RsCmd rs_frame(const RdrvrActorState& st, bool have_st, float user, double now) 
         rs_finish(false, 0.0f, dx, dz, dist, ws, user, now);
         return c;
     }
-    if (user > kRsUserStick) {  // the player's own stick wins: nothing sent, nothing taken off, the offset kept
+    if (user > kRsUserStick || fps_move::stick_moving(now) || fps_move::climbing(now)) {
         g_rs_user_frames.fetch_add(1, std::memory_order_relaxed);
         g_rs_walking = false;
         g_rs_blocked = false;
@@ -1686,6 +1747,47 @@ RsCmd rs_frame(const RdrvrActorState& st, bool have_st, float user, double now) 
         g_rs_cmd_ms = -1e9;
         g_rs_slide_on = false;  // (the review: the player's walk never owned again as a slide, nor learned from)
         rs_finish(false, 0.0f, dx, dz, dist, ws, user, now);
+        return c;
+    }
+    if (g_rs_glue.load(std::memory_order_relaxed) && fps_move::hooked()) {
+        const float bp = bt_pending();
+        const float hr = (bp != 0.0f ? g_heading - bp : g_heading) * 0.0174532925f, chr = std::cos(hr), shr = std::sin(hr);
+        const float wsi = 1.0f / (ws > 0.01f ? ws : 1.0f);
+        const float ox = (dx * chr + dz * shr) * wsi, oz = (-dx * shr + dz * chr) * wsi;
+        const float tau = g_rs_glue_tau.load(std::memory_order_relaxed), cap = g_rs_glue_max.load(std::memory_order_relaxed);
+        float gvx = 0.0f, gvz = 0.0f;
+        if (dist > 0.01f) {
+            gvx = ox / tau;
+            gvz = oz / tau;
+            const float sp = std::sqrt(gvx * gvx + gvz * gvz);
+            if (sp > cap) {
+                gvx *= cap / sp;
+                gvz *= cap / sp;
+            }
+        }
+        glue_out.on = true;
+        glue_out.vx = gvx;
+        glue_out.vz = gvz;
+        g_rs_walking = g_rs_blocked = false;
+        g_rs_cmd_ms = now;
+        const float mo_g = g_rs_glue_off.load(std::memory_order_relaxed);
+        if (dist > mo_g) {
+            const float ex = (dist - mo_g) / dist;
+            camera_lever::room_shift_origin(dx * ex / ws, dz * ex / ws);
+            g_rs_clamps.fetch_add(1, std::memory_order_relaxed);
+            g_rs_d_pub.store(mo_g, std::memory_order_relaxed);
+        }
+        g_rs_glue_frames.fetch_add(1, std::memory_order_relaxed);
+        g_rs_glue_peak = std::fmax(g_rs_glue_peak, dist);
+        if (now - g_rs_glue_log_ms >= 10000.0) {
+            if (g_rs_glue_log_ms > 0.0)
+                log::info("[pose] room glue: the head's offset at most %.2f m these 10 s (now %.2f, John's push %.2f m/s), frames %llu, clamps %llu",
+                          g_rs_glue_peak, dist, std::sqrt(gvx * gvx + gvz * gvz), static_cast<unsigned long long>(g_rs_glue_frames.load()),
+                          static_cast<unsigned long long>(g_rs_clamps.load()));
+            g_rs_glue_log_ms = now;
+            g_rs_glue_peak = 0.0f;
+        }
+        rs_finish(true, 0.0f, dx, dz, dist, ws, user, now);
         return c;
     }
     const float dead = g_rs_dead.load(std::memory_order_relaxed), stop = g_rs_stop.load(std::memory_order_relaxed);
@@ -2025,6 +2127,9 @@ RsCmd rs_frame(const RdrvrActorState& st, bool have_st, float user, double now) 
 std::atomic<bool> g_bt_on{false}, g_bt_walk{true};
 std::atomic<float> g_bt_dead{35.0f}, g_bt_hold{100.0f}, g_bt_speed{300.0f}, g_bt_gain{12.0f}, g_bt_ease_s{0.08f};
 constexpr float kBtStopDeg = 3.0f;
+std::atomic<bool> g_bt_keep{true};
+constexpr float kBtKeepStopDeg = 0.25f;
+double g_bt_keep_said = -1e12;
 // presenting thread
 float g_bt_total = 0.0f;  // the follow's turn so far (degrees, wrapped; only its changes matter)
 // the follow's own steps only (a recentre's correction of g_bt_total left out: the holsters' frame, body_turn_steps_deg)
@@ -2079,8 +2184,10 @@ void bt_frame(const RdrvrActorState& st, bool have_st, bool riding, float dt, do
         return;
     }
     const float a = std::fabs(rel);
+    const float dead = g_bt_dead.load(std::memory_order_relaxed);
+    const bool keep = g_bt_keep.load(std::memory_order_relaxed);
     if (!g_bt_following) {
-        if (a <= g_bt_dead.load(std::memory_order_relaxed)) {
+        if (a <= dead) {
             g_bt_beyond_ms = -1.0;
             return;
         }
@@ -2091,23 +2198,34 @@ void bt_frame(const RdrvrActorState& st, bool have_st, bool riding, float dt, do
         g_bt_near = false;
         g_bt_began_ms = g_bt_beyond_ms;
         g_bt_follows.fetch_add(1, std::memory_order_relaxed);
-        log::info("[pose] body turn: the head %.1f deg over the body for %.0f ms: John follows (heading %.1f)", rel, now - g_bt_beyond_ms, g_heading);
+        if (!keep) log::info("[pose] body turn: the head %.1f deg over the body for %.0f ms: John follows (heading %.1f)", rel, now - g_bt_beyond_ms, g_heading);
+        else if (now - g_bt_keep_said >= 2000.0) {
+            g_bt_keep_said = now;
+            log::info("[pose] body turn (keep offset): the head %.1f deg over the body: John takes the %.1f deg beyond the %.0f-deg dead zone (heading %.1f, "
+                      "%llu follows so far)", rel, a - dead, dead, g_heading, static_cast<unsigned long long>(g_bt_follows.load(std::memory_order_relaxed)));
+        }
+    }
+    const float left = keep ? a - dead : a;
+    if (keep && left <= kBtKeepStopDeg) {
+        bt_reset();
+        return;
     }
     const float ease_s = g_bt_ease_s.load(std::memory_order_relaxed);
     g_bt_ease = ease_s > 0.001f ? std::fmin(1.0f, g_bt_ease + dt / ease_s) : 1.0f;
-    const float rate = std::fmin(g_bt_speed.load(std::memory_order_relaxed), a * g_bt_gain.load(std::memory_order_relaxed)) * g_bt_ease;  // degrees a second
-    float step = std::fmin(a, rate * dt);
+    const float rate = std::fmin(g_bt_speed.load(std::memory_order_relaxed), left * g_bt_gain.load(std::memory_order_relaxed)) * g_bt_ease;  // degrees a second
+    float step = std::fmin(left, rate * dt);
     if (rel < 0.0f) step = -step;
     g_heading += step;  // (positive turns left, as the head's yaw: a recentre adds it the same way)
     g_bt_total = bt_wrap(g_bt_total + step);
     g_bt_steps.store(bt_wrap(g_bt_steps.load(std::memory_order_relaxed) + step), std::memory_order_relaxed);
-    if (!g_bt_near && a - std::fabs(step) < 10.0f) {  // (the acceptance's "within about 1 s": from the head's turn past the dead zone)
+    if (!keep && !g_bt_near && left - std::fabs(step) < 10.0f) {  // (the acceptance's "within about 1 s": from the head's turn past the dead zone)
         g_bt_near = true;
         log::info("[pose] body turn: within 10 deg of the head %.0f ms after it turned past the dead zone", now - g_bt_began_ms);
     }
-    if (a - std::fabs(step) < kBtStopDeg) {
-        log::info("[pose] body turn: John faces the head (heading %.1f, %.1f deg left, %.0f ms after the head turned)", g_heading, a - std::fabs(step),
-                  now - g_bt_began_ms);
+    if (left - std::fabs(step) < (keep ? kBtKeepStopDeg : kBtStopDeg)) {
+        if (!keep)
+            log::info("[pose] body turn: John faces the head (heading %.1f, %.1f deg left, %.0f ms after the head turned)", g_heading, left - std::fabs(step),
+                      now - g_bt_began_ms);
         bt_reset();
     }
 }
@@ -2227,6 +2345,7 @@ void on_frame_end(uint64_t) {
             g_heading += add;
             g_last_head_yaw = 0;
             g_ride_off = 0.0f;
+            g_hyb_pend = g_ride_hyb_pend = 0.0f;
             bt_reset();  // [XR] BodyFollowsTurn: the body faces the head now; a turn judged anew
             if (bt_pend != 0.0f) g_bt_total = bt_wrap(g_bt_total - bt_pend);
             if (g_bt_pushing) camera_lever::body_turn_clear();
@@ -2234,6 +2353,7 @@ void on_frame_end(uint64_t) {
         // turning on the right stick (positive heading turns left): the controllers' or the gamepad's, the larger
         double now = log::now_ms();
         float dt = g_last_ms > 0 ? static_cast<float>((now - g_last_ms) / 1000.0) : 0.0f;
+        if (g_last_ms <= 0 || now - g_last_ms > 250.0 || !g_hybrid) g_hyb_pend = g_ride_hyb_pend = 0.0f;
         g_last_ms = now;
         if (dt <= 0 || dt > 0.1f) dt = 1.0f / 90.0f;
         // riding: the rider's head over the horse's root, averaged (the gait's bounce out), for the saddle anchor
@@ -2252,6 +2372,7 @@ void on_frame_end(uint64_t) {
             g_was_riding = riding;
             g_saddle_valid = false;
             g_ride_off = 0.0f;  // [Horse] StickTurn: the view faces the horse at the mount (the dismount keeps the turned heading)
+            g_hyb_pend = g_ride_hyb_pend = 0.0f;
             g_ride_snapped = true;  // a stick still held from a turn on foot: no snap until it comes back
             // (round 141) a passenger (the mission's wagon, a stagecoach): the view keeps the way it faces and turns with
             // the vehicle from there (its heading plus the turn the view had against it as he got in; the right stick
@@ -2345,17 +2466,21 @@ void on_frame_end(uint64_t) {
             if (g_brk_active_pub.load(std::memory_order_relaxed) && !passenger) {
                 if (g_ride_off != 0.0f) log::info("[pose] breaking a horse: the view's turn over the horse (%.1f deg) taken off: facing the horse", g_ride_off);
                 g_ride_off = 0.0f;
+                g_ride_hyb_pend = 0.0f;
                 sx = 0.0f;
             }
             if (g_ride_turn.load(std::memory_order_relaxed) || passenger) {  // (the review: a passenger whatever StickTurn says)
                 if (g_snap) {
                     if (std::fabs(sx) > 0.7f && !g_ride_snapped) {
-                        g_ride_off += sx > 0 ? -g_snap_angle : g_snap_angle;
+                        const float step = sx > 0 ? -g_snap_angle : g_snap_angle;
+                        if (g_hybrid) hybrid_add(g_ride_hyb_pend, step);
+                        else g_ride_off += step;
                         g_ride_snapped = true;
                         ++g_ride_turns;
                     } else if (std::fabs(sx) < 0.3f) {
                         g_ride_snapped = false;
                     }
+                    if (g_hybrid) g_ride_off += hybrid_step(g_ride_hyb_pend, dt);
                 } else if (std::fabs(sx) > 0.15f) {
                     g_ride_off -= sx * g_turn_speed * dt;
                     ++g_ride_turns;
@@ -2363,6 +2488,7 @@ void on_frame_end(uint64_t) {
                 g_ride_off = std::fmod(g_ride_off + 540.0f, 360.0f) - 180.0f;
             } else {
                 g_ride_off = 0.0f;
+                g_ride_hyb_pend = 0.0f;
             }
             // (round 142, the review) a passenger's seat followed for his first 2.5 s (the flag can rise as he climbs in),
             // until the stick turns the view
@@ -2376,12 +2502,15 @@ void on_frame_end(uint64_t) {
         g_ride_off_shared.store(stick_steer && !passenger ? g_ride_off : 0.0f, std::memory_order_relaxed);
         if (g_snap) {
             if (std::fabs(sx) > 0.7f && !g_snapped) {
-                g_heading += sx > 0 ? -g_snap_angle : g_snap_angle;
+                const float step = sx > 0 ? -g_snap_angle : g_snap_angle;
+                if (g_hybrid) hybrid_add(g_hyb_pend, step);
+                else g_heading += step;
                 g_snapped = true;
                 ++g_turns;
             } else if (std::fabs(sx) < 0.3f) {
                 g_snapped = false;
             }
+            if (g_hybrid && !stick_steer) g_heading += hybrid_step(g_hyb_pend, dt);
         } else if (std::fabs(sx) > 0.15f) {
             g_heading -= sx * g_turn_speed * dt;
             ++g_turns;
@@ -2619,6 +2748,10 @@ void on_frame_end(uint64_t) {
         if (riding && !stick_steer) stick_yaw = std::fmod(g_heading + g_last_head_yaw - st.mount_heading + 540.0f, 360.0f) - 180.0f;
         // the gamepad's left stick turned by the head's yaw (and its right x kept for turning), and the controllers' too
         xinput::set_pad_turn(true, stick_yaw);
+        if (!riding) {
+            g_move_heading_shared.store(g_heading + stick_yaw, std::memory_order_relaxed);
+            g_move_heading_ms.store(log::now_ms(), std::memory_order_relaxed);
+        }
         if (controllers) {
             float a = stick_yaw * 0.0174532925f, lx = pad.lx / 32767.0f, ly = pad.ly / 32767.0f;
             pad.lx = stick(lx * std::cos(a) - ly * std::sin(a));
@@ -2626,6 +2759,7 @@ void on_frame_end(uint64_t) {
             pad.rx = 0;  // the anchored camera is not the game's to turn
             if (lx != 0 || ly != 0) ++g_walk_frames;
         }
+        if (controllers) reins::apply(pad, riding && !vehicle ? 1 : vehicle && !passenger ? 2 : 0, log::now_ms());
         if (rs_cmd.on && controllers) {  // the room's stick in the body's frame: after the head's turn (the offset is in it already)
             pad.lx = stick(rs_cmd.lx);
             pad.ly = stick(rs_cmd.ly);
@@ -2672,6 +2806,7 @@ void init() {
     g_auto_height = g_height <= 0;
     if (g_auto_height) g_height = 1.60f;  // until measured
     g_lift = config::get_float("Body", "SeatedLift", 0.09f);
+    g_su_on = config::get_bool("XR", "StandUpFixesHeight", true);
     g_table_head = config::get_bool("Body", "TableGameHeadView", false);  // (GOAL-doorway-and-poker item 3: off by default)
     g_no_idles = config::get_bool("Body", "NoIdleAnims", true);
     g_hide_reticle = config::get_bool("Hands", "HideReticle", true);
@@ -2680,10 +2815,17 @@ void init() {
     g_orient_mode = config::get_int("Body", "OrientMode", 1);
     g_height_follow = config::get_bool("Body", "EyeHeightFollow", true);
     g_height_tau = config::get_float("Body", "HeightSmoothing", 0.35f);
-    g_snap = config::get_string("Comfort", "TurnMode", "smooth") == "snap";
+    {
+        const std::string tm = config::get_string("Comfort", "TurnMode", "smooth");
+        g_hybrid = tm == "hybrid";
+        g_snap = tm == "snap" || g_hybrid;
+    }
     g_tps_cfg = config::get_bool("Comfort", "ThirdPersonSnap", false);
     g_turn_speed = config::get_float("Comfort", "TurnSpeed", 90.0f);
     g_snap_angle = config::get_float("Comfort", "SnapAngle", 30.0f);
+    set_hybrid_turn(config::get_float("Comfort", "HybridTurnSpeed", 240.0f), config::get_float("Comfort", "HybridTurnEase", 15.0f), false);
+    log::info("[pose] turning: %s (%.0f deg/s smooth, %.0f deg a step; hybrid %.0f deg/s, easing over the last %.0f deg)",
+              g_hybrid ? "hybrid" : g_snap ? "snap" : "smooth", g_turn_speed, g_snap_angle, g_hyb_speed.load(), g_hyb_ease.load());
     {
         const float ta = config::get_float("Comfort", "ThirdPersonSnapAngle", 30.0f);
         g_tps_angle = std::isfinite(ta) ? std::fmin(90.0f, std::fmax(10.0f, ta)) : 30.0f;
@@ -2727,6 +2869,16 @@ void init() {
                     config::get_float("XR", "RoomScaleMaxOffset", 0.65f), false);
     set_room_response(config::get_float("XR", "RoomScaleLeanSlack", 0.02f), config::get_float("XR", "RoomScaleStartLead", 0.25f), false);
     g_rs_direct = config::get_bool("XR", "RoomScaleDirect", true);
+    {
+        auto clampf = [](float v, float lo, float hi) { return !(v >= lo) ? lo : v > hi ? hi : v; };
+        g_rs_glue = config::get_bool("XR", "RoomScaleGlue", true);
+        g_rs_glue_tau = clampf(config::get_float("XR", "RoomScaleGlueTau", 0.08f), 0.02f, 0.5f);
+        g_rs_glue_max = clampf(config::get_float("XR", "RoomScaleGlueMaxSpeed", 2.5f), 0.3f, 2.5f);
+        g_rs_glue_off = clampf(config::get_float("XR", "RoomScaleGlueMaxOffset", 0.30f), 0.15f, 1.0f);
+        log::info("[pose] room scale glue (the port, RoomScaleGlue) %d: with RoomScale on and FpsMove's hook, John is held under the head "
+                  "(the offset closed over %.2f s, at most %.2f m/s; no dead zone, no walk); blocked, the view bands back at %.2f m (no fade)",
+                  g_rs_glue.load() ? 1 : 0, g_rs_glue_tau.load(), g_rs_glue_max.load(), g_rs_glue_off.load());
+    }
     log::info("[pose] room scale %d: a walk beyond %.2f m (early with the head moving away, %.2f s ahead), ended within %.2f m, to %.2f m, "
               "the stick %.2f-%.2f, the lean from %.2f m of drop; blocked: the fade %d, the offset held at %.2f m",
               g_rs_on.load() ? 1 : 0, g_rs_dead.load(), g_rs_start_lead.load(), rs_snap_m(g_rs_dead.load()), g_rs_stop.load(), g_rs_min.load(),
@@ -2736,9 +2888,11 @@ void init() {
                          config::get_float("XR", "BodyTurnSpeed", 300.0f), false, config::get_float("XR", "BodyTurnGain", 12.0f),
                          config::get_float("XR", "BodyTurnEaseS", 0.08f));
     g_bt_walk = config::get_bool("XR", "BodyTurnDuringWalk", true);
+    g_bt_keep = config::get_bool("XR", "BodyTurnKeepOffset", true);
     log::info("[pose] body follows turn %d: the head %.0f deg over the body for %.0f ms turns John, at most %.0f deg/s (eased in over %.2f s, "
-              "%.0f a second of what is left), during a room-scale walk %d", g_bt_on.load() ? 1 : 0, g_bt_dead.load(), g_bt_hold.load(),
-              g_bt_speed.load(), g_bt_ease_s.load(), g_bt_gain.load(), g_bt_walk.load() ? 1 : 0);
+              "%.0f a second of what is left), during a room-scale walk %d, keeping the dead zone's offset (BodyTurnKeepOffset, the port) %d",
+              g_bt_on.load() ? 1 : 0, g_bt_dead.load(), g_bt_hold.load(), g_bt_speed.load(), g_bt_ease_s.load(), g_bt_gain.load(),
+              g_bt_walk.load() ? 1 : 0, g_bt_keep.load() ? 1 : 0);
     log::info("[pose] physical crouch %d: crouched from %.0f%% of the standing height, standing below %.0f%%, each held %.0f ms "
               "(%.0f ms at %.0f%% past it); standing height %.2f m without the headset's floor", g_pc_on.load() ? 1 : 0, g_pc_crouch.load() * 100.0f,
               g_pc_stand.load() * 100.0f, g_pc_hold.load(), std::fmin(g_pc_hold.load(), g_pc_quick.load()), kPcQuickShare * 100.0f,
@@ -2748,13 +2902,36 @@ void init() {
     d3d::add_frame_end_listener(on_frame_end);
 }
 
-void set_turning(bool snap, float speed_deg_s, float snap_deg) {
-    g_snap = snap;
+void set_turning(int mode, float speed_deg_s, float snap_deg) {
+    g_hybrid = mode == kTurnHybrid;
+    g_snap = mode == kTurnSnap || g_hybrid;
     g_turn_speed = speed_deg_s;
     g_snap_angle = snap_deg;
-    log::info("[pose] turning: %s (%.0f deg/s, snap %.0f deg)", snap ? "snap" : "smooth", speed_deg_s, snap_deg);
+    log::info("[pose] turning: %s (%.0f deg/s, snap %.0f deg)", g_hybrid ? "hybrid" : g_snap ? "snap" : "smooth", speed_deg_s, snap_deg);
 }
-bool snap_turning() { return g_snap; }
+int turn_mode() { return g_hybrid ? kTurnHybrid : g_snap ? kTurnSnap : kTurnSmooth; }
+bool snap_turning() { return g_snap && !g_hybrid; }
+float hybrid_turn_speed() { return g_hyb_speed.load(std::memory_order_relaxed); }
+float hybrid_turn_ease() { return g_hyb_ease.load(std::memory_order_relaxed); }
+void set_hybrid_turn(float speed_deg_s, float ease_deg, bool save) {
+    if (!(speed_deg_s < 0.0f)) {
+        speed_deg_s = std::isfinite(speed_deg_s) ? std::fmin(1440.0f, std::fmax(60.0f, speed_deg_s)) : 240.0f;
+        if (g_hyb_speed.exchange(speed_deg_s) != speed_deg_s) log::info("[pose] hybrid turn speed: %.0f deg/s", speed_deg_s);
+        if (save) config::set("Comfort", "HybridTurnSpeed", std::to_string(static_cast<int>(speed_deg_s)));
+    }
+    if (!(ease_deg < 0.0f)) {
+        ease_deg = std::isfinite(ease_deg) ? std::fmin(45.0f, std::fmax(1.0f, ease_deg)) : 15.0f;
+        if (g_hyb_ease.exchange(ease_deg) != ease_deg) log::info("[pose] hybrid turn: easing over the last %.0f deg", ease_deg);
+        if (save) config::set("Comfort", "HybridTurnEase", std::to_string(static_cast<int>(ease_deg)));
+    }
+}
+std::string hybrid_turn_status() {
+    char b[200];
+    std::snprintf(b, sizeof(b), "hybrid turn %s: %.0f deg/s, easing over the last %.0f deg, a step %.0f deg | steps %llu, arrived %llu",
+                  g_hybrid ? "on" : "off", g_hyb_speed.load(), g_hyb_ease.load(), g_snap_angle,
+                  static_cast<unsigned long long>(g_hyb_steps.load()), static_cast<unsigned long long>(g_hyb_done.load()));
+    return b;
+}
 bool third_person_snap() { return g_tps_cfg.load(std::memory_order_relaxed); }
 void set_third_person_snap(bool on, bool save) {
     if (g_tps_cfg.exchange(on) != on) log::info("[pose] snap turns in third person: %s", on ? "on" : "off");
@@ -2963,7 +3140,7 @@ std::string body_turn_status() {
                   g_heading_shared.load(), g_bt_total_pub.load(), g_bt_dead.load(), g_bt_hold.load(), g_bt_speed.load(), g_bt_gain.load(),
                   g_bt_ease_s.load(), g_bt_walk.load() ? 1 : 0,
                   static_cast<unsigned long long>(g_bt_follows.load()), static_cast<unsigned long long>(g_bt_frames.load()),
-                  g_snap ? "snap" : "smooth", g_turn_speed, g_snap_angle, camera_lever::body_turn_status().c_str());
+                  g_hybrid ? "hybrid" : g_snap ? "snap" : "smooth", g_turn_speed, g_snap_angle, camera_lever::body_turn_status().c_str());
     return s;
 }
 bool physical_crouch() { return g_pc_on.load(std::memory_order_relaxed); }
@@ -3203,6 +3380,11 @@ void set_mounted_first_person(bool on, bool save) {
 }
 bool anchor_enabled() { return g_anchor.load(std::memory_order_relaxed); }
 float body_heading_deg() { return g_heading_shared.load(std::memory_order_relaxed); }
+bool move_heading_deg(float* out, double now) {
+    if (now - g_move_heading_ms.load(std::memory_order_relaxed) > 250.0) return false;
+    *out = g_move_heading_shared.load(std::memory_order_relaxed);
+    return true;
+}
 float eye_lift() { return g_lift; }
 bool table_game_head_view() { return g_table_head.load(std::memory_order_relaxed); }
 void set_table_game_head_view(bool on) {

@@ -33,6 +33,11 @@ void set_motion_blur_off(bool off, bool save);
 bool heat_haze_on();
 void set_heat_haze(bool on, bool save);
 void post_text(char* out, size_t len);  // "postfx: ..."
+bool dof_off();
+bool dof_available();
+void set_dof_off(bool off, bool save);
+void set_dof_mask(int mask);
+void dof_text(char* out, size_t len);
 void post_test(const char* what, float v);  // tests: "style" 0..2 (the game's motion blur style set), "hazetest" <strength> (-1 off)
 int dlss_quality();  // the DLSS quality index in effect since boot (0..5)  // the AA mode forced since boot or the last set_aa (-1 none, 0..3)
 

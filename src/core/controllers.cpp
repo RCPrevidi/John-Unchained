@@ -26,6 +26,10 @@ XrPath g_hand_path[2] = {XR_NULL_PATH, XR_NULL_PATH};
 XrAction g_aim = XR_NULL_HANDLE, g_grip_pose = XR_NULL_HANDLE, g_trigger = XR_NULL_HANDLE, g_squeeze = XR_NULL_HANDLE,
          g_stick = XR_NULL_HANDLE, g_stick_click = XR_NULL_HANDLE, g_primary = XR_NULL_HANDLE, g_secondary = XR_NULL_HANDLE,
          g_menu = XR_NULL_HANDLE, g_haptic = XR_NULL_HANDLE, g_pad = XR_NULL_HANDLE, g_pad_click = XR_NULL_HANDLE;
+XrAction g_trig_touch = XR_NULL_HANDLE, g_stick_touch = XR_NULL_HANDLE, g_rest_touch = XR_NULL_HANDLE, g_face_touch = XR_NULL_HANDLE;
+float g_touch_level[2][2] = {};
+bool g_touch_seen[2] = {false, false};
+double g_touch_ms = 0.0;
 XrSpace g_aim_space[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE}, g_grip_space[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
 bool g_ready = false;
 // The controller types (their interaction profiles): the fit's key and the trackpad buttons go by them
@@ -101,7 +105,8 @@ float euro_alpha(float fc, float dt) {
     const float tau = 1.0f / (6.2831853f * fc);
     return 1.0f / (1.0f + tau / dt);
 }
-EuroState euro_step(const EuroState& s, const float p[3], const float q[4], XrTime t) {
+std::atomic<float> g_steady_k[2] = {1.0f, 1.0f};
+EuroState euro_step(const EuroState& s, const float p[3], const float q[4], XrTime t, float k = 1.0f) {
     EuroState o;
     o.ok = true;
     o.t = t;
@@ -118,7 +123,7 @@ EuroState euro_step(const EuroState& s, const float p[3], const float q[4], XrTi
     const float ad = euro_alpha(1.0f, dt);  // the speeds low-passed at 1 Hz
     o.v = s.v + ad * (std::sqrt(dx * dx + dy * dy + dz * dz) / dt - s.v);
     o.w = s.w + ad * (2.0f * std::acos(dot) / dt - s.w);
-    const float ap = euro_alpha(1.0f + 10.0f * o.v, dt), aq = euro_alpha(1.0f + 4.0f * o.w, dt);
+    const float ap = euro_alpha(k * (1.0f + 10.0f * o.v), dt), aq = euro_alpha(k * (1.0f + 4.0f * o.w), dt);
     for (int i = 0; i < 3; ++i) o.p[i] = s.p[i] + ap * (p[i] - s.p[i]);
     float n = 0.0f;
     for (int i = 0; i < 4; ++i) {
@@ -134,15 +139,16 @@ EuroState euro_step(const EuroState& s, const float p[3], const float q[4], XrTi
 }
 void smooth(int h, int k, bool valid, float p[3], float q[4], XrTime t) {
     Euro& e = g_euro[h][k];
-    if (!valid || !g_smooth.load(std::memory_order_relaxed)) {
+    const float sk = h >= 0 && h < 2 ? g_steady_k[h].load(std::memory_order_relaxed) : 1.0f;
+    if (!valid || (!g_smooth.load(std::memory_order_relaxed) && sk >= 0.999f)) {
         e = Euro{};
         return;
     }
     if (e.cur.ok && t == e.cur.t) {
-        e.cur = euro_step(e.prev, p, q, t);  // (the late latch: the same display time again)
+        e.cur = euro_step(e.prev, p, q, t, sk);  // (the late latch: the same display time again)
     } else {
         e.prev = e.cur;
-        e.cur = euro_step(e.cur, p, q, t);
+        e.cur = euro_step(e.cur, p, q, t, sk);
     }
     std::memcpy(p, e.cur.p, sizeof(e.cur.p));
     std::memcpy(q, e.cur.q, sizeof(e.cur.q));
@@ -205,7 +211,7 @@ struct Bind {
     std::string path;
 };
 
-void suggest(const char* profile, const std::vector<Bind>& binds) {
+bool suggest(const char* profile, const std::vector<Bind>& binds) {
     std::vector<XrActionSuggestedBinding> b;
     for (const Bind& x : binds) b.push_back({*x.action, path(x.path.c_str())});
     XrInteractionProfileSuggestedBinding s{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
@@ -214,12 +220,24 @@ void suggest(const char* profile, const std::vector<Bind>& binds) {
     s.suggestedBindings = b.data();
     XrResult r = xrSuggestInteractionProfileBindings(g_inst, &s);
     log::info("[controllers] bindings for %s (%zu) -> %d", profile, b.size(), static_cast<int>(r));
+    return XR_SUCCEEDED(r);
 }
 
 void suggest_all() {
     // Both hands of each input, where the profile has it.
     auto both = [](std::vector<Bind>& v, XrAction* a, const char* input) {
         for (const char* hand : {"left", "right"}) v.push_back({a, std::string("/user/hand/") + hand + input});
+    };
+    auto suggest_touch = [&](const char* profile, const std::vector<Bind>& plain) {
+        std::vector<Bind> v = plain;
+        both(v, &g_trig_touch, "/input/trigger/touch");
+        both(v, &g_stick_touch, "/input/thumbstick/touch");
+        both(v, &g_rest_touch, "/input/thumbrest/touch");
+        v.push_back({&g_face_touch, "/user/hand/left/input/x/touch"});
+        v.push_back({&g_face_touch, "/user/hand/left/input/y/touch"});
+        v.push_back({&g_face_touch, "/user/hand/right/input/a/touch"});
+        v.push_back({&g_face_touch, "/user/hand/right/input/b/touch"});
+        if (!suggest(profile, v)) suggest(profile, plain);
     };
     {  // Meta Quest Touch (also Rift S / Rift); the right menu button is the system's
         std::vector<Bind> v;
@@ -235,7 +253,7 @@ void suggest_all() {
         v.push_back({&g_primary, "/user/hand/right/input/a/click"});
         v.push_back({&g_secondary, "/user/hand/right/input/b/click"});
         v.push_back({&g_menu, "/user/hand/left/input/menu/click"});
-        suggest("/interaction_profiles/oculus/touch_controller", v);
+        suggest_touch("/interaction_profiles/oculus/touch_controller", v);
     }
     {  // Valve Index (no menu button an application may bind)
         std::vector<Bind> v;
@@ -316,7 +334,8 @@ void suggest_all() {
         if (!has_ext(e.ext) && !v11) continue;  // the profile needs its extension on a 1.0 runtime
         std::vector<Bind> v;
         face(v, e.squeeze, e.left_menu, e.right_menu);
-        suggest(e.profile, v);
+        if (std::strstr(e.profile, "touch_")) suggest_touch(e.profile, v);
+        else suggest(e.profile, v);
     }
     {  // Khronos simple controller (any runtime's fallback)
         std::vector<Bind> v;
@@ -488,6 +507,10 @@ bool create(XrInstance inst, XrSession session) {
               make_action("menu", "Menu", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_menu) &&
               make_action("trackpad", "Trackpad", XR_ACTION_TYPE_VECTOR2F_INPUT, &g_pad) &&
               make_action("trackpad_click", "Trackpad click", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_pad_click) &&
+              make_action("trigger_touch", "Trigger touch", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_trig_touch) &&
+              make_action("thumbstick_touch", "Thumbstick touch", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_stick_touch) &&
+              make_action("thumbrest_touch", "Thumb rest touch", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_rest_touch) &&
+              make_action("face_touch", "Face button touch", XR_ACTION_TYPE_BOOLEAN_INPUT, &g_face_touch) &&
               make_action("haptic", "Rumble", XR_ACTION_TYPE_VIBRATION_OUTPUT, &g_haptic);
     if (!ok) return false;
     suggest_all();
@@ -523,11 +546,18 @@ void sync(XrSpace base, XrTime time) {
     if (r == XR_SESSION_NOT_FOCUSED || XR_FAILED(r)) {
         // not focused (the system menu is up): no input, the hands drop out
         g_not_focused.fetch_add(1, std::memory_order_relaxed);
-        for (int h = 0; h < 2; ++h) hands::set_real(h, hands::Hand{});
+        for (int h = 0; h < 2; ++h) {
+            hands::Hand none;
+            none.has_touch = g_touch_seen[h];
+            hands::set_real(h, none);
+        }
         g_any_tracked = false;
         haptics(tracked);
         return;
     }
+    const double touch_now = log::now_ms();
+    const float touch_dt = g_touch_ms > 0.0 ? static_cast<float>((touch_now - g_touch_ms) * 0.001) : 1.0f;
+    g_touch_ms = touch_now;
     for (int h = 0; h < 2; ++h) {
         hands::Hand d;
         bool active = false;
@@ -540,6 +570,24 @@ void sync(XrSpace base, XrTime time) {
         if (get_bool(g_secondary, h, &active)) d.buttons |= hands::kB;
         if (get_bool(g_menu, h, &active)) d.buttons |= hands::kMenu;
         if (get_bool(g_stick_click, h, &active)) d.buttons |= hands::kStick;
+        {
+            bool tt_on = false, th_on = false;
+            const bool tt = get_bool(g_trig_touch, h, &tt_on) || d.trigger > 0.05f;
+            const bool st = get_bool(g_stick_touch, h, &th_on), rt = get_bool(g_rest_touch, h, &th_on), ft = get_bool(g_face_touch, h, &th_on);
+            const bool tb = st || rt || ft || (d.buttons & (hands::kA | hands::kB)) != 0;
+            d.has_touch = tt_on && th_on;
+            if (d.has_touch && !g_touch_seen[h]) {
+                g_touch_seen[h] = true;
+                log::info("[controllers] %s: the touch sensors report (trigger, thumb)", h ? "right" : "left");
+            }
+            const float step = touch_dt / 0.08f;
+            for (int k = 0; k < 2; ++k) {
+                float& l = g_touch_level[h][k];
+                l = (k ? tb : tt) ? std::fmin(1.0f, l + step) : std::fmax(0.0f, l - step);
+            }
+            d.trig_touch = g_touch_level[h][0];
+            d.thumb_touch = g_touch_level[h][1];
+        }
         {  // the trackpad's click (WMR, the Vive wands): its upper half B / Y, the lower A / X; the Vive's middle, the stick click
             const int k = g_kind[h];
             if (k == kVive || k == kWMR || k == kOdyssey) {
@@ -688,6 +736,10 @@ void set_hand_smoothing(bool on, bool save) {
     if (g_smooth.exchange(on) != on) log::info("[controllers] hand smoothing (HandSmoothing): %s", on ? "on" : "off");
     if (save) config::set("Hands", "HandSmoothing", on ? "1" : "0");
 }
+void set_support_steady(int ctrl, float k) {
+    if (ctrl < 0 || ctrl > 1 || !std::isfinite(k)) return;
+    g_steady_k[ctrl].store(std::fmin(1.0f, std::fmax(0.1f, k)), std::memory_order_relaxed);
+}
 void pulse(int h, float amplitude, int ms) {
     if (h < 0 || h > 1 || ms <= 0) return;
     g_req_amp[h] = amplitude < 0 ? 0 : amplitude > 1 ? 1 : amplitude;
@@ -711,9 +763,9 @@ void status_text(char* out, size_t len) {
     s += b;
     for (int h = 0; h < 2; ++h) {
         hands::Hand d = hands::get_real(h);
-        std::snprintf(b, sizeof(b), " | %s: %s%s pos (%.3f %.3f %.3f) trigger %.2f grip %.2f buttons %u stick (%.2f %.2f)", h ? "right" : "left",
+        std::snprintf(b, sizeof(b), " | %s: %s%s pos (%.3f %.3f %.3f) trigger %.2f grip %.2f buttons %u stick (%.2f %.2f) touch %d (%.2f %.2f)", h ? "right" : "left",
                       d.connected ? "on" : "off", d.valid ? " tracked" : "", d.pos[0], d.pos[1], d.pos[2], d.trigger, d.grip, d.buttons,
-                      d.stick[0], d.stick[1]);
+                      d.stick[0], d.stick[1], d.has_touch ? 1 : 0, d.trig_touch, d.thumb_touch);
         s += b;
     }
     std::snprintf(out, len, "%s", s.c_str());

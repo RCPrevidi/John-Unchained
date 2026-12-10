@@ -2261,6 +2261,117 @@ const void* resource_in_object(const void* object, size_t bytes, const char* nam
     return nullptr;
 }
 
+namespace {
+ID3D12Resource* live_resource(const void* p) {
+    __try {
+        if (!readable(p, 8) || !readable(*static_cast<void* const*>(p), 0x40)) return nullptr;
+        ID3D12Resource* r = nullptr;
+        IUnknown* u = static_cast<IUnknown*>(const_cast<void*>(p));
+        return SUCCEEDED(u->QueryInterface(__uuidof(ID3D12Resource), reinterpret_cast<void**>(&r))) ? r : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+std::string dump_one(ID3D12Resource* r, const std::string& name, const std::string& path) {
+    D3D12_RESOURCE_DESC d = r->GetDesc();
+    if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return "";
+    ID3D12CommandQueue* q = state::present_queue.load();
+    ID3D12Device* dev = nullptr;
+    if (!q || FAILED(r->GetDevice(IID_PPV_ARGS(&dev))) || !dev) return " ERROR no queue";
+    const UINT n = d.MipLevels;
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> fp(n);
+    std::vector<UINT> rows(n);
+    std::vector<UINT64> rb(n);
+    UINT64 total = 0;
+    dev->GetCopyableFootprints(&d, 0, n, 0, fp.data(), rows.data(), rb.data(), &total);
+    D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_READBACK};
+    D3D12_RESOURCE_DESC bd{};
+    bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    bd.Width = total;
+    bd.Height = bd.DepthOrArraySize = bd.MipLevels = 1;
+    bd.SampleDesc.Count = 1;
+    bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    ID3D12Resource* buf = nullptr;
+    ID3D12CommandAllocator* al = nullptr;
+    ID3D12GraphicsCommandList* cl = nullptr;
+    ID3D12Fence* fence = nullptr;
+    HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    std::string res = " ERROR objects";
+    if (SUCCEEDED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buf))) &&
+        SUCCEEDED(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&al))) &&
+        SUCCEEDED(dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, al, nullptr, IID_PPV_ARGS(&cl))) &&
+        SUCCEEDED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)))) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        b.Transition.pResource = r;
+        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        b.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        b.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+        cl->ResourceBarrier(1, &b);
+        for (UINT i = 0; i < n; ++i) {
+            D3D12_TEXTURE_COPY_LOCATION dl{}, sl{};
+            dl.pResource = buf;
+            dl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            dl.PlacedFootprint = fp[i];
+            sl.pResource = r;
+            sl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            sl.SubresourceIndex = i;
+            cl->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
+        }
+        std::swap(b.Transition.StateBefore, b.Transition.StateAfter);
+        cl->ResourceBarrier(1, &b);
+        cl->Close();
+        ID3D12CommandList* l = cl;
+        q->ExecuteCommandLists(1, &l);
+        q->Signal(fence, 1);
+        fence->SetEventOnCompletion(1, ev);
+        uint8_t* m = nullptr;
+        if (WaitForSingleObject(ev, 4000) != WAIT_OBJECT_0) return " ERROR timed out";
+        if (SUCCEEDED(buf->Map(0, nullptr, reinterpret_cast<void**>(&m))) && m) {
+            FILE* f = nullptr;
+            if (fopen_s(&f, path.c_str(), "wb") == 0 && f) {
+                for (UINT i = 0; i < n; ++i)
+                    for (UINT y = 0; y < rows[i]; ++y) fwrite(m + fp[i].Offset + static_cast<UINT64>(y) * fp[i].Footprint.RowPitch, 1, static_cast<size_t>(rb[i]), f);
+                fclose(f);
+                char t[160];
+                std::snprintf(t, sizeof(t), " | %s %llux%u mips %u fmt %u", name.c_str(), static_cast<unsigned long long>(d.Width), d.Height, n, static_cast<unsigned>(d.Format));
+                res = t;
+            } else {
+                res = " ERROR cannot write " + path;
+            }
+            buf->Unmap(0, nullptr);
+        }
+    }
+    if (cl) cl->Release();
+    if (al) al->Release();
+    if (fence) fence->Release();
+    if (buf) buf->Release();
+    if (ev) CloseHandle(ev);
+    dev->Release();
+    return res;
+}
+}  // namespace
+std::string dump_textures(const std::string& part, const std::string& dir) {
+    std::vector<std::pair<const void*, std::string>> c;
+    {
+        std::lock_guard lock(g_names_mutex);
+        for (const auto& [res, n] : g_names)
+            if (n.find(part) != std::string::npos && c.size() < 24) c.emplace_back(res, n);
+    }
+    std::string out = std::to_string(c.size()) + " named";
+    int k = 0;
+    for (const auto& [p, n] : c) {
+        ID3D12Resource* r = live_resource(p);
+        if (!r) continue;
+        std::string f = n;
+        for (char& ch : f)
+            if (!isalnum(static_cast<unsigned char>(ch)) && ch != '.' && ch != '_') ch = '_';
+        out += dump_one(r, n, dir + "/" + std::to_string(k++) + "_" + f + ".raw");
+        r->Release();
+    }
+    return out;
+}
+
 const void* unique_resource(const char* name) {
     std::lock_guard lock(g_names_mutex);
     const void* found = nullptr;

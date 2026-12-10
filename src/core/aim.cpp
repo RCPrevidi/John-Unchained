@@ -45,6 +45,10 @@ std::atomic<bool> g_barrel{true};  // [Hands] BarrelAim
 std::atomic<int> g_lasso_ray{2};
 std::atomic<bool> g_fire{true};    // [Hands] FireInFirstPerson
 std::atomic<bool> g_reticle{false};      // [Hands] Reticle (off by default)
+std::atomic<bool> g_ret_lt{true};
+std::atomic<bool> g_mounted_reticle{true};
+std::atomic<uint64_t> g_mounted_probes{0}, g_mounted_dots{0};
+bool mounted_weapon(int32_t w) { return w >= 26 && w <= 28; }
 std::atomic<float> g_reticle_deg{1.2f};  // [Hands] ReticleSize (degrees across)
 std::atomic<bool> g_reticle_dot{false};    // [Hands] ReticleStyle=dot: a dot only
 std::atomic<bool> g_ret_smooth{true};   // [Hands] ReticleSmooth (run 10 item 8)
@@ -386,6 +390,61 @@ float* hk_aim_ray(uintptr_t self, float* out, const float* yp) {
     return r;
 }
 
+struct NewMuzzle {
+    int weapon;
+    float at[3];
+};
+const NewMuzzle kNewMuzzle[] = {
+    {1, {0.0f, 0.05835f, -0.1901f}},  {2, {0.0f, 0.0682f, -0.1548f}},    {3, {-0.00155f, 0.0626f, -0.1867f}}, {5, {0.0f, 0.0584f, -0.2177f}},
+    {9, {0.0f, 0.06776f, -0.60712f}}, {18, {0.0f, 0.0825f, -0.7900f}}, {20, {0.0f, 0.0992f, -0.6754f}}, {19, {0.0f, 0.0780f, -0.8302f}}, {17, {0.0f, 0.0684f, -0.6958f}},
+    {8, {0.0f, 0.0791f, -0.6285f}},   {15, {0.0f, 0.0640f, -0.3140f}},   {16, {-0.0012f, 0.0688f, -0.6575f}}, {10, {0.0f, 0.0685f, -0.7270f}},
+    {12, {0.0f, 0.05565f, -0.6760f}}, {14, {0.0f, 0.06075f, -0.8520f}},
+    {11, {0.0f, 0.0682f, -0.8060f}},  {13, {0.0f, 0.07632f, -0.8800f}},
+    {31, {0.0f, 0.07632f, -0.9600f}}, {34, {0.0f, 0.0570f, -0.4707f}},
+    {0, {0.0f, 0.0532f, -0.1870f}},   {4, {0.0f, 0.0624f, -0.1910f}},   {7, {0.0f, 0.0596f, -0.2157f}},
+};
+std::atomic<bool> g_fit_muzzles{true};
+bool put_floats(uintptr_t at, const float* v, int n) {
+    __try {
+        for (int k = 0; k < n; ++k) reinterpret_cast<volatile float*>(at)[k] = v[k];
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+void fit_muzzle(uintptr_t W) {
+    if (!g_fit_muzzles.load(std::memory_order_relaxed)) return;
+    static uintptr_t s_info = 0, s_done[32] = {};
+    static int s_weapon = -1, s_n = 0;
+    static double s_since = 0.0;
+    uintptr_t info = 0;
+    RdrvrActorState st{};
+    if (!W || !rd(W + 0x28, &info) || !info || !api::actor_state(&st)) return;
+    const double now = log::now_ms();
+    if (info != s_info || st.weapon != s_weapon) {
+        s_info = info, s_weapon = st.weapon, s_since = now;
+        return;
+    }
+    if (now - s_since < 500.0) return;
+    for (int k = 0; k < (s_n < 32 ? s_n : 32); ++k)
+        if (s_done[k] == info) return;
+    for (const NewMuzzle& m : kNewMuzzle) {
+        if (m.weapon != st.weapon) continue;
+        float was[3] = {};
+        if (!raw(info + 0x310, was, sizeof(was))) return;
+        s_done[s_n++ % 32] = info;
+        const float dz = m.at[2] - was[2], dy = m.at[1] - was[1], dx = m.at[0] - was[0];
+        if (!(std::fabs(dz) < 0.35f && std::fabs(dy) < 0.12f && std::fabs(dx) < 0.03f)) {
+            log::warn("[aim] weapon %d: the game's muzzle (%.4f %.4f %.4f) is not near the new gun's (%.4f %.4f %.4f): left alone", st.weapon,
+                      was[0], was[1], was[2], m.at[0], m.at[1], m.at[2]);
+            return;
+        }
+        log::info("[aim] weapon %d: the muzzle moved from (%.4f %.4f %.4f) to the new gun's (%.4f %.4f %.4f): %s", st.weapon, was[0], was[1],
+                  was[2], m.at[0], m.at[1], m.at[2], put_floats(info + 0x310, m.at, 3) ? "done" : "NOT written");
+        return;
+    }
+}
+
 // The gun W's barrel through the correction T(x) = A x + a on its game matrix gm: the muzzle (the tune's MuzzleOffset in
 // the gun's axes) and the direction; false on a bad one.
 void muzzle_offset(uintptr_t W, float mo[3]) {  // the tune's MuzzleOffset (weapon info +0x310) in the gun's axes, when sane
@@ -427,6 +486,7 @@ bool barrel_ray_path(bool live, float muzzle[3], float dir[3], bool* built, uint
     if (built) *built = false;
     const uintptr_t actor = player_actor(), W = actor ? player_gun(actor) : 0;
     if (!W) return false;
+    fit_muzzle(W);
     if (!live && body::item_gun(1, A, a, &ik, gm, &Wd, frame) && Wd == W) {
         if (!ik) return false;
         if (built) *built = true;
@@ -717,15 +777,38 @@ void reticle_tick() {
             g_rp_lost.fetch_add(1, std::memory_order_relaxed);
         }
     }
-    if (pending || !g_reticle.load(std::memory_order_relaxed) || !g_barrel.load(std::memory_order_relaxed)) return;
+    if (pending) return;
     RdrvrActorState st{};
-    if (!api::actor_state(&st) || !st.valid || !reload::is_gun(st.weapon)) {
+    const bool have_st = api::actor_state(&st) && st.valid;
+    const bool mounted = have_st && mounted_weapon(st.weapon) && g_mounted_reticle.load(std::memory_order_relaxed);
+    if (!mounted && (!g_reticle.load(std::memory_order_relaxed) || !g_barrel.load(std::memory_order_relaxed))) return;
+    if (!have_st || !(mounted || reload::is_gun(st.weapon))) {
         g_rp_nogun.fetch_add(1, std::memory_order_relaxed);
         return;
     }
     float m[3], d[3];
-    req_tp = !pose::anchor_active();
-    if (req_tp) {  // (6c) third person: along the game's own aim ray, while the game aims (fresh within 200 ms)
+    req_tp = !mounted && !pose::anchor_active();
+    if (mounted) {
+        if (!holster::turret_ray(m, d)) {
+            g_rp_nobarrel.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        g_mounted_probes.fetch_add(1, std::memory_order_relaxed);
+        static double s_mlog_ms = -1e12;
+        if (now - s_mlog_ms > 10000.0) {
+            s_mlog_ms = now;
+            float dist = 0.0f;
+            bool hit = false;
+            {
+                std::lock_guard lock(g_rp_mutex);
+                dist = g_rp.dist;
+                hit = g_rp.hit;
+            }
+            log::info("[aim] the mounted gun's dot: probes %llu, frames drawn %llu, the last distance %.1f m%s",
+                      static_cast<unsigned long long>(g_mounted_probes.load()), static_cast<unsigned long long>(g_mounted_dots.load()), dist,
+                      hit ? " (a hit)" : " (nothing in range)");
+        }
+    } else if (req_tp) {  // (6c) third person: along the game's own aim ray, while the game aims (fresh within 200 ms)
         if (now - g_tp_ms.load(std::memory_order_relaxed) > 200.0) {
             g_rp_nobarrel.fetch_add(1, std::memory_order_relaxed);
             return;
@@ -1439,6 +1522,7 @@ void hk_soft_lock(uintptr_t info, uintptr_t ped) {
 
 void init() {
     g_barrel = config::get_bool("Hands", "BarrelAim", true);
+    g_fit_muzzles = config::get_bool("Hands", "FitMuzzles", true);
     g_fire = config::get_bool("Hands", "FireInFirstPerson", true);
     g_assist = config::get_bool("Hands", "AimAssist", false);
     g_tracer = config::get_bool("Hands", "TracerFromMuzzle", true);
@@ -1446,6 +1530,8 @@ void init() {
     g_perfect = config::get_bool("Aim", "PerfectAccuracy", true);
     g_pattern = config::get_bool("Aim", "ShotgunPattern", true);
     g_reticle = config::get_bool("Hands", "Reticle", false);
+    g_ret_lt = config::get_bool("Hands", "ReticleOnLT", true);
+    g_mounted_reticle = config::get_bool("Hands", "MountedGunReticle", true);
     g_ret_smooth = config::get_bool("Hands", "ReticleSmooth", true);  // run 10 item 8
     g_reticle_dot = config::get_string("Hands", "ReticleStyle", "ring") == "dot";
     {
@@ -2452,7 +2538,28 @@ void stats_raw(int which, const float* m, const float* hit) {
 }
 
 bool reticle_target(float pos[3], bool* on_actor, float* size_deg, int which, bool advance) {
+    {
+        RdrvrActorState mst{};
+        if (which == 0 && g_mounted_reticle.load(std::memory_order_relaxed) && api::actor_state(&mst) && mst.valid &&
+            mounted_weapon(mst.weapon)) {
+            float m[3], d[3];
+            ReticleProbe rp;
+            {
+                std::lock_guard lock(g_rp_mutex);
+                rp = g_rp;
+            }
+            if (!holster::turret_ray(m, d) || log::now_ms() - rp.ms > 250.0) return false;
+            for (int k = 0; k < 3; ++k) pos[k] = m[k] + d[k] * rp.dist;
+            if (on_actor) *on_actor = false;
+            if (size_deg) *size_deg = g_reticle_deg.load(std::memory_order_relaxed);
+            if (advance) g_mounted_dots.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+    }
     if (!g_reticle.load(std::memory_order_relaxed) || !g_barrel.load(std::memory_order_relaxed)) return false;
+    if (g_ret_lt.load(std::memory_order_relaxed) && !dual::state().on &&
+        hands::get(1 - controls::layout_gun_hand()).trigger <= 0.5f)
+        return false;
     RdrvrActorState st{};
     // not the lasso, a thrown weapon or the fists; [Hands] DualWieldBesideTorch: the second's (which 1) beside the torch too
     // (the main reticle stays off with the torch: its probe runs for a gun only)

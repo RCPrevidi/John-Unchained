@@ -71,6 +71,11 @@ unsigned second_drivers(bool copy, int* weapon, float* d);
 bool fire_blocked();
 // A hand at the bolt (the controller): its grip is the action's, never LB/RB (as a holster's).
 bool grip_wanted(int ctrl);
+bool part_held(int ctrl, const char** what = nullptr);
+bool carried_part_held(const char** what = nullptr);
+bool carried_bolt_to_work();
+bool part_zone(int ctrl);
+bool lever_grip_gun(int weapon);
 // [Reload] PartHandSnap (on; round 13): while the off hand grips an action's part (a bolt, a breech's trapdoor or spur,
 // the semi-auto's bolt handle), its handle in the drawn gun's own frame (m: x right, y up, z back) and the hand's
 // weight on it (0-1, eased 0.1 s either way). Any thread.
@@ -169,6 +174,8 @@ bool lever_front();                // the lever waits to be worked under LeverCo
 // 4 hold (2026-10-28): the right stick held with the lever to work (or shut under 200 ms ago): body.cpp holds the drawn
 // gun (one-handed: the gun hand's controller pose, its orientation and place; two-handed: carried by the front hand)
 bool lever_hold_lock();            // (any thread)
+bool lever_grip_hold(int weapon);  // (any thread)
+bool lever_grip_busy();
 // holster.cpp: a round put into the gun in hand by hand (at `at`, world): its own insert sound there, for the guns that
 // have one while their switch is on (the Double-action with OpenCylinder).
 // n: the rounds put in at once (one sound; a revolver's cylinder turned n chambers)
@@ -291,9 +298,9 @@ bool insert_mag(const RdrvrActorState& st, const float at[3], int* rounds);
 // The pistols' drawn parts (body.cpp's kGunModels rows): the Semi-Auto's toggle (its rear link turned about its hinge to
 // kToggleDeg; the front link carried by the knee's rise and move back, turned about the knee by its curve), the High
 // Power's slide and the Mauser's bolt straight back (the game's fire clips' travels as optimumbox measured them, MIT [I])
-constexpr float kToggleDeg = 66.6f;
-constexpr float kToggleHinge[3] = {0.0f, 0.06692f, 0.11253f}, kToggleKnee[3] = {0.0f, 0.07101f, 0.08351f};  // the model's bones 1, 2
-constexpr float kToggleDy = 0.02417f, kToggleDz = 0.02125f, kToggleFrontDeg = -32.24f;
+constexpr float kToggleDeg = 45.07f;
+constexpr float kToggleHinge[3] = {0.0f, 0.06835f, 0.12145f}, kToggleKnee[3] = {0.0f, 0.06830f, 0.07930f}, kToggleFront[3] = {0.0f, 0.06881f, 0.03136f};
+constexpr float kToggleDy = 0.02985f, kToggleDz = 0.01234f, kToggleFrontDeg = -38.34f;
 constexpr float kSlideTravelHP = 0.0328f, kBoltTravelMauser = 0.0205f;
 // The gun in hand whose action the player works by hand and whose parts are drawn so (a lever gun with LeverParts, the
 // Pump-action with PumpParts, the bolt actions with BoltParts, the single shots with BreechParts, the Semi-Auto Shotgun
@@ -333,5 +340,14 @@ bool barrel_hand_snap();
 void set_barrel_hand_snap(bool on);  // also written to the user ini
 
 std::string command(const std::string& line);  // "actions [on|off] [open] [reset]": the state, counters, speeds
+
+struct CasingView {
+    int weapon = -1;
+    int cls = 0;
+    bool manual = false, needs = false;
+    uint64_t shots = 0, cycles = 0, opens = 0;
+    uint64_t strokes = 0;
+};
+CasingView casing_view();
 
 }  // namespace rdrvr::actions

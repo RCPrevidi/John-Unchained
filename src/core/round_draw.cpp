@@ -29,6 +29,7 @@
 #include "core/menu.h"
 #include "core/state.h"
 #include "core/pso.h"
+#include "core/watch.h"
 
 namespace rdrvr::round_draw {
 namespace {
@@ -109,7 +110,7 @@ struct KPt {
     float r, y;
 };
 enum KMat { kmBrass, kmCopper, kmLead, kmJacket, kmHull, kmPaper };
-enum KHead { khCentre, khRimfire, khVolcanic, khShell, khPaper };
+enum KHead { khCentre, khRimfire, khVolcanic, khShell, khPaper, khBall };
 struct KindDef {
     const char* name;     // the test commands' ("round show 44-40 ...")
     const KPt* pts;
@@ -161,6 +162,12 @@ const KPt kPShell[] = {{0, 0}, {9.8f, 0}, {9.8f, 1.0f}, {9.1f, 1.4f}, {9.1f, 9.3
 // the Blunderbuss (a muzzle loader): a paper cartridge, the ball's bulge at the base, the tail twisted shut
 const KPt kPPaper[] = {{0, 0}, {6.5f, 0.8f}, {9.0f, 4.0f}, {9.0f, 30.0f}, {7.8f, 34.8f}, {3.0f, 39.5f}, {2.6f, 43.0f},
                        {0, 45.0f}};
+const KPt kP45S[] = {{0, 0}, {6.63f, 0}, {6.63f, 1.35f}, {6.07f, 1.4f}, {5.95f, 27.4f}, {5.75f, 27.7f}, {5.9f, 32.0f},
+                     {5.06f, 35.2f}, {3.08f, 36.5f}, {0, 36.6f}};
+const KPt kP38Lc[] = {{0, 0}, {5.5f, 0}, {5.5f, 1.35f}, {4.83f, 1.4f}, {4.8f, 25.9f}, {4.7f, 26.2f}, {4.82f, 30.0f},
+                      {4.12f, 32.8f}, {2.48f, 33.9f}, {0, 34.0f}};
+const KPt kPBall[] = {{0, 0}, {2.5f, 0.35f}, {4.1f, 1.8f}, {4.85f, 4.2f}, {4.85f, 5.6f}, {4.55f, 6.4f}, {4.55f, 19.5f}, {3.2f, 20.6f}, {0, 21.0f}};
+const KPt kPCap[] = {{0, 0}, {2.25f, 0}, {1.95f, 0.4f}, {1.95f, 3.3f}, {1.6f, 3.6f}, {0, 3.7f}};
 #define RDRVR_N(a) static_cast<int>(sizeof(a) / sizeof((a)[0]))
 const KindDef kDefs[kKinds] = {
     {"44-40", kP4440, RDRVR_N(kP4440), 12, 33.0f, kmBrass, kmLead, khCentre, 2.67f, 32.4f, 1.65f, false},
@@ -174,6 +181,10 @@ const KindDef kDefs[kKinds] = {
     {"45-70", kPBig, RDRVR_N(kPBig), 12, 53.5f, kmBrass, kmLead, khCentre, 2.67f, 52.9f, 1.75f, false},
     {"shell", kPShell, RDRVR_N(kPShell), 10, 9.3f, kmBrass, kmHull, khShell, 3.1f, 0.0f, 1.0f, false},
     {"paper", kPPaper, RDRVR_N(kPPaper), 12, 0.0f, kmPaper, kmPaper, khPaper, 0.0f, 0.0f, 0.0f, false},
+    {"45s", kP45S, RDRVR_N(kP45S), 16, 27.4f, kmBrass, kmLead, khCentre, 2.67f, 26.8f, 1.4f, false},
+    {"38lc", kP38Lc, RDRVR_N(kP38Lc), 16, 25.9f, kmBrass, kmLead, khCentre, 2.22f, 25.3f, 1.4f, false},
+    {"ball", kPBall, RDRVR_N(kPBall), 16, 5.9f, kmLead, kmPaper, khBall, 0.0f, 0.0f, 0.0f, false},
+    {"cap", kPCap, RDRVR_N(kPCap), 12, 10.0f, kmCopper, kmCopper, khRimfire, 0.0f, 0.0f, 0.3f, false},
 };
 #undef RDRVR_N
 Model g_kind[kKinds];
@@ -205,16 +216,17 @@ KindTex g_kt[kKinds];
 // the gun's low-saturation steel: nothing of the game's read at run time or shipped, only these numbers), mapped at its
 // gun's texel density
 constexpr int kMagT = 144;
-Rect g_mrect[3];  // the High Power's, the Semi-Auto's, the clip's (the Mauser's steel)
+Rect g_mrect[4];
 struct MagMat {
     uint8_t q[5][3];  // sRGB at the 10, 25, 50, 75 and 90% points
     float tpm;        // texels a mm on the model (the gun's own: research)
     float gloss;
 };
-const MagMat kMagMat[3] = {
+const MagMat kMagMat[4] = {
     {{{32, 32, 32}, {46, 53, 46}, {65, 70, 62}, {81, 78, 73}, {90, 97, 90}}, 1.45f, 0.55f},  // pistol_highpower01: 14.3 texels/cm
     {{{16, 16, 16}, {26, 26, 26}, {41, 40, 41}, {51, 53, 51}, {71, 68, 63}}, 0.78f, 0.50f},  // pistol_semiauto01: 7.8
     {{{16, 12, 16}, {24, 24, 24}, {41, 36, 32}, {49, 52, 57}, {82, 68, 57}}, 1.40f, 0.55f},  // pistol_mauser01: 13.8-14.2
+    {{{168, 168, 169}, {180, 180, 181}, {198, 197, 198}, {212, 212, 213}, {230, 230, 231}}, 3.0f, 0.70f},
 };
 std::vector<uint8_t> g_atlas[kMips];  // RGBA8 (sRGB), mip m: (kAtlasW >> m) x (g_atlas_h >> m)
 
@@ -426,6 +438,7 @@ uint32_t cap_texel(int k, bool top, float x, float z) {
             if (rho < 1.2f) c = mul(c, 0.75f);
             return pack(c, g);
         }
+        case khBall: return pack(lead_at(d, x, 2.0f, z, 100.0f, &g), g);
         case khVolcanic: {  // lead, with the primer's brass disc in the hollow base
             c = lead_at(d, x, 8.0f, z, 100.0f, &g);
             if (rho < d.primer) c = brass_at(d, kmBrass, x, 20.0f, z, rho, &g);
@@ -483,6 +496,60 @@ uint32_t mag_texel(int m, int x, int y) {
     return pack(c, mt.gloss - 0.2f * std::fabs(q - 0.5f));
 }
 
+struct WatchImg {
+    int w = 0, h = 0;
+    float piv[2] = {};
+    std::vector<uint8_t> px;
+    Rect r;
+};
+WatchImg g_wimg[3];
+float g_wdial_px = 302.0f;
+bool g_wtex = false;
+std::atomic<uint64_t> g_watch_drawn{0};
+
+void load_watch_tex() {
+    wchar_t buf[MAX_PATH];
+    const wchar_t* path = log::path_in_game_dir(L"RDRVR_watch.bin", buf, MAX_PATH);
+    FILE* f = nullptr;
+    if (path && _wfopen_s(&f, path, L"rb") != 0) f = nullptr;
+    if (!f) {
+        log::info("[round] the pocket watch's dial: no RDRVR_watch.bin in the game folder (the dial not drawn; the chain is)");
+        return;
+    }
+    bool ok = false;
+    char magic[4] = {};
+    uint32_t ver = 0, n = 0;
+    float dpx = 0.0f;
+    if (std::fread(magic, 1, 4, f) == 4 && std::memcmp(magic, "RDRW", 4) == 0 && std::fread(&ver, 4, 1, f) == 1 && ver == 1 &&
+        std::fread(&dpx, 4, 1, f) == 1 && std::fread(&n, 4, 1, f) == 1 && n == 3 && dpx > 10.0f && dpx < 4096.0f) {
+        ok = true;
+        for (int i = 0; i < 3 && ok; ++i) {
+            WatchImg& im = g_wimg[i];
+            uint16_t wh[2] = {};
+            ok = std::fread(wh, 2, 2, f) == 2 && std::fread(im.piv, 4, 2, f) == 2;
+            const int maxw = kAtlasW - 2 * kGut;
+            ok = ok && wh[0] >= 4 && wh[1] >= 4 && wh[0] <= maxw && (i == 0 ? wh[0] == wh[1] : wh[1] <= 64);
+            if (!ok) break;
+            im.w = wh[0];
+            im.h = wh[1];
+            im.px.resize(static_cast<size_t>(im.w) * im.h * 4);
+            ok = std::fread(im.px.data(), 1, im.px.size(), f) == im.px.size();
+        }
+    }
+    std::fclose(f);
+    if (!ok) {
+        for (WatchImg& im : g_wimg) im = WatchImg{};
+        log::warn("[round] the pocket watch's dial: RDRVR_watch.bin is not a version-1 watch file (the dial not drawn)");
+        return;
+    }
+    g_wdial_px = dpx;
+    g_wtex = true;
+    log::info("[round] the pocket watch's dial read: %dx%d, the hour hand %dx%d (pivot %.1f %.1f), the minute hand %dx%d (pivot %.1f "
+              "%.1f), %.1f px per dial radius",
+              g_wimg[0].w, g_wimg[0].h, g_wimg[1].w, g_wimg[1].h, g_wimg[1].piv[0], g_wimg[1].piv[1], g_wimg[2].w, g_wimg[2].h,
+              g_wimg[2].piv[0], g_wimg[2].piv[1], g_wdial_px);
+}
+
 // The rects packed in shelves 512 wide (each with its gutter), the atlas's height the next power of two
 void pack_atlas() {
     struct Item {
@@ -509,6 +576,12 @@ void pack_atlas() {
         r.w = r.h = kMagT;
         items.push_back({&r, kMagT, kMagT});
     }
+    if (g_wtex)
+        for (WatchImg& im : g_wimg) {
+            im.r.w = im.w;
+            im.r.h = im.h;
+            items.push_back({&im.r, im.w, im.h});
+        }
     std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.h > b.h; });
     int x = 0, y = 0, shelf = 0;
     for (Item& it : items) {
@@ -548,7 +621,7 @@ void make_atlas() {
                 }
         }
     }
-    for (int m = 0; m < 3; ++m) {  // the magazines' steel (their gutters too: clamped faces)
+    for (int m = 0; m < 4; ++m) {
         const Rect& r = g_mrect[m];
         for (int ty = -kGut; ty < r.h + kGut; ++ty)
             for (int tx = -kGut; tx < r.w + kGut; ++tx) {
@@ -556,6 +629,14 @@ void make_atlas() {
                 px[(r.y + ty) * W + r.x + tx] = mag_texel(m, cx, cy);
             }
     }
+    if (g_wtex)
+        for (WatchImg& im : g_wimg) {
+            for (int y = 0; y < im.h; ++y)
+                std::memcpy(&g_atlas[0][(static_cast<size_t>(im.r.y + y) * W + im.r.x) * 4], &im.px[static_cast<size_t>(y) * im.w * 4],
+                            static_cast<size_t>(im.w) * 4);
+            im.px.clear();
+            im.px.shrink_to_fit();
+        }
     for (int m = 1; m < kMips; ++m) {  // a box filter in linear light (the colours); the gloss averaged as is
         const int w = W >> m, h = H >> m, pw = W >> (m - 1);
         g_atlas[m].assign(static_cast<size_t>(w) * h * 4, 0);
@@ -767,6 +848,32 @@ void build_mags() {
     }
 }
 
+#include "core/kit/winchester_gate.inc"
+Model g_gate;
+void build_gate() {
+    const Rect& r = g_mrect[3];
+    const float k = kMagMat[3].tpm, W = static_cast<float>(kAtlasW), H = static_cast<float>(g_atlas_h);
+    g_gate.base = static_cast<int32_t>(g_mesh.size());
+    g_gate.first = static_cast<uint32_t>(g_idx.size());
+    g_gate.indexed = true;
+    for (const auto& t : kGateT) {
+        const float *a = kGateV[t[0]], *b = kGateV[t[1]], *c = kGateV[t[2]];
+        float n[3] = {(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
+                      (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])};
+        const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (l < 1e-9f) continue;
+        for (const float* v : {a, b, c}) {
+            Vtx x{};
+            for (int i = 0; i < 3; ++i) x.p[i] = v[i] * 0.001f, x.n[i] = n[i] / l;
+            x.uv[0] = (static_cast<float>(r.x) + std::clamp((v[2] + 80.0f) * k, 0.0f, static_cast<float>(r.w))) / W;
+            x.uv[1] = (static_cast<float>(r.y) + std::clamp((v[1] - 40.0f + v[0] - 12.0f) * k, 0.0f, static_cast<float>(r.h))) / H;
+            g_idx.push_back(static_cast<uint16_t>(static_cast<int>(g_mesh.size()) - g_gate.base));
+            g_mesh.push_back(x);
+        }
+    }
+    g_gate.count = static_cast<uint32_t>(g_idx.size()) - g_gate.first;
+}
+
 // The vertex shader carries the model into the eye's view (L: rows of the model-to-view rotation, w the view-space
 // translation) and projects it as the game's Perspective does (row-vector, right-handed, standard Z): x' = (2x + (r+l)z)
 // / (r-l), y' likewise, z' = P22 z + P32, w = -z. The pixel shader drops what lies behind the game's own depth there.
@@ -830,11 +937,68 @@ cbuffer K : register(b0) {
     float4 key;             // toward the key light (view space), its strength
     float4 upv;             // the world's up (view space), the ambient's strength
     float4 probe;           // lum_ref, the pull toward the scene's colour, the probe texel, used (1) or not (0)
+    float4 wm;
 };
 ByteAddressBuffer depth : register(t0);
 Texture2D<float4> atlas : register(t1);
 Texture2D<float4> probes : register(t3);
 SamplerState lin : register(s0);
+static const uint kGlyph[12] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF, 0x388E, 0x0002};
+uint money_char(uint i, uint D, uint C, uint nd) {
+    if (i == 0) return 10;
+    if (i <= nd) {
+        uint q = D;
+        [loop] for (uint k = i; k < nd; ++k) q /= 10;
+        return q % 10;
+    }
+    if (i == nd + 1) return 11;
+    return i == nd + 2 ? C / 10 : C % 10;
+}
+float money_ink(float2 q, uint n, uint D, uint C, uint nd) {
+    if (q.x < 0 || q.y < 0 || q.y >= 5) return 0;
+    uint i = (uint)floor(q.x / 4);
+    float x = q.x - 4 * i;
+    if (i >= n || x >= 3) return 0;
+    uint b = kGlyph[money_char(i, D, C, nd)];
+    uint r = (uint)floor(q.y), col = (uint)floor(x);
+    return (b >> ((4 - r) * 3 + (2 - col))) & 1;
+}
+float3 money_window(float2 p, float3 c) {
+    if (wm.w < 0) return c;
+    uint cents = (uint)min(wm.w, 999999999.0);
+    uint D = cents / 100, C = cents % 100, nd = 1, t = D;
+    [loop] for (int k = 0; k < 8 && t >= 10; ++k) { t /= 10; ++nd; }
+    uint n = nd + 4;
+    float tw = 4.0 * n - 1.0;
+    float s = min(0.03, 0.96 / (tw + 3.0));
+    float2 ctr = float2(0.0, -0.42);
+    float2 half_px = float2(tw * 0.5 + 1.5, 4.0);
+    float2 w = (p - ctr) / s;
+    float2 q = float2(w.x + tw * 0.5, 2.5 - w.y);
+    float2 f = fwidth(q) * 0.25;
+    if (abs(w.x) > half_px.x || abs(w.y) > half_px.y) return c;
+    float edge = min(half_px.x - abs(w.x), half_px.y - abs(w.y));
+    float3 o = edge < 0.45 ? float3(0.16, 0.13, 0.10) : float3(0.95, 0.93, 0.87);
+    float ink = 0.25 * (money_ink(q + float2(-f.x, -f.y), n, D, C, nd) + money_ink(q + float2(f.x, -f.y), n, D, C, nd) +
+                        money_ink(q + float2(-f.x, f.y), n, D, C, nd) + money_ink(q + float2(f.x, f.y), n, D, C, nd));
+    return lerp(o, float3(0.07, 0.06, 0.05), ink);
+}
+float4 watch_dial(float2 p) {
+    float4 c = atlas.Sample(lin, kWDial.xy + float2(0.5 + 0.5 * p.x, 0.5 - 0.5 * p.y) * kWDial.zw);
+    c.a = 0.12;
+    c.rgb = money_window(p, c.rgb);
+    [unroll] for (int k = 0; k < 2; ++k) {
+        float a = k ? wm.z : wm.y;
+        float4 R = k ? kWMin : kWHour;
+        float4 P = k ? kWMinP : kWHourP;
+        float2 d = float2(sin(a), cos(a)), n = float2(cos(a), -sin(a));
+        float2 s = float2(P.x - dot(p, d) * kWDialPx, P.y + dot(p, n) * kWDialPx);
+        float inside = (all(s >= 0) && all(s <= P.zw)) ? 1.0 : 0.0;
+        float4 h = atlas.Sample(lin, R.xy + saturate(s / P.zw) * R.zw);
+        c.rgb = lerp(c.rgb, h.rgb, h.a * inside);
+    }
+    return c;
+}
 static const float3 kLuma = float3(0.2126, 0.7152, 0.0722);
 static const float3 kDay = float3(1.14, 0.985, 0.71);  // the probe's colour in daylight (cycle r169, the ranch at noon)
 struct V { float4 pos : SV_Position; float3 vp : TEXCOORD0; float3 n : TEXCOORD1; float2 uv : TEXCOORD2; };
@@ -847,6 +1011,11 @@ V vs(float4 p : POSITION, float3 n : NORMAL, float2 uv : TEXCOORD0) {
     o.n = float3(dot(L0.xyz, n), dot(L1.xyz, n), dot(L2.xyz, n));
     o.uv = uv;
     return o;
+}
+V vs_inst(float4 p : POSITION, float3 n : NORMAL, float2 uv : TEXCOORD0, float4 r0 : INST0, float4 r1 : INST1, float4 r2 : INST2) {
+    float4 q = float4(dot(r0.xyz, p.xyz) + r0.w, dot(r1.xyz, p.xyz) + r1.w, dot(r2.xyz, p.xyz) + r2.w, p.w);
+    float3 m = float3(dot(r0.xyz, n), dot(r1.xyz, n), dot(r2.xyz, n));
+    return vs(q, m, uv);
 }
 float game_z(uint2 q) {  // the game's distance along the view axis at a depth texel
     uint raw = depth.Load(dinfo.x + q.y * dinfo.y + q.x * 4);
@@ -868,7 +1037,10 @@ float hidden(float2 px, float z) {  // the share of the pixel the game's scene i
     return o;
 }
 float4 ps(V i) : SV_Target {
-    float4 t = atlas.Sample(lin, i.uv);
+    float4 t;
+    if (wm.x < 0.5) t = atlas.Sample(lin, i.uv);
+    else if (wm.x < 1.5) t = watch_dial(i.uv);
+    else t = float4(0.78, 0.60, 0.28, 0.85);
     float3 N = normalize(i.n), Vd = normalize(-i.vp), Lk = normalize(key.xyz), U = normalize(upv.xyz);
     float nv = dot(N, Vd);
     float edge = fwidth(nv);
@@ -956,7 +1128,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
 }
 )";
 
-constexpr int kConsts = 44;  // dwords (the old shader reads the first 32)
+constexpr int kConsts = 48;  // dwords (the old shader reads the first 32)
 struct Consts {
     float L[3][4];
     float proj[4];
@@ -967,7 +1139,26 @@ struct Consts {
     float key[4];
     float upv[4];
     float probe[4];
+    float wm[4];
 };
+std::string watch_preamble() {
+    const float W = static_cast<float>(kAtlasW), H = static_cast<float>(std::max(1, g_atlas_h));
+    auto r4 = [&](const Rect& r) {
+        char b[160];
+        std::snprintf(b, sizeof(b), "float4(%.8f, %.8f, %.8f, %.8f)", r.x / W, r.y / H, r.w / W, r.h / H);
+        return std::string(b);
+    };
+    auto p4 = [&](const WatchImg& im) {
+        char b[160];
+        std::snprintf(b, sizeof(b), "float4(%.3f, %.3f, %d.0, %d.0)", im.piv[0], im.piv[1], std::max(1, im.w), std::max(1, im.h));
+        return std::string(b);
+    };
+    char d[64];
+    std::snprintf(d, sizeof(d), "%.3f", g_wtex ? g_wdial_px : 1.0f);
+    return "static const float4 kWDial = " + r4(g_wimg[0].r) + ";\nstatic const float4 kWHour = " + r4(g_wimg[1].r) +
+           ";\nstatic const float4 kWHourP = " + p4(g_wimg[1]) + ";\nstatic const float4 kWMin = " + r4(g_wimg[2].r) +
+           ";\nstatic const float4 kWMinP = " + p4(g_wimg[2]) + ";\nstatic const float kWDialPx = " + d + ";\n";
+}
 static_assert(sizeof(Consts) == kConsts * 4, "root constants");
 struct ProbeConsts {
     float c0[4];
@@ -980,12 +1171,13 @@ constexpr int kSlots = 4;  // >= xr_blit's lists
 constexpr int kKeep = 2;   // depth slots (frame parity)
 constexpr int kPerSlot = 6;  // descriptors a slot: per eye t0 the depth, t1 the atlas, t2 the eye image
 constexpr int kProbeTexels = 8;  // [eye][subject]: 0 the hand's, 1 the row's, 2 the "round show" test's
-enum Subject { kSubHand = 0, kSubRow = 1, kSubShow = 2, kSubjects = 3 };
+enum Subject { kSubHand = 0, kSubRow = 1, kSubShow = 2, kSubCyl = 3, kSubjects = 4 };
 
 // ---- settings
 std::atomic<bool> g_on{false};
 std::atomic<int> g_mode{0};  // [Reload] RoundInHand: 0 off, 1 the mod's round, 2 also the game's own shells for shotguns
 std::atomic<bool> g_models{true};  // [Reload] RoundModels (2026-10-27): the new rounds (1) or the old lathe (0)
+std::atomic<double> g_mb_len_ms{250.0};
 std::mutex g_cfg_mutex;
 float g_offset[3] = {0.0f, 0.0f, 0.0f};  // moved from the pinch in the hand's IK target axes (the wrist bone's), m
 float g_axis[3] = {1.0f, 0.0f, 0.0f};    // the round's base-to-tip in those axes (x: along the fingers), when not "auto"
@@ -1026,7 +1218,7 @@ std::atomic<bool> g_probe_on{true};
 std::atomic<float> g_probe_ref{0.45f}, g_probe_pull{0.25f};
 std::mutex g_probe_mutex;
 float g_probe_val[kProbeTexels][4] = {};  // the last read back (status)
-double g_probe_ms[kSubjects] = {0, 0, 0};  // presenting thread: each subject's last probe
+double g_probe_ms[kSubjects] = {};  // presenting thread: each subject's last probe
 
 // ---- the holder
 std::atomic<int> g_hand{-1}, g_weapon{-1}, g_count{1};
@@ -1037,6 +1229,94 @@ float g_fwd[3] = {0.0f, 0.0f, -1.0f};  // the body's forward (world, level): the
 
 bool held_now() {
     return g_hand.load(std::memory_order_relaxed) >= 0 && log::now_ms() - g_held_ms.load(std::memory_order_relaxed) < 250.0;
+}
+
+struct Cyl {
+    int weapon, bone, n;
+    float ay, r, head;
+    float load;
+    int kind;
+    int kind2 = -1;
+    float r2 = 0.0f, head2 = 0.0f;
+};
+const Cyl kCyl[] = {
+    {4, 2, 6, 0.04826f, 0.01414f, -0.00075f, 60.0f, kK4440},
+    {5, 4, 6, 0.04092f, 0.01412f, -0.0049f, 0.0f, kK45S},
+    {6, 2, 6, 0.04610f, 0.01469f, 0.0019f, 0.0f, kK38Lc},
+    {7, 4, 9, 0.04120f, 0.0187f, -0.0477f, 0.0f, kKBall, kKCap, 0.02045f, -0.0109f},
+};
+const Cyl* cyl_of(int weapon) {
+    for (const Cyl& c : kCyl)
+        if (c.weapon == weapon) return &c;
+    return nullptr;
+}
+std::atomic<bool> g_cyl_on{true};
+std::atomic<float> g_cyl_bias{0.0006f}, g_cyl_light{0.75f};
+std::atomic<int> g_cylw{-1}, g_cyl_clip{0};
+std::atomic<double> g_cylw_ms{0}, g_cylw_since{0};
+std::atomic<int> g_cyl_force{-1};
+struct CylState {
+    unsigned mask = 0;
+    int clip = -1;
+    float cw = 0.0f;
+    uint64_t frame = 0;
+};
+CylState g_cyl_state[sizeof(kCyl) / sizeof(kCyl[0])];
+struct CylPose {
+    uint64_t frame = ~0ull;
+    int cyl = -1;
+    unsigned mask = 0;
+    float R[9] = {};
+    double o[3] = {};
+};
+std::mutex g_cyl_mutex;
+CylPose g_cyl_pose[4];
+std::atomic<uint64_t> g_cyl_notes{0}, g_cyl_drawn{0}, g_cyl_miss{0}, g_cyl_snaps{0};
+constexpr int kGateGun = 9, kGateBone = 1, kGateCyl = 100;
+constexpr float kGateHinge[3] = {0.0128f, 0.0515f, -0.07545f}, kGateOpen = -17.0f;
+constexpr double kGateMs = 260.0;
+std::atomic<bool> g_gate_on{true};
+std::atomic<double> g_gate_t0{-1e9};
+std::atomic<int> g_gate_n{0};
+std::atomic<float> g_gate_force{-1.0f};
+bool cyl_now() {
+    const int w = g_cylw.load(std::memory_order_relaxed);
+    return ((g_cyl_on.load(std::memory_order_relaxed) && cyl_of(w)) || (g_gate_on.load(std::memory_order_relaxed) && w == kGateGun)) &&
+           log::now_ms() - g_cylw_ms.load(std::memory_order_relaxed) < 250.0;
+}
+float gate_cycle() {
+    const float f = g_gate_force.load(std::memory_order_relaxed);
+    if (f >= 0.0f) return f;
+    const double t = log::now_ms() - g_gate_t0.load(std::memory_order_relaxed);
+    if (t < 0.0 || t >= kGateMs * g_gate_n.load(std::memory_order_relaxed)) return -1.0f;
+    return static_cast<float>(std::fmod(t, kGateMs) / kGateMs);
+}
+float wrap360(float a) {
+    a = std::fmod(a, 360.0f);
+    return a < 0.0f ? a + 360.0f : a;
+}
+void cyl_rounds(const Cyl& c, CylState* s, int clip) {
+    const float step = 360.0f / static_cast<float>(c.n);
+    clip = std::clamp(clip, 0, c.n);
+    if (s->clip < 0) s->mask = (1u << c.n) - 1u;
+    auto count = [&] {
+        int n = 0;
+        for (int k = 0; k < c.n; ++k) n += s->mask >> k & 1u;
+        return n;
+    };
+    for (int guard = 0; guard < 2 * c.n && count() != clip; ++guard) {
+        const bool fired = count() > clip;
+        int best = -1;
+        float bd = 1e9f;
+        for (int k = 0; k < c.n; ++k) {
+            if ((s->mask >> k & 1u) != (fired ? 1u : 0u)) continue;
+            const float d = wrap360((fired ? 0.0f : c.load) + 0.5f * step - (step * static_cast<float>(k) + s->cw));
+            if (d < bd) bd = d, best = k;
+        }
+        if (best < 0) break;
+        s->mask ^= 1u << best;
+    }
+    s->clip = clip;
 }
 
 // ---- the ammo row ([Reload] ShowAmmo, run 6 item 6b)
@@ -1174,6 +1454,11 @@ ID3D12PipelineState* g_pso = nullptr;        // the old models
 ID3D12PipelineState* g_pso2 = nullptr;       // the new (2026-10-27)
 ID3D12PipelineState* g_pso2c = nullptr;      // (2026-10-28) the new, its colour not written: a count of a model's pixels only
 ID3D12PipelineState* g_pso_probe = nullptr;  // the scene light probe
+ID3D12PipelineState* g_pso2i = nullptr;
+ID3D12Resource* g_inst = nullptr;
+float* g_inst_p = nullptr;
+constexpr int kInstPerSlot = watch::kMaxLinks + 1;
+constexpr UINT kInstStride = 12 * sizeof(float);
 ID3D12DescriptorHeap* g_srv_heap = nullptr;  // kSlots x kPerSlot SRVs (each slot's written when it is free), then the probe's
 ID3D12DescriptorHeap* g_dsv_heap = nullptr;
 ID3D12DescriptorHeap* g_rtv_heap = nullptr;  // the probe target's
@@ -1243,8 +1528,10 @@ bool make(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
     if (!fn) return false;
     ID3DBlob* vs = compile(fn, kShader, sizeof(kShader) - 1, "rdrvr_round", "vs", "vs_5_0");
     ID3DBlob* ps = compile(fn, kShader, sizeof(kShader) - 1, "rdrvr_round", "ps", "ps_5_0");
-    ID3DBlob* vs2 = compile(fn, kShader2, sizeof(kShader2) - 1, "rdrvr_round2", "vs", "vs_5_0");
-    ID3DBlob* ps2 = compile(fn, kShader2, sizeof(kShader2) - 1, "rdrvr_round2", "ps", "ps_5_0");
+    const std::string src2 = watch_preamble() + kShader2;
+    ID3DBlob* vs2 = compile(fn, src2.c_str(), src2.size(), "rdrvr_round2", "vs", "vs_5_0");
+    ID3DBlob* ps2 = compile(fn, src2.c_str(), src2.size(), "rdrvr_round2", "ps", "ps_5_0");
+    ID3DBlob* vs2i = compile(fn, src2.c_str(), src2.size(), "rdrvr_round2", "vs_inst", "vs_5_0");
     ID3DBlob* vsp = compile(fn, kShaderProbe, sizeof(kShaderProbe) - 1, "rdrvr_round_probe", "vs", "vs_5_0");
     ID3DBlob* psp = compile(fn, kShaderProbe, sizeof(kShaderProbe) - 1, "rdrvr_round_probe", "ps", "ps_5_0");
     bool ok = vs && ps && vs2 && ps2 && vsp && psp;
@@ -1315,6 +1602,21 @@ bool make(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
         bd.BlendOpAlpha = D3D12_BLEND_OP_ADD;
         bd.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_RED | D3D12_COLOR_WRITE_ENABLE_GREEN | D3D12_COLOR_WRITE_ENABLE_BLUE;
         ok = ok && SUCCEEDED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso2)));
+        if (ok && vs2i) {
+            const D3D12_INPUT_ELEMENT_DESC il2[6] = {
+                il[0], il[1], il[2],
+                {"INST", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+                {"INST", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+                {"INST", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1}};
+            pd.VS = {vs2i->GetBufferPointer(), vs2i->GetBufferSize()};
+            pd.InputLayout = {il2, 6};
+            if (FAILED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso2i)))) {
+                g_pso2i = nullptr;
+                log::warn("[round] the pocket watch's one-draw chain pipeline not made: its links drawn one by one");
+            }
+            pd.VS = {vs2->GetBufferPointer(), vs2->GetBufferSize()};
+            pd.InputLayout = {il, 3};
+        }
         bd.BlendEnable = FALSE;  // (the held magazine's count of all its pixels: nothing written to the image)
         bd.RenderTargetWriteMask = 0;
         ok = ok && SUCCEEDED(dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&g_pso2c)));
@@ -1339,7 +1641,7 @@ bool make(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
         pp.SampleDesc.Count = 1;
         ok = ok && SUCCEEDED(dev->CreateGraphicsPipelineState(&pp, IID_PPV_ARGS(&g_pso_probe)));
     }
-    for (ID3DBlob* b : {vs, ps, vs2, ps2, vsp, psp})
+    for (ID3DBlob* b : {vs, ps, vs2, ps2, vs2i, vsp, psp})
         if (b) b->Release();
     if (!ok) return false;
     D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kSlots * kPerSlot + 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
@@ -1368,6 +1670,18 @@ bool make(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
         return true;
     };
     if (!upload(g_mesh.data(), g_mesh.size() * sizeof(Vtx), &g_vb) || !upload(g_idx.data(), g_idx.size() * sizeof(uint16_t), &g_ib)) return false;
+    if (g_pso2i) {
+        bd.Width = static_cast<UINT64>(kSlots) * kInstPerSlot * kInstStride;
+        void* p = nullptr;
+        D3D12_RANGE none{0, 0};
+        if (SUCCEEDED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&g_inst))) &&
+            SUCCEEDED(g_inst->Map(0, &none, &p)) && p) {
+            g_inst->SetName(L"RDRVR watch chain instances");
+            g_inst_p = static_cast<float*>(p);
+        } else {
+            log::warn("[round] the pocket watch's chain instances not made: its links drawn one by one");
+        }
+    }
     // the round's own depth
     D3D12_HEAP_PROPERTIES dh{D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC zd{};
@@ -1472,7 +1786,9 @@ void copy_tap(ID3D12GraphicsCommandList* cl, ID3D12Resource* dst, ID3D12Resource
     const uint64_t frame = state::presents.load(std::memory_order_relaxed);
     const void* cur = g_resolve.load(std::memory_order_relaxed);
     // (2026-10-28: the magazines, PistolMagazines', whatever RoundInHand says)
-    auto wanted = [] { return (g_on.load(std::memory_order_relaxed) && held_now()) || row_now() || show_now() || mags_now(); };
+    auto wanted = [] {
+        return (g_on.load(std::memory_order_relaxed) && held_now()) || row_now() || show_now() || mags_now() || cyl_now() || watch::drawing();
+    };
     if (dst != cur) {
         // (the cheap tests first: the game records many copies; the review's) the one in use copied into lately: none other
         if (cur && frame - g_resolve_frame.load(std::memory_order_relaxed) <= 3) return;
@@ -2273,16 +2589,106 @@ void barrier(ID3D12GraphicsCommandList* cl, ID3D12Resource* r, D3D12_RESOURCE_ST
 
 }  // namespace
 
+Model g_wdisc, g_wlink, g_wtbar;
+void build_watch() {
+    auto begin = [](Model& o) {
+        o.base = static_cast<int32_t>(g_mesh.size());
+        o.first = static_cast<uint32_t>(g_idx.size());
+        o.indexed = true;
+    };
+    auto vert = [](Model& o, float x, float y, float z, float nx, float ny, float nz, float u, float v) {
+        Vtx t{};
+        t.p[0] = x, t.p[1] = y, t.p[2] = z, t.p[3] = 0.0f;
+        t.n[0] = nx, t.n[1] = ny, t.n[2] = nz;
+        t.uv[0] = u, t.uv[1] = v;
+        g_mesh.push_back(t);
+        return static_cast<int>(g_mesh.size()) - 1 - o.base;
+    };
+    constexpr float kPi2 = 6.2831853f;
+    {
+        Model& d = g_wdisc;
+        begin(d);
+        constexpr int kDiscSeg = 64;
+        const int c0 = vert(d, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f);
+        for (int i = 0; i <= kDiscSeg; ++i) {
+            const float a = kPi2 * static_cast<float>(i) / kDiscSeg, x = std::sin(a), y = std::cos(a);
+            vert(d, x, y, 0.0f, 0.0f, 0.0f, 1.0f, x, y);
+        }
+        for (int i = 0; i < kDiscSeg; ++i)
+            for (int t : {c0, c0 + 1 + i, c0 + 2 + i}) g_idx.push_back(static_cast<uint16_t>(t));
+        d.count = static_cast<uint32_t>(g_idx.size()) - d.first;
+        d.len = d.rad = 1.0f;
+    }
+    {
+        Model& l = g_wlink;
+        begin(l);
+        constexpr int kT = 24, kP = 8;
+        constexpr float rw = 0.75f / 2.0f / 2.9f, a = 4.4f / 2.0f / 2.9f - rw, b = 3.2f / 2.0f / 2.9f - rw;
+        for (int i = 0; i <= kT; ++i) {
+            const float t = kPi2 * static_cast<float>(i) / kT, ct = std::cos(t), st = std::sin(t);
+            float nx = b * ct, ny = a * st;
+            const float nl = std::sqrt(nx * nx + ny * ny);
+            nx /= nl;
+            ny /= nl;
+            for (int j = 0; j <= kP; ++j) {
+                const float p = kPi2 * static_cast<float>(j) / kP, cp = std::cos(p), sp = std::sin(p);
+                const float n3[3] = {cp * nx, cp * ny, sp};
+                vert(l, a * ct + rw * n3[0], b * st + rw * n3[1], rw * n3[2], n3[0], n3[1], n3[2], 0.0f, 0.0f);
+            }
+        }
+        for (int i = 0; i < kT; ++i)
+            for (int j = 0; j < kP; ++j) {
+                const int v0 = i * (kP + 1) + j, v1 = v0 + kP + 1;
+                for (int t : {v0, v1, v1 + 1, v0, v1 + 1, v0 + 1}) g_idx.push_back(static_cast<uint16_t>(t));
+            }
+        l.count = static_cast<uint32_t>(g_idx.size()) - l.first;
+        l.len = 2.0f * (a + rw);
+        l.rad = b + rw;
+    }
+    {
+        Model& tb = g_wtbar;
+        begin(tb);
+        constexpr int kL = 8, kR = 10;
+        constexpr float half = 0.019f;
+        for (int i = 0; i <= kL; ++i) {
+            const float t = static_cast<float>(i) / kL, y = -half + 2.0f * half * t;
+            const float r = 0.0010f + 0.0005f * (1.0f - std::fabs(2.0f * t - 1.0f));
+            for (int j = 0; j <= kR; ++j) {
+                const float p = kPi2 * static_cast<float>(j) / kR, cp = std::cos(p), sp = std::sin(p);
+                vert(tb, r * cp, y, r * sp, cp, 0.0f, sp, 0.0f, 0.0f);
+            }
+        }
+        for (int i = 0; i < kL; ++i)
+            for (int j = 0; j < kR; ++j) {
+                const int v0 = i * (kR + 1) + j, v1 = v0 + kR + 1;
+                for (int t : {v0, v1, v1 + 1, v0, v1 + 1, v0 + 1}) g_idx.push_back(static_cast<uint16_t>(t));
+            }
+        for (int e = 0; e < 2; ++e) {
+            const float y = e ? half : -half;
+            const int c0 = vert(tb, 0.0f, y + (e ? 0.0008f : -0.0008f), 0.0f, 0.0f, e ? 1.0f : -1.0f, 0.0f, 0.0f, 0.0f);
+            const int r0 = e ? kL * (kR + 1) : 0;
+            for (int j = 0; j < kR; ++j)
+                for (int t : {c0, r0 + j, r0 + j + 1}) g_idx.push_back(static_cast<uint16_t>(t));
+        }
+        tb.count = static_cast<uint32_t>(g_idx.size()) - tb.first;
+        tb.len = 2.0f * half;
+        tb.rad = 0.0015f;
+    }
+}
+
 void init() {
     lathe(kHandgun, static_cast<int>(sizeof(kHandgun) / sizeof(kHandgun[0])), &g_old[0]);
     lathe(kRifle, static_cast<int>(sizeof(kRifle) / sizeof(kRifle[0])), &g_old[1]);
     lathe(kShell, static_cast<int>(sizeof(kShell) / sizeof(kShell[0])), &g_old[2]);
     // the new models (2026-10-27): the profiles' bands, the atlas packed and painted, then each mesh with its UVs in it
     for (int k = 0; k < kKinds; ++k) kind_bands(k);
+    load_watch_tex();
     pack_atlas();
     make_atlas();
     for (int k = 0; k < kKinds; ++k) lathe2(k, &g_kind[k]);
     build_mags();  // (2026-10-28) the magazines and the clip, in the same buffers
+    build_gate();
+    build_watch();
     g_grab_done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     hr_load();  // (2026-11-14) each held round's own place in the hand
     {
@@ -2291,6 +2697,11 @@ void init() {
         g_on = g_mode.load() > 0;
     }
     g_models = config::get_bool("Reload", "RoundModels", true);
+    set_marble_on(config::get_bool("Reload", "MarbleStack", true));
+    {
+        const double v = config::get_float("Reload", "MarblePushMs", 250.0f);
+        g_mb_len_ms = std::isfinite(v) ? (v < 100.0 ? 100.0 : v > 1000.0 ? 1000.0 : v) : 250.0;
+    }
     {
         std::lock_guard lock(g_cfg_mutex);
         sscanf_s(config::get_string("Reload", "RoundOffset", "0 0 0").c_str(), "%f %f %f", &g_offset[0], &g_offset[1], &g_offset[2]);
@@ -2353,6 +2764,8 @@ void init() {
             }
     }
     g_row_on = config::get_bool("Reload", "ShowAmmo", false);
+    g_cyl_on = config::get_bool("Reload", "ChamberRounds", true);
+    g_gate_on = config::get_bool("Reload", "LoadingGate", true);
     d3d::set_copy_tap(copy_tap);
     std::string tris;
     for (int k = 0; k < kKinds; ++k) tris += std::string(k ? ", " : "") + kDefs[k].name + " " + std::to_string(g_kind[k].count / 3);
@@ -2584,7 +2997,10 @@ void set_mode(int m, bool save) {
 void set_enabled(bool on) { set_mode(on ? (g_mode.load() ? g_mode.load() : 1) : 0); }
 
 void note_pass(int eye, const float* cam, float l, float r, float u, float d) {
-    if (!(g_on.load(std::memory_order_relaxed) || g_row_on.load(std::memory_order_relaxed) || show_now() || mags_now()) || eye < 0 || eye > 1 || !cam)
+    if (!(g_on.load(std::memory_order_relaxed) || g_row_on.load(std::memory_order_relaxed) || show_now() || mags_now() || cyl_now() ||
+          watch::drawing()) ||
+        eye < 0 || eye > 1 ||
+        !cam)
         return;
     const uint64_t frame = state::presents.load(std::memory_order_relaxed);
     g_pass_tid.store(GetCurrentThreadId(), std::memory_order_relaxed);
@@ -2607,7 +3023,112 @@ void note_pass(int eye, const float* cam, float l, float r, float u, float d) {
     }
 }
 
+void gate_round(int weapon, int n) {
+    if (weapon != kGateGun || n < 1) return;
+    const double now = log::now_ms(), t = now - g_gate_t0.load(std::memory_order_relaxed);
+    const int was = g_gate_n.load(std::memory_order_relaxed);
+    if (t >= 0.0 && t < kGateMs * was) {
+        g_gate_n.store(std::min(was + n, 20), std::memory_order_relaxed);
+        return;
+    }
+    g_gate_n.store(std::min(n, 20), std::memory_order_relaxed);
+    g_gate_t0.store(now, std::memory_order_relaxed);
+}
+extern std::atomic<bool> g_mb_on;
+bool marble_pushing();
+void set_cylinder(int weapon, float clip) {
+    const double now = log::now_ms();
+    if (g_cylw.exchange(weapon, std::memory_order_relaxed) != weapon) g_cylw_since.store(now, std::memory_order_relaxed);
+    g_cyl_clip.store(clip > 0.0f ? static_cast<int>(clip + 0.01f) : 0, std::memory_order_relaxed);
+    g_cylw_ms.store(now, std::memory_order_relaxed);
+}
+void note_cylinder(const float* sm, int count, const float* rec, const float* off) {
+    if (!cyl_now() || log::now_ms() - g_cylw_since.load(std::memory_order_relaxed) < 100.0) return;
+    const int gun = g_cylw.load(std::memory_order_relaxed);
+    auto world = [&](const float* m, CylPose* p) {
+        for (int k = 0; k < 3; ++k) {
+            if (rec) {
+                for (int j = 0; j < 3; ++j) p->R[k * 3 + j] = m[j] * rec[k] + m[4 + j] * rec[4 + k] + m[8 + j] * rec[8 + k];
+                p->o[k] = static_cast<double>(m[3]) * rec[k] + static_cast<double>(m[7]) * rec[4 + k] + static_cast<double>(m[11]) * rec[8 + k] + rec[12 + k];
+            } else {
+                for (int j = 0; j < 3; ++j) p->R[k * 3 + j] = m[k * 4 + j];
+                p->o[k] = static_cast<double>(m[k * 4 + 3]) + (off ? off[k] : 0.0f);
+            }
+        }
+    };
+    if (gun == kGateGun) {
+        if (count != 6) return;
+        CylPose p;
+        p.frame = state::presents.load(std::memory_order_relaxed);
+        p.cyl = kGateCyl;
+        world(sm + kGateBone * 12, &p);
+        g_cyl_notes.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard lock(g_cyl_mutex);
+        g_cyl_pose[p.frame & 3] = p;
+        return;
+    }
+    const Cyl* c = cyl_of(gun);
+    if (!c || count != 6 || c->bone >= count) return;
+    const int ci = static_cast<int>(c - kCyl);
+    CylState& s = g_cyl_state[ci];
+    const uint64_t frame = state::presents.load(std::memory_order_relaxed);
+    const float* m = sm + c->bone * 12;
+    if (s.frame != frame) {
+        const float r00 = sm[0] * m[0] + sm[4] * m[4] + sm[8] * m[8], r01 = sm[0] * m[1] + sm[4] * m[5] + sm[8] * m[9];
+        const float cw = -std::atan2(-r01, r00) * 57.29578f;
+        const float step = 360.0f / static_cast<float>(c->n);
+        float d = cw - s.cw;
+        d -= 360.0f * std::round(d / 360.0f);
+        const int snap = static_cast<int>(std::lround(d / step));
+        if (snap && s.clip >= 0 && frame - s.frame < 8) {
+            unsigned nm = 0;
+            for (int k = 0; k < c->n; ++k)
+                if (s.mask >> k & 1u) nm |= 1u << (((k - snap) % c->n + c->n) % c->n);
+            s.mask = nm;
+            g_cyl_snaps.fetch_add(1, std::memory_order_relaxed);
+        }
+        s.cw = cw;
+        s.frame = frame;
+        const int force = g_cyl_force.load(std::memory_order_relaxed);
+        int clip_now = g_cyl_clip.load(std::memory_order_relaxed);
+        if (force < 0 && clip_now > 0 && g_mb_on.load(std::memory_order_relaxed) && marble_pushing()) --clip_now;
+        cyl_rounds(*c, &s, force >= 0 ? force : clip_now);
+    }
+    CylPose p;
+    p.frame = frame;
+    p.cyl = ci;
+    p.mask = s.mask;
+    world(m, &p);
+    g_cyl_notes.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard lock(g_cyl_mutex);
+    g_cyl_pose[frame & 3] = p;
+}
+
+std::atomic<bool> g_mb_on{true};
+std::atomic<double> g_mb_push_ms{-1e12};
+std::atomic<int> g_mb_from{0}, g_mb_hand{-1}, g_mb_weapon{-1};
+std::atomic<uint64_t> g_mb_pushes{0}, g_mb_frames{0};
+inline double mb_push_ms() { return g_mb_len_ms.load(std::memory_order_relaxed); }
+std::mutex g_mb_mutex;
+int g_mb_n = 0, g_mb_h = -1;
+float g_mb_pose[8][12] = {};
+double g_mb_ms = -1e12;
+bool marble_pushing() { return log::now_ms() - g_mb_push_ms.load(std::memory_order_relaxed) < mb_push_ms(); }
+
 void set_held(int john_hand, int weapon, int count, const float* fwd) {
+    {
+        const bool was = held_now();
+        const int ph = g_hand.load(std::memory_order_relaxed), pc = g_count.load(std::memory_order_relaxed), pw = g_weapon.load(std::memory_order_relaxed);
+        const int nc = count < 1 ? 1 : count > 8 ? 8 : count;
+        if (g_mb_on.load(std::memory_order_relaxed) && was && ph >= 0 && kind_of(pw) != kKShell &&
+            ((john_hand == ph && weapon == pw && nc < pc) || (john_hand < 0 && pc == 1))) {
+            g_mb_from.store(pc, std::memory_order_relaxed);
+            g_mb_hand.store(ph, std::memory_order_relaxed);
+            g_mb_weapon.store(pw, std::memory_order_relaxed);
+            g_mb_push_ms.store(log::now_ms(), std::memory_order_relaxed);
+            g_mb_pushes.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     g_hand.store(john_hand, std::memory_order_relaxed);
     g_weapon.store(weapon, std::memory_order_relaxed);
     g_count.store(count < 1 ? 1 : count > 8 ? 8 : count, std::memory_order_relaxed);
@@ -2621,6 +3142,48 @@ void set_held(int john_hand, int weapon, int count, const float* fwd) {
 }
 
 int held_hand() { return held_now() ? g_hand.load(std::memory_order_relaxed) : -1; }
+bool marble_on() { return g_mb_on.load(std::memory_order_relaxed); }
+void set_marble_on(bool on) { g_mb_on.store(on, std::memory_order_relaxed); }
+bool marble_state(int john_hand, int* weapon, int* rounds, float* phase) {
+    if (!g_mb_on.load(std::memory_order_relaxed) || john_hand < 0 || john_hand > 1 || g_hr_on.load(std::memory_order_relaxed)) return false;
+    const double t = log::now_ms() - g_mb_push_ms.load(std::memory_order_relaxed);
+    if (t >= 0.0 && t < mb_push_ms() && g_mb_hand.load(std::memory_order_relaxed) == john_hand) {
+        *weapon = g_mb_weapon.load(std::memory_order_relaxed);
+        *rounds = g_mb_from.load(std::memory_order_relaxed);
+        *phase = static_cast<float>(t / mb_push_ms());
+        return true;
+    }
+    if (!held_now() || g_hand.load(std::memory_order_relaxed) != john_hand) return false;
+    const int w = g_weapon.load(std::memory_order_relaxed);
+    if (kind_of(w) == kKShell) return false;
+    *weapon = w;
+    *rounds = shown_count(g_count.load(std::memory_order_relaxed));
+    *phase = 0.0f;
+    return true;
+}
+void set_marble(int john_hand, int n, const float* rows) {
+    std::lock_guard lock(g_mb_mutex);
+    g_mb_n = n < 0 ? 0 : n > 8 ? 8 : n;
+    g_mb_h = john_hand;
+    g_mb_ms = log::now_ms();
+    for (int r = 0; r < g_mb_n; ++r) {
+        const float* f = rows + r * 12;
+        float* o = g_mb_pose[r];
+        for (int k = 0; k < 3; ++k) {
+            o[3 + k] = -f[6 + k];
+            o[9 + k] = f[9 + k];
+        }
+        normalize3(o + 3);
+        hr_axes(o);
+    }
+    g_mb_frames.fetch_add(1, std::memory_order_relaxed);
+}
+int marble_poses(int john_hand, float out[8][12]) {
+    std::lock_guard lock(g_mb_mutex);
+    if (g_mb_h != john_hand || g_mb_n <= 0 || log::now_ms() - g_mb_ms > 100.0) return 0;
+    std::memcpy(out, g_mb_pose, sizeof(float) * 12 * static_cast<size_t>(g_mb_n));
+    return g_mb_n;
+}
 
 int held_mag_hand() {
     std::lock_guard lock(g_mag_mutex);
@@ -2966,7 +3529,10 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
     }
     if (g_grab_phase.load(std::memory_order_acquire) == 2 && g_grab_slot == slot) write_grab();
     const bool want_mag = mags_now();  // (2026-10-28: the magazines are PistolMagazines', whatever RoundInHand says)
-    if (!g_on.load(std::memory_order_relaxed) && !g_row_on.load(std::memory_order_relaxed) && !show_now() && !want_mag) return;
+    const bool want_cyl = cyl_now();
+    const bool want_watch = watch::drawing();
+    if (!g_on.load(std::memory_order_relaxed) && !g_row_on.load(std::memory_order_relaxed) && !show_now() && !want_mag && !want_cyl && !want_watch)
+        return;
     const uint64_t frame = state::presents.load(std::memory_order_relaxed);
     if (!g_ready && !g_failed) {
         g_ready = make(dev, w, h, fmt);
@@ -3023,7 +3589,7 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         show = g_show;
     }
     const bool want_show = show.on;
-    if (!want_round && !want_row && !want_show && !want_mag) return;
+    if (!want_round && !want_row && !want_show && !want_mag && !want_cyl && !want_watch) return;
     // the newest frame with both eyes' cameras (and depths, if they are used)
     PassCam cam[2];
     uint64_t use = ~0ull;
@@ -3075,9 +3641,41 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         bright = g_bright;
         bias = g_bias;
     }
-    if (!round_ok && !want_row && !want_show && !want_mag) return;
+    if (!round_ok && !want_row && !want_show && !want_mag && !want_cyl && !want_watch) return;
     // (the new models only with the atlas in its shader-resource state: never an unwritten texture)
     const bool newm = g_models.load(std::memory_order_relaxed) && atlas_here;
+    watch::Draw wd{};
+    const bool watch_ok = want_watch && newm && have_bp && watch::draw_data(&wd, bp.frame ? bp.frame - 1 : 0);
+    if (watch_ok && wd.anchored && bp.bone_ok[body::kPelvisPoint]) {
+        float mv[3];
+        for (int q = 0; q < 3; ++q) mv[q] = bp.bone[body::kPelvisPoint][q] - wd.anchor[q];
+        if (mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2] < 0.25f) {
+            for (int q = 0; q < 3; ++q) {
+                wd.dial_c[q] += mv[q];
+                wd.tbar[9 + q] += mv[q];
+                for (int i = 0; i < wd.links; ++i) wd.link[i][9 + q] += mv[q];
+            }
+        }
+    }
+    int winst = 0;
+    if (watch_ok && g_pso2i && g_inst_p) {
+        float* o = g_inst_p + static_cast<size_t>(slot) * kInstPerSlot * 12;
+        const float* A = wd.tbar + 9;
+        const float s = wd.link_pitch;
+        auto put = [&](const float* X_, float xs, const float* Y_, float ys, const float* Z_, float zs, const float* P_) {
+            for (int r = 0; r < 3; ++r) {
+                o[0] = X_[r] * xs;
+                o[1] = Y_[r] * ys;
+                o[2] = Z_[r] * zs;
+                o[3] = P_[r] - A[r];
+                o += 4;
+            }
+            ++winst;
+        };
+        put(wd.tbar, s, wd.tbar + 6, s, wd.tbar + 3, -s, wd.tbar + 9);
+        const int nl = std::min(wd.links, watch::kMaxLinks);
+        for (int i = 0; i < nl; ++i) put(wd.link[i], s, wd.link[i] + 3, s, wd.link[i] + 6, s, wd.link[i] + 9);
+    }
     // the magazines (2026-10-28): held, falling, seated; the new models' pipeline only (they need the atlas)
     struct MagDraw {
         int model, weapon, rounds;
@@ -3126,7 +3724,14 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
             md.pz[10] += static_cast<float>(-0.4 * t - 0.5 * 9.81 * t * t);
         }
     }
-    if (!round_ok && !want_row && !want_show && nm == 0) return;
+    CylPose cyl;
+    if (want_cyl && atlas_here) {
+        std::lock_guard lock(g_cyl_mutex);
+        if (g_cyl_pose[use & 3].frame == use) cyl = g_cyl_pose[use & 3];
+        else g_cyl_miss.fetch_add(1, std::memory_order_relaxed);
+    }
+    const bool gate_ok = cyl.cyl == kGateCyl, cyl_ok = !gate_ok && cyl.cyl >= 0 && cyl.mask;
+    if (!round_ok && !want_row && !want_show && nm == 0 && !cyl_ok && !gate_ok && !watch_ok) return;
     const int meas_mi = held_mi >= 0 ? held_mi : show_mi;  // (the seen and all counts' subject)
     const int weapon = g_weapon.load(std::memory_order_relaxed), kind = kind_of(weapon), fam = audio::click_family(weapon);
     const Model& m = model_for(kind, fam, newm);
@@ -3256,6 +3861,24 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         subj[kSubShow].on = true;
         for (int k = 0; k < 3; ++k) subj[kSubShow].c[k] = show.pz[9 + k] + show.pz[3 + k] * 0.5f * sm.len;
         subj[kSubShow].r = 0.5f * sm.len + sm.rad;
+    }
+    if (cyl_ok) {
+        subj[kSubCyl].on = true;
+        const Cyl& cd = kCyl[cyl.cyl];
+        for (int k = 0; k < 3; ++k) subj[kSubCyl].c[k] = static_cast<float>(cyl.o[k] + cyl.R[k * 3 + 1] * cd.ay + cyl.R[k * 3 + 2] * (cd.head - 0.02f));
+        subj[kSubCyl].r = 0.025f;
+    }
+    if (gate_ok) {
+        subj[kSubCyl].on = true;
+        for (int k = 0; k < 3; ++k)
+            subj[kSubCyl].c[k] = static_cast<float>(cyl.o[k] + cyl.R[k * 3] * kGateHinge[0] + cyl.R[k * 3 + 1] * kGateHinge[1] + cyl.R[k * 3 + 2] * (kGateHinge[2] + 0.008f));
+        subj[kSubCyl].r = 0.015f;
+    }
+    const bool watch_probe = watch_ok && !want_show;
+    if (watch_probe) {
+        subj[kSubShow].on = true;
+        std::memcpy(subj[kSubShow].c, wd.dial_c, sizeof(wd.dial_c));
+        subj[kSubShow].r = wd.dial_r * 1.6f;
     }
     auto to_view = [&](const PassCam& c, const float* p, double* v) {
         const double pd[3] = {static_cast<double>(p[0]) - c.d[0], static_cast<double>(p[1]) - c.d[1], static_cast<double>(p[2]) - c.d[2]};
@@ -3465,10 +4088,13 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         cl->BeginQuery(g_qheap, D3D12_QUERY_TYPE_OCCLUSION, static_cast<UINT>(slot * kQ + e));
         if (round_ok) {
             subject(kSubHand);
-            for (int r = 0; r < held_n; ++r) {  // the handful, from the pinch out (2026-11-14: each its own place once set)
-                if (r < 8 && skip_hand[r]) continue;  // the game's own shell is drawn there
+            float mbp[8][12];
+            const int mbn = marble_poses(hand, mbp);
+            for (int r = 0; r < (mbn > 0 ? mbn : held_n); ++r) {  // the handful, from the pinch out (2026-11-14: each its own place once set)
+                if (mbn <= 0 && r < 8 && skip_hand[r]) continue;  // the game's own shell is drawn there
                 float rp[12];
-                round_world(bp, hand, kind, r, pz, S, hgap, true, rp);
+                if (mbn > 0) std::memcpy(rp, mbp[r], sizeof(rp));
+                else round_world(bp, hand, kind, r, pz, S, hgap, true, rp);
                 place(rp, rp + 3, rp + 6, rp + 9, nullptr);
                 crop(rp + 9);
                 cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
@@ -3527,6 +4153,76 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         }
         if (seen_open) cl->EndQuery(g_qheap, D3D12_QUERY_TYPE_OCCLUSION, static_cast<UINT>(slot * kQ + 4 + e));
         if (nm > 0 && !newm) cl->SetPipelineState(g_pso);  // (back to the old for the row)
+        if (gate_ok) {
+            if (!newm) cl->SetPipelineState(g_pso2);
+            subject(kSubCyl);
+            const float bright_was = k.scale[2], bias_was = k.scale[3];
+            k.scale[2] = bright * (1.0f - fade);
+            k.scale[3] = g_cyl_bias.load(std::memory_order_relaxed);
+            const float cy = gate_cycle(), in = cy < 0.0f ? 0.0f : smooth(0.0f, 0.2f, cy) * (1.0f - smooth(0.78f, 0.95f, cy));
+            const float th = in * kGateOpen * 0.0174532925f, gc = std::cos(th), gs = std::sin(th);
+            float gx[3], gy[3], gz[3], gp[3];
+            for (int q = 0; q < 3; ++q) {
+                const float *m = cyl.R + q * 3;
+                gx[q] = m[0] * gc - m[2] * gs;
+                gy[q] = m[1];
+                gz[q] = m[0] * gs + m[2] * gc;
+                gp[q] = static_cast<float>(cyl.o[q] + m[0] * kGateHinge[0] + m[1] * kGateHinge[1] + m[2] * kGateHinge[2]) -
+                        (gx[q] * kGateHinge[0] + gy[q] * kGateHinge[1] + gz[q] * kGateHinge[2]);
+            }
+            place(gx, gy, gz, gp, nullptr);
+            crop(gp);
+            cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+            draw(g_gate);
+            if (cy >= 0.08f && cy < 0.75f) {
+                const float s17 = std::sin(17.0f * 0.0174532925f), c17 = std::cos(17.0f * 0.0174532925f), go = smooth(0.08f, 0.70f, cy);
+                const float d[3] = {-s17, 0.0f, -c17}, rx[3] = {c17, 0.0f, -s17};
+                const float head = 0.012f + 0.0405f - go * 0.056f;
+                const float wide = 0.72f;
+                float ax[3], ay[3], az[3], rp[3];
+                for (int q = 0; q < 3; ++q) {
+                    const float *m = cyl.R + q * 3;
+                    ay[q] = m[0] * d[0] + m[2] * d[2];
+                    ax[q] = (m[0] * rx[0] + m[2] * rx[2]) * wide;
+                    az[q] = m[1] * wide;
+                    rp[q] = static_cast<float>(cyl.o[q] + m[0] * 0.0135f + m[1] * 0.0515f + m[2] * -0.0620f) - ay[q] * head;
+                }
+                place(ax, ay, az, rp, nullptr);
+                cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+                draw(g_kind[kK4440]);
+            }
+            k.scale[2] = bright_was;
+            k.scale[3] = bias_was;
+            if (!newm) cl->SetPipelineState(g_pso);
+        }
+        if (cyl_ok) {
+            const Cyl& cd = kCyl[cyl.cyl];
+            if (!newm) cl->SetPipelineState(g_pso2);
+            subject(kSubCyl);
+            const float bright_was = k.scale[2], bias_was = k.scale[3];
+            k.scale[2] = bright * (1.0f - fade) * g_cyl_light.load(std::memory_order_relaxed);
+            k.scale[3] = g_cyl_bias.load(std::memory_order_relaxed);
+            float ax[3], ay[3], az[3];
+            const float up_ = cd.kind2 >= 0 ? -1.0f : 1.0f;
+            for (int q = 0; q < 3; ++q) ax[q] = cyl.R[q * 3], ay[q] = -up_ * cyl.R[q * 3 + 2], az[q] = up_ * cyl.R[q * 3 + 1];
+            for (int i = 0; i < (cd.kind2 >= 0 ? 2 : 1) * cd.n; ++i) {
+                const int r = i % cd.n;
+                const bool second = i >= cd.n;
+                if (!(cyl.mask >> r & 1u)) continue;
+                const float th = 6.2831853f * static_cast<float>(r) / static_cast<float>(cd.n), cr = second ? cd.r2 : cd.r;
+                const float lp[3] = {cr * std::sin(th), cd.ay + cr * std::cos(th), second ? cd.head2 : cd.head};
+                float Pr[3];
+                for (int q = 0; q < 3; ++q)
+                    Pr[q] = static_cast<float>(cyl.o[q] + cyl.R[q * 3] * lp[0] + cyl.R[q * 3 + 1] * lp[1] + cyl.R[q * 3 + 2] * lp[2]);
+                place(ax, ay, az, Pr, nullptr);
+                crop(Pr);
+                cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+                draw(g_kind[second ? cd.kind2 : cd.kind]);
+            }
+            k.scale[2] = bright_was;
+            k.scale[3] = bias_was;
+            if (!newm) cl->SetPipelineState(g_pso);
+        }
         cl->BeginQuery(g_qheap, D3D12_QUERY_TYPE_OCCLUSION, static_cast<UINT>(slot * kQ + 2 + e));
         if (nr > 0) {
             subject(kSubRow);
@@ -3541,11 +4237,80 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
             }
         }
         cl->EndQuery(g_qheap, D3D12_QUERY_TYPE_OCCLUSION, static_cast<UINT>(slot * kQ + 2 + e));
+        if (watch_ok) {
+            cl->SetPipelineState(g_pso2);
+            const float probe_was = k.probe[3];
+            if (watch_probe) subject(kSubShow);
+            else k.probe[3] = 0.0f;
+            if (g_wtex) {
+                float dX[3], dY[3], dZ[3], dP[3];
+                const float* u = wd.dial_up;
+                const float* nn = wd.dial_n;
+                const float rx[3] = {u[1] * nn[2] - u[2] * nn[1], u[2] * nn[0] - u[0] * nn[2], u[0] * nn[1] - u[1] * nn[0]};
+                for (int q = 0; q < 3; ++q) {
+                    dX[q] = rx[q] * wd.dial_r;
+                    dY[q] = u[q] * wd.dial_r;
+                    dZ[q] = nn[q] * wd.dial_r;
+                    dP[q] = wd.dial_c[q] + nn[q] * 0.0004f;
+                }
+                k.wm[0] = 1.0f;
+                k.wm[1] = wd.hour_turns * 6.2831853f;
+                k.wm[2] = wd.min_turns * 6.2831853f;
+                k.wm[3] = wd.money;
+                place(dX, dY, dZ, dP, nullptr);
+                cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+                draw(g_wdisc);
+            }
+            k.wm[0] = 2.0f;
+            place(wd.tbar, wd.tbar + 3, wd.tbar + 6, wd.tbar + 9, nullptr);
+            cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+            draw(g_wtbar);
+            if (winst > 0) {
+                static const float kI[3] = {1.0f, 0.0f, 0.0f}, kJ[3] = {0.0f, 1.0f, 0.0f}, kK[3] = {0.0f, 0.0f, 1.0f};
+                place(kI, kJ, kK, wd.tbar + 9, nullptr);
+                cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+                cl->SetPipelineState(g_pso2i);
+                const D3D12_VERTEX_BUFFER_VIEW iv{g_inst->GetGPUVirtualAddress() + static_cast<UINT64>(slot) * kInstPerSlot * kInstStride,
+                                                  static_cast<UINT>(winst) * kInstStride, kInstStride};
+                cl->IASetVertexBuffers(1, 1, &iv);
+                cl->DrawIndexedInstanced(g_wlink.count, static_cast<UINT>(winst), g_wlink.first, g_wlink.base, 0);
+                cl->SetPipelineState(g_pso2);
+            } else {
+                float rX[3], rY[3], rZ[3];
+                for (int q = 0; q < 3; ++q) {
+                    rX[q] = wd.tbar[q] * wd.link_pitch;
+                    rY[q] = wd.tbar[6 + q] * wd.link_pitch;
+                    rZ[q] = -wd.tbar[3 + q] * wd.link_pitch;
+                }
+                place(rX, rY, rZ, wd.tbar + 9, nullptr);
+                cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+                draw(g_wlink);
+                for (int i = 0; i < wd.links; ++i) {
+                    const float* L = wd.link[i];
+                    float lX[3], lY[3], lZ[3];
+                    for (int q = 0; q < 3; ++q) {
+                        lX[q] = L[q] * wd.link_pitch;
+                        lY[q] = L[3 + q] * wd.link_pitch;
+                        lZ[q] = L[6 + q] * wd.link_pitch;
+                    }
+                    place(lX, lY, lZ, L + 9, nullptr);
+                    cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+                    draw(g_wlink);
+                }
+            }
+            k.wm[0] = k.wm[1] = k.wm[2] = k.wm[3] = 0.0f;
+            k.probe[3] = probe_was;
+            if (!newm) cl->SetPipelineState(g_pso);
+        }
     }
+    if (watch_ok && g_watch_drawn.fetch_add(1, std::memory_order_relaxed) == 0)
+        log::info("[round] the pocket watch drawn: the dial %s, %d chain links (%.1f mm, %s), the clock %s", g_wtex ? "with the game's hands" : "not drawn (no RDRVR_watch.bin)",
+                  wd.links, wd.link_pitch * 1000.0f, winst > 0 ? "one instanced draw an eye" : "one draw a link", wd.clock_ok ? "read" : "not read yet (10:10)");
     cl->ResolveQueryData(g_qheap, D3D12_QUERY_TYPE_OCCLUSION, static_cast<UINT>(slot * kQ), kQ, g_qread, slot * kQ * sizeof(uint64_t));
     g_q_pending[slot] = true;
     g_q_mag[slot] = meas_mi >= 0;
     g_q_kind[slot] = held_mi >= 0 ? 1 : show_mi >= 0 ? 2 : 0;
+    if (cyl_ok || gate_ok) g_cyl_drawn.fetch_add(1, std::memory_order_relaxed);
     if (round_ok) g_drawn.fetch_add(1, std::memory_order_relaxed);
     if (want_row) g_row_drawn.fetch_add(1, std::memory_order_relaxed);
     if (nm > 0) {
@@ -3582,6 +4347,15 @@ std::string command(const std::string& line) {
                 in.seekg(at);
                 set_mode(m);
             }
+        } else if (v == "marble") {
+            const std::streampos at = in.tellg();
+            std::string x;
+            if (in >> x && (x == "on" || x == "off")) set_marble_on(x == "on");
+            else in.clear(), in.seekg(at);
+            char mb[200];
+            std::snprintf(mb, sizeof(mb), "marble stack %d, pushes %llu, palm frames %llu, pushing now %d", g_mb_on.load() ? 1 : 0,
+                          static_cast<unsigned long long>(g_mb_pushes.load()), static_cast<unsigned long long>(g_mb_frames.load()), marble_pushing() ? 1 : 0);
+            return mb;
         } else if (v == "models" && (in >> c)) {  // models 0|1: [Reload] RoundModels for the session (the perf's and the A/B's)
             set_models(c == "1" || c == "new" || c == "on", false);
         } else if (v == "occlude" && (in >> c)) {  // occlude on|off: the game's depth hides the round (a control)
@@ -3606,12 +4380,29 @@ std::string command(const std::string& line) {
             char b[600];
             int o = std::snprintf(b, sizeof(b), "probe %s, ref %.3f, pull %.2f, probes %llu |", g_probe_on.load() ? "on" : "off", g_probe_ref.load(),
                                   g_probe_pull.load(), static_cast<unsigned long long>(g_probes.load()));
-            static const char* const kSubName[4] = {"hand", "row", "show", "-"};
+            static const char* const kSubName[4] = {"hand", "row", "show", "cylinder"};
             for (int i = 0; i < kProbeTexels && o > 0 && o < static_cast<int>(sizeof(b)); ++i) {
-                if ((i & 3) == 3) continue;
                 o += std::snprintf(b + o, sizeof(b) - o, " %s %s lum %.4f rgb %.3f %.3f %.3f", i < 4 ? "L" : "R", kSubName[i & 3], g_probe_val[i][3],
                                    g_probe_val[i][0], g_probe_val[i][1], g_probe_val[i][2]);
             }
+            return b;
+        } else if (v == "cylinder") {
+            while (in >> c) {
+                if (c == "on" || c == "off") g_cyl_on = c == "on";
+                else if (c == "rounds" && (in >> c)) g_cyl_force = c == "auto" ? -1 : std::atoi(c.c_str());
+                else if (c == "gate" && (in >> c)) g_gate_force = c == "auto" ? -1.0f : std::clamp(static_cast<float>(std::atof(c.c_str())), 0.0f, 1.0f);
+                else if (c == "load" && (in >> c)) gate_round(kGateGun, std::atoi(c.c_str()));
+                else if (c == "bias" && (in >> c)) g_cyl_bias = std::clamp(static_cast<float>(std::atof(c.c_str())), 0.0f, 0.02f);
+                else if (c == "light" && (in >> c)) g_cyl_light = std::clamp(static_cast<float>(std::atof(c.c_str())), 0.0f, 3.0f);
+            }
+            const int cw_ = g_cylw.load();
+            const Cyl* cc = cyl_of(cw_);
+            const CylState cs = cc ? g_cyl_state[cc - kCyl] : CylState{};
+            char b[300];
+            std::snprintf(b, sizeof(b), "chamber rounds %s: weapon %d%s, loaded %d, chambers %02x, turn %.1f, noted %llu, drawn %llu, no pose %llu, snaps %llu, bias %.4f, light %.2f",
+                          g_cyl_on.load() ? "on" : "off", cw_, cc ? "" : " (none)", g_cyl_clip.load(), cs.mask, cs.cw,
+                          static_cast<unsigned long long>(g_cyl_notes.load()), static_cast<unsigned long long>(g_cyl_drawn.load()),
+                          static_cast<unsigned long long>(g_cyl_miss.load()), static_cast<unsigned long long>(g_cyl_snaps.load()), g_cyl_bias.load(), g_cyl_light.load());
             return b;
         } else if (v == "project") {  // project x y z: a world point in each eye's image (px), the newest cameras (a test aid)
             float p3[3] = {0.0f, 0.0f, 0.0f};

@@ -1,10 +1,17 @@
-RDRVR - Red Dead Redemption in VR
+John Unchained - Red Dead Redemption in VR, with John's whole body in your hands
 Version: @VERSION@
 
+John Unchained is built on RDRVR by Disonomouss (https://github.com/Disonomouss/RDRVR): its native stereo VR is all
+here, and John Unchained adds the first-person body and hands-on play (strikes and grabs, physical reloads, reins,
+holsters on your own belt, a pocket watch, sounds). It uses RDRVR's file names (RDRVR.ini, RDRVR.log, ...): install it
+in place of RDRVR, not beside it.
+
 Needs
-- Red Dead Redemption (PC, 2024), Steam or Rockstar Games Launcher.
+- Red Dead Redemption (PC, 2024), game version 1.0.40 or 1.0.42 (RDR.exe's file version). On 1.0.40 everything was
+  tested in a headset; 1.0.42 uses the original RDRVR's addresses for that version and was not tested by us. On any
+  other version the mod stands down and shows the game on a flat screen.
 - RedHook v0.8 by K3rhos (https://www.nexusmods.com/reddeadredemption/mods/192), installed in the game folder, with
-  [DirectXHook] Disabled=true in its RedHook.ini (RDRVR draws the frame itself; RedHook's DirectX hook gets in the way).
+  [DirectXHook] Disabled=true in its RedHook.ini (the mod draws the frame itself; RedHook's DirectX hook gets in the way).
 - A PC VR headset with its OpenXR runtime set as the active one (SteamVR, Meta Quest Link, Virtual Desktop, WMR, ...).
 
 Install
@@ -13,8 +20,11 @@ Install
     Install.cmd -GameDir "D:\SteamLibrary\steamapps\common\Red Dead Redemption"
 - Quit the game first. Files it would replace are backed up to RDRVR_backup in the game folder. No game file is
   changed.
+- At the end it makes the pocket watch's dial (RDRVR_watch.bin) from your own game files.
 - Its window stays open until you press a key. If it stops on an error, the text says why; everything it printed
   is also in %TEMP%\RDRVR_install.log (attach that file if you ask for help).
+- Coming from RDRVR: on its first start this release moves your old in-headset settings aside once (kept as
+  %LOCALAPPDATA%\RDRVR\RDRVR.user.ini.before-ju-0.6.bak) and starts from its own defaults.
 
 Uninstall
 - Run RDRVR_Uninstall.cmd in the game folder. It removes the mod's files and logs and puts back what was backed up.
@@ -24,9 +34,10 @@ Uninstall
 What is installed in the game folder
 - dinput8.dll, RDRVR.Gameplay.red, RDRVR.ini: the mod. RDRVR.ini holds the settings it starts with; what you change
   in the in-headset menu is saved in %LOCALAPPDATA%\RDRVR\RDRVR.user.ini and wins over it.
-- RDRVR_click_*.wav: the empty gun's clicks.
+- RDRVR_click_*.wav: the empty gun's clicks. RDRVR_fx_*.wav: the strike, spur, reins, watch, spin and casing sounds
+  (made from Pixabay sounds: CREDITS.txt).
 - RDRVR_Launcher\RDRVR_Launcher.exe: the launcher (the mod's settings on your desktop; it opens as the game starts).
-- RDRVR_Converter\: the shader converter for single-pass stereo (its DXC DLL beside it).
+- RDRVR_Converter\: the shader converter for single-pass stereo (its DXC DLL beside it) and rdrvr_watch_dial.exe.
 
-Note: the game sends its crash reports to Rockstar. RDRVR is not affiliated with Rockstar Games or Take-Two.
-Licence: MIT (LICENSE.txt); third-party notices in THIRD-PARTY-NOTICES.txt.
+Note: the game sends its crash reports to Rockstar. John Unchained is not affiliated with Rockstar Games or Take-Two.
+Licence: MIT (LICENSE.txt); third-party notices in THIRD-PARTY-NOTICES.txt; sound credits in CREDITS.txt.

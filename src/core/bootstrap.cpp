@@ -13,6 +13,8 @@
 #include "core/config.h"
 #include "core/d3d_hooks.h"
 #include "core/cut_log.h"
+#include "core/casings.h"
+#include "core/spurs.h"
 #include "core/diag.h"
 #include "core/dlss.h"
 #include "core/deadeye.h"
@@ -57,8 +59,11 @@
 #include "core/reload.h"
 #include "core/gestures.h"
 #include "core/gun_melee.h"
+#include "core/strike.h"
 #include "core/horseshoe.h"
 #include "core/offhand.h"
+#include "core/watch.h"
+#include "core/flywheel.h"
 #include "core/controls.h"
 #include "core/test_channel.h"
 #include "core/xinput.h"
@@ -66,6 +71,12 @@
 #include "core/whistle.h"
 #include "core/hogtie.h"
 #include "core/bgfocus.h"
+#include "core/move_probe.h"
+#include "core/climb.h"
+#include "core/npc_grab.h"
+#include "core/reins.h"
+#include "core/world_coll.h"
+#include "core/fps_move.h"
 #include "core/xr.h"
 #include "core/zone_rings.h"
 #include "core/round_draw.h"
@@ -176,13 +187,18 @@ DWORD WINAPI bootstrap_thread(void*) {
     audio::init();
     gestures::init();
     gun_melee::init();
+    strike::init();
     offhand::init();  // [Hands] OffHandItems
+    watch::init();
+    flywheel::init();
     whistle::init();
     hogtie::init();
     wheel::init();
     dual::init();  // after holster::init: its frame-end listener runs after the holsters'
     deadeye::init();
     actions::init();
+    casings::init();
+    spurs::init();
     physics::init();
     menu::init();  // before the XR frame end, which reads the cinema switch
     zone_rings::init();
@@ -225,6 +241,12 @@ DWORD WINAPI bootstrap_thread(void*) {
         dlss::install();
         render_settings::install();
         bgfocus::install();  // [Debug] BackgroundFocus (test only: the bench's no-focus cycles)
+        fps_move::install();
+        climb::init();
+        npc_grab::init();
+        reins::init();
+        world_coll::init();
+        move_probe::install();
     }
     // the device init may go on (held only while the launcher was open): everything above is in before the game's device,
     // as on a start without it (the bootstrap ends about 1 s before the device: 637 ms and 1684 ms on 2026-10-30)

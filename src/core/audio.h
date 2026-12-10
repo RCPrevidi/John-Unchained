@@ -28,7 +28,22 @@ void set_empty_click_mode(ClickMode m);  // also written to the user ini
 float click_volume();
 void set_click_volume(float v, bool save);
 // "sound": the state; "sound click [left|right] [revolver|rifle|shotgun]", "sound mode sound|buzz|both|off", "sound volume <0..1>",
-// "sound pan <0..1>", "sound dump <file.wav>", "sound reset" (the device-lost path)
 std::string command(const std::string& line);
+
+enum class Fx : int { Whoosh = 0, KickThump = 1, StompThump = 2, PunchThump = 3, ChopSmack = 4, FlySpin = 5, FlyCatch = 6, WatchTick = 7 };
+void fx(Fx f, float gain, float pan);
+float fx_seconds(Fx f);
+void set_fx_enabled(bool on);
+void set_flywheel_fx_enabled(bool on);
+void set_watch_fx_enabled(bool on);
+
+void casing(float gain, float pan);
+void set_casings_enabled(bool on);
+int casing_variants();
+
+enum class Var : int { Casing = 0, Spur = 1, Reins = 2 };
+void var(Var v, float gain, float pan);
+void set_var_enabled(Var v, bool on);
+int var_count(Var v);
 
 }  // namespace rdrvr::audio

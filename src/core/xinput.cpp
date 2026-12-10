@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "core/config.h"
+#include "core/fps_move.h"
 #include "core/hooks.h"
 #include "core/log.h"
 
@@ -26,6 +27,9 @@ bool g_virtual = true;  // [Input] VirtualPad
 std::atomic<uint16_t> g_buttons{0};
 std::atomic<ULONGLONG> g_until{0};
 std::atomic<bool> g_sticks_on{false};               // the press holds the sticks too (test aid "stick")
+std::atomic<uint16_t> g_tap_buttons{0};
+std::atomic<ULONGLONG> g_tap_until{0};
+std::atomic<bool> g_was_tapping{false};
 std::atomic<SHORT> g_lx{0}, g_ly{0}, g_rx{0}, g_ry{0};
 std::atomic<uint64_t> g_polls{0}, g_injected{0}, g_caps{0}, g_rumbles{0};
 // run 7 item 1e: the shoulder buttons' presses the game read (RB is its cover button, LB its own): rising edges
@@ -86,6 +90,7 @@ DWORD WINAPI hk_GetCaps(DWORD user, DWORD flags, XINPUT_CAPABILITIES* caps) {
 DWORD WINAPI hk_GetState(DWORD user, XINPUT_STATE* st) {
     DWORD r = o_GetState(user, st);
     uint64_t n = g_polls.fetch_add(1) + 1;
+    if (user == 0) fps_move::damage_ticks(log::now_ms());
     bool synth = user == 0 && st && g_virtual && r != ERROR_SUCCESS;
     if (synth) {
         ZeroMemory(st, sizeof(*st));
@@ -133,6 +138,11 @@ DWORD WINAPI hk_GetState(DWORD user, XINPUT_STATE* st) {
             g_injected.fetch_add(1);
         } else if (g_was_injecting.exchange(false)) {
             st->dwPacketNumber = ++g_packet;
+        }
+        {
+            const bool tap = GetTickCount64() < g_tap_until.load();
+            if (tap) st->Gamepad.wButtons |= g_tap_buttons.load();
+            if (tap != g_was_tapping.exchange(tap)) st->dwPacketNumber = ++g_packet;
         }
         if (g_turn_on.load(std::memory_order_relaxed)) {
             float a = g_turn_deg.load(std::memory_order_relaxed) * 0.0174532925f;
@@ -299,6 +309,12 @@ void press_sticks(float lx, float ly, float rx, float ry, uint32_t ms) {
     g_sticks_on = true;
     g_until = GetTickCount64() + ms;
     log::info("[xinput] inject sticks L (%.2f %.2f) R (%.2f %.2f) for %u ms", lx, ly, rx, ry, ms);
+}
+
+void tap(uint16_t buttons, uint32_t ms) {
+    g_tap_buttons = buttons;
+    g_tap_until = GetTickCount64() + ms;
+    log::info("[xinput] tap buttons %#x for %u ms (the stick hold kept)", buttons, ms);
 }
 
 void press(uint16_t buttons, uint32_t ms) {

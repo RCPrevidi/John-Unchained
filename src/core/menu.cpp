@@ -32,10 +32,13 @@
 #include "core/xr_image.h"
 #include "core/holster.h"
 #include "core/reload.h"
+#include "core/reins.h"
 #include "core/gestures.h"
 #include "core/gun_melee.h"
 #include "core/horseshoe.h"
 #include "core/offhand.h"
+#include "core/watch.h"
+#include "core/flywheel.h"
 #include "core/camera_lever.h"
 #include "core/config.h"
 #include "core/controllers.h"
@@ -790,6 +793,13 @@ void page_display() {
     bool haze = render_settings::heat_haze_on();
     if (check("Heat haze", &haze, "The desert's heat shimmer. Some find it uncomfortable in VR."))
         render_settings::set_heat_haze(haze, true);
+    if (render_settings::dof_available()) {
+        bool dof = !render_settings::dof_off();
+        if (check("Depth of field", &dof,
+                  "The game's depth of field blur (distant or near things soft, as a camera lens). Your eyes focus in VR, so "
+                  "it is off by default. On: the game's own blur, to compare."))
+            render_settings::set_dof_off(!dof, true);
+    }
 
     // [Render] RenderResolution: the game's frame at a headset's height, apart from the monitor (from the next start)
     heading("Resolution (restart)");
@@ -1144,25 +1154,41 @@ void page_comfort() {
     sub_end();
 
     heading("Turning on the right stick");
-    int turn = pose::snap_turning() ? 1 : 0;
-    if (radio("Smooth turning", turn == 0, "The right stick turns you smoothly, at the turn speed.")) turn = 0;
+    int turn = pose::turn_mode();
+    if (radio("Smooth turning", turn == pose::kTurnSmooth, "The right stick turns you smoothly, at the turn speed.")) turn = pose::kTurnSmooth;
     ImGui::SameLine();
-    if (radio("Snap turning", turn == 1, "The right stick turns you in steps of the snap angle.")) turn = 1;
-    if ((turn == 1) != pose::snap_turning()) {
-        pose::set_turning(turn == 1, pose::turn_speed(), pose::snap_angle());
-        config::set("Comfort", "TurnMode", turn ? "snap" : "smooth");
+    if (radio("Snap turning", turn == pose::kTurnSnap, "The right stick turns you in steps of the snap angle, at once.")) turn = pose::kTurnSnap;
+    ImGui::SameLine();
+    if (radio("Hybrid turning", turn == pose::kTurnHybrid,
+              "The right stick turns you in steps of the snap angle, but the view swings round to each at the hybrid speed "
+              "and eases in at the end instead of jumping (as in Blade and Sorcery). A push during a turn adds a step."))
+        turn = pose::kTurnHybrid;
+    if (turn != pose::turn_mode()) {
+        pose::set_turning(turn, pose::turn_speed(), pose::snap_angle());
+        config::set("Comfort", "TurnMode", turn == pose::kTurnHybrid ? "hybrid" : turn == pose::kTurnSnap ? "snap" : "smooth");
     }
     float speed = pose::turn_speed(), angle = pose::snap_angle();
-    sub_begin(turn == 0);
+    sub_begin(turn == pose::kTurnSmooth);
     if (nudge1("Turn speed", &speed, 10.0f, 30.0f, 360.0f, "%.0f deg/s", "How fast smooth turning turns you at full tilt (a press 10).")) {
-        pose::set_turning(pose::snap_turning(), speed, angle);
+        pose::set_turning(pose::turn_mode(), speed, angle);
         config::set("Comfort", "TurnSpeed", std::to_string(static_cast<int>(speed)));
     }
     sub_end();
-    sub_begin(turn == 1);
-    if (nudge1("Snap angle", &angle, 5.0f, 10.0f, 90.0f, "%.0f deg", "How far each snap turns you (a press 5 degrees).")) {
-        pose::set_turning(pose::snap_turning(), speed, angle);
+    sub_begin(turn != pose::kTurnSmooth);
+    if (nudge1("Snap angle", &angle, 5.0f, 10.0f, 90.0f, "%.0f deg", "How far each snap (or hybrid step) turns you (a press 5 degrees).")) {
+        pose::set_turning(pose::turn_mode(), speed, angle);
         config::set("Comfort", "SnapAngle", std::to_string(static_cast<int>(angle)));
+    }
+    sub_end();
+    sub_begin(turn == pose::kTurnHybrid);
+    {
+        float hs = pose::hybrid_turn_speed(), he = pose::hybrid_turn_ease();
+        if (nudge1("Hybrid turn speed", &hs, 30.0f, 60.0f, 1440.0f, "%.0f deg/s",
+                   "How fast the view swings to each hybrid step (a press 30). Higher = closer to a snap; lower = a slower, smoother swing."))
+            pose::set_hybrid_turn(hs, -1.0f, true);
+        if (nudge1("Hybrid ease", &he, 1.0f, 1.0f, 45.0f, "%.0f deg",
+                   "Over how many of the last degrees the swing slows into place (the leash; a press 1). Small = it stops sharply."))
+            pose::set_hybrid_turn(-1.0f, he, true);
     }
     sub_end();
     {  // (round 98, the user: the third person snap "Works great, add it to the menu with the ability to change how many
@@ -1197,6 +1223,49 @@ void page_comfort() {
         bool mr = xr::mount_recentre();
         if (check("Recentre on getting on", &mr, "Getting on a horse, onto a wagon or into a vehicle recentres your view (as holding both stick clicks): you face the mount's forward."))
             xr::set_mount_recentre(mr, true);
+    }
+    {
+        bool rn = reins::enabled();
+        if (check("Steer by the reins", &rn,
+                  "Riding, grip the reins in front of you with an empty hand: move it to the side to steer. Grabbing them changes "
+                  "nothing; A or a flick down = one pace up (walk, trot, then the gallops), held until you brake or let go; A held = "
+                  "the game's own (a companion's speed). The trigger brakes. Two hands: their middle steers. Let go: the stick "
+                  "steers again."))
+            reins::set_enabled(rn, true);
+        sub_begin(rn);
+        float ft = reins::full_turn_m() * 100.0f;
+        if (nudge1("Reins: full turn", &ft, 5.0f, 5.0f, 80.0f, "%.0f cm", "How far to the side the hands go for the sharpest turn (a press 5 cm)."))
+            reins::set_full_turn_m(ft / 100.0f, true);
+        float bm = reins::brake_m() * 100.0f;
+        if (nudge1("Reins: RB held within", &bm, 5.0f, 10.0f, 80.0f, "%.0f cm",
+                   "Holding the reins, press the trigger: the pace steps down, quicker as the hands come toward your neck; this "
+                   "near your neck the game's brake (RB) is held (a press 5 cm)."))
+            reins::set_brake_m(bm / 100.0f, true);
+        float hm = reins::hard_m() * 100.0f;
+        if (nudge1("Reins: hard stop within", &hm, 5.0f, 5.0f, 50.0f, "%.0f cm",
+                   "With the trigger pressed, the hands this near your neck stop the horse hard (RB + the stick back; a press 5 cm). "
+                   "With a gun aimed forward the trigger does not brake: the hands this near hold RB on their own."))
+            reins::set_hard_m(hm / 100.0f, true);
+        bool rstick = reins::stick_add();
+        if (check("Holding the reins, the stick adds to the turn", &rstick,
+                  "The left stick's sideways push is added to your hands' steering: a sharper turn the further you push it. "
+                  "Off: the stick's sideways push is ignored while you hold the reins."))
+            reins::set_stick_add(rstick, true);
+        bool rr = reins::reins_road();
+        if (check("Holding the reins, follow the road", &rr,
+                  "On a road the horse follows it at the pace your A taps set; pull the reins hard to a side or brake to take over."))
+            reins::set_reins_road(rr, true);
+        bool wg = reins::wagon();
+        if (check("Reins on a wagon's bench", &wg,
+                  "Driving a wagon or a coach: both hands on the reins brake it (harder than a horse) and a flick spurs it hard "
+                  "and lets it follow the road until you press A or push the stick hard. The stick still steers."))
+            reins::set_wagon(wg, true);
+        sub_end();
+        bool rf = reins::road_follow();
+        if (check("Follow the road with a gun in hand", &rf,
+                  "Riding with the reins free and a gun or a throwable in hand (not the lasso or the knife), stick centred: the "
+                  "horse follows the road and keeps its pace. Push the stick to steer yourself."))
+            reins::set_road_follow(rf, true);
     }
     bool saddle = pose::saddle_anchor();
     float stau = pose::saddle_smoothing();
@@ -1260,11 +1329,44 @@ void page_body() {
             config::set("Body", "Show", show == 1 ? "arms" : show == 2 ? "hands" : "full");
         }
     }
+    {
+        bool ln = body::lean_on();
+        if (check("Lean with your head (feet planted)", &ln,
+                  "First version. Lean or peek in your room and John's torso bends under your head while his feet stay "
+                  "where they stand, up to how far a body leans naturally. Off: the body stays upright as before."))
+            body::set_lean_on(ln, true);
+        if (ln) {
+            float lf = body::lean_forward();
+            if (nudge1("Forward lean", &lf, 0.05f, 0.0f, 1.0f, "%.2f", "How much of a forward lean John's torso takes: 0 none (his belt and holsters stay put), "
+                                                                        "1 all of it. Leaning to the side is not limited.")) {
+                body::set_lean_forward(lf);
+                save_float("Body", "LeanForward", "%.2f", lf);
+            }
+        }
+        bool tf = body::touch_fingers_on();
+        if (check("Fingers follow the controllers (empty hands)", &tf,
+                  "An empty hand holds the controller as you do; squeezing the grip makes a fist, the trigger closes "
+                  "the index. Hands holding something keep the game's grip."))
+            body::set_touch_fingers_on(tf, true);
+        bool ks = controls::kick_stomp_on();
+        if (check("Kick and stomp in the fists stance", &ks,
+                  "Both triggers and both grips held (the fists): the right stick up kicks, down stomps. Outside the "
+                  "stance the right stick is as before."))
+            controls::set_kick_stomp_on(ks, true);
+    }
     bool as = body::auto_shows();
     if (check("Forearms and hands when crouching, in cover or riding", &as,
               "Only the forearms and hands are drawn while crouching, in cover, riding or driving, where the body gets in the way.")) {
         body::set_auto_shows(as);
         config::set("Body", "AutoShow", as ? "1" : "0");
+    }
+    bool ac = body::auto_crouch();
+    if (check("Hands only while crouched", &ac,
+              "Crouched (not riding or driving), only the hands are drawn; standing, riding and in standing cover the whole body. "
+              "Pairs with the holsters following \"Your headset while crouched\".")) {
+        body::set_auto_crouch(ac);
+        config::set("Body", "CrouchHandsOnly", ac ? "1" : "0");
+        if (ac) config::set("Body", "AutoShow", "0");
     }
     bool hs = body::hidden_body_shadow();  // (round 117) [Body] HiddenBodyShadow
     if (check("The hidden body casts a shadow", &hs,
@@ -1353,6 +1455,29 @@ void page_body() {
     sub_end();
     ImGui::EndDisabled();
     if (!hc.ik) note("Off: Arms follow the controllers (the Advanced tab).");
+    {
+        float sz[3];
+        body::body_size(sz);
+        bool sc = false;
+        if (nudge1("Body width", &sz[0], 0.05f, 0.8f, 1.6f, "%.2fx John's", "How broad and deep John's chest, shoulders and legs are drawn. His height stays.")) {
+            sc = true;
+            save_float("Body", "BodyGirth", "%.2f", sz[0]);
+        }
+        if (nudge1("Arm thickness", &sz[1], 0.05f, 0.8f, 1.8f, "%.2fx John's", "How thick his arms are drawn.")) {
+            sc = true;
+            save_float("Body", "ArmGirth", "%.2f", sz[1]);
+        }
+        if (nudge1("Arm length", &sz[2], 0.02f, 0.9f, 1.4f, "%.2fx John's", "How long his arms are. Longer, his elbows keep a bend where yours do.")) {
+            sc = true;
+            save_float("Body", "ArmLength", "%.2f", sz[2]);
+        }
+        if (sc) body::set_body_size(sz);
+        float lg = body::long_gun_size();
+        if (nudge1("Long gun size", &lg, 0.02f, 0.7f, 1.5f, "%.2fx the game's", "How large rifles, repeaters and shotguns are drawn in your hands.")) {
+            body::set_long_gun_size(lg);
+            save_float("Hands", "LongGunSize", "%.2f", lg);
+        }
+    }
     if (nudge1("Wrist offset", &hc.wrist_offset, 0.005f, -0.1f, 0.2f, "%.3f m",
                "How far John's wrist sits behind your controller's grip (a press 5 mm).")) {
         changed = true;
@@ -1497,6 +1622,8 @@ void page_holsters() {
         if (radio("John's body", an == 0, kAnchorTip)) holster::set_anchor(0);
         ImGui::SameLine();
         if (radio("Your headset", an == 1, kAnchorTip)) holster::set_anchor(1);
+        ImGui::SameLine();
+        if (radio("Your headset while crouched", an == 2, kAnchorTip)) holster::set_anchor(2);
         sub_begin(an == 1);  // 2026-10-09: [Holsters] TurnWithHead, TurnDeadZone
         bool tw = holster::turn_with_head();
         if (check("Turn with the headset", &tw, "The holsters turn around you as you turn your head. Off: they face the way John faces."))
@@ -1524,7 +1651,8 @@ void page_holsters() {
         const int pm = holster::placing() ? 1 : holster::placing_pieces() ? 2 : 0;
         const char* const kPlaceTip = "Rings: close the menu, grip a holster's ring and move it. Belt pieces and guns: grip a piece of "
                                       "John's belt, a holstered gun or the throwable on the belt (each throwable keeps its own place), "
-                                      "then move and turn it. Let go to leave it (saved). Nothing is drawn meanwhile: set Off when done.";
+                                      "then move and turn it. Riding, the saddle scabbards' rings and guns too. Let go to leave it "
+                                      "(saved). Nothing is drawn meanwhile: set Off when done.";
         if (radio("Off##Placing off", pm == 0, kPlaceTip)) holster::set_placing(false), holster::set_placing_pieces(false);
         ImGui::SameLine();
         if (radio("Rings##Placing rings", pm == 1, kPlaceTip)) holster::set_placing_pieces(false), holster::set_placing(true);
@@ -1534,7 +1662,8 @@ void page_holsters() {
     bool rf = holster::rings_follow();  // 2026-10-13 (the user: "Two options should be selectable")
     if (check("Rings stay on their holsters", &rf,
               "A holster's ring and its piece of John's belt keep their places to each other: moving one moves the other the same "
-              "way. Off: each moves on its own. The ammo ring is always on its own."))
+              "way. Off: each moves on its own. The ammo ring is always on its own. A saddle scabbard's gun moved by hand takes its "
+              "ring with it."))
         holster::set_rings_follow(rf, true);
 
     heading("Shown");
@@ -1596,6 +1725,52 @@ void page_holsters() {
     bool sb = holster::show_back_guns();  // round 13 item 14
     if (check("The long guns on the back too", &sb, "Off: only the hips' guns are shown.")) holster::set_show_back_guns(sb);
     sub_end();
+    {
+        bool pw = watch::enabled();
+        if (check("Pocket watch", &pw,
+                  "A pocket watch in your vest showing the in-game time. Grip it with a free hand to take it out, let go to put it "
+                  "back; its chain runs to the vest. Move it with \"Placing by hand\" (grip the watch)."))
+            watch::set_enabled(pw);
+    }
+    {
+        bool fw = flywheel::enabled();
+        if (check("Gun spin on the finger", &fw,
+                  "Flick a pistol or revolver up or down and let go of its grip (away from the holsters): it spins on John's index "
+                  "finger, right where you hold it, instead of going back to its holster. Flick again for full speed; tap the grip to "
+                  "holster it; hold the grip to catch it; pull the trigger to catch it and fire."))
+            flywheel::set_enabled(fw);
+        sub_begin(fw);
+        float ms = flywheel::max_turns();
+        if (nudge1("Spin speed##flywheel", &ms, 0.5f, 0.5f, 15.0f, "%.1f turns/s", "How fast a flick spins the gun.")) flywheel::set_max_turns(ms);
+        float tm = flywheel::spin_time();
+        if (nudge1("Spin time##flywheel", &tm, 0.5f, 0.5f, 30.0f, "%.1f s", "About how long a spin lasts before the gun only swings on the finger."))
+            flywheel::set_spin_time(tm);
+        float fs = flywheel::flick_speed();
+        if (nudge1("Flick needed##flywheel", &fs, 1.0f, 2.0f, 30.0f, "%.0f rad/s",
+                   "How fast the up or down flick must be. Lower: easier to start, but a quick move before a let-go may spin instead of "
+                   "holster."))
+            flywheel::set_flick_speed(fs);
+        float gr = flywheel::gravity();
+        if (nudge1("Gravity on the spin##flywheel", &gr, 2.0f, 0.0f, 120.0f, "%.0f",
+                   "How much the gun's weight slows it over the top and speeds it under (a real revolver is about 60)."))
+            flywheel::set_gravity(gr);
+        sub_end();
+    }
+    {
+        bool ss = holster::saddle_scabbards();
+        if (check("Saddle scabbards while riding", &ss,
+                  "Riding a horse, the two back holsters also open at a scabbard on each side of the horse, in front of your legs "
+                  "(primary long gun on the right). Your back keeps working too."))
+            holster::set_saddle_scabbards(ss);
+        sub_begin(ss);
+        bool sg2 = holster::show_saddle_guns();
+        if (check("Show the guns in the scabbards", &sg2, "The long guns drawn in their scabbards, stock up at the saddle horn."))
+            holster::set_show_saddle_guns(sg2);
+        bool sbb = holster::saddle_bob();
+        if (check("Scabbards bob with the horse", &sbb, "The scabbards move up and down with the horse's gait. Off: they stay level."))
+            holster::set_saddle_bob(sbb);
+        sub_end();
+    }
 
     heading("Weapons");
     bool wc = holster::weapon_choice();
@@ -1888,15 +2063,43 @@ void page_guns() {
         if (radio("2: marks as you sweep##deadeye 2", lv == 2, kLvTip)) deadeye::set_level(2);
         ImGui::SameLine();
         if (radio("3: marks by the button##deadeye 3", lv == 3, kLvTip)) deadeye::set_level(3);
+        {
+            bool tp = deadeye::tap_paint();
+            if (check("Level 3: tap LT to mark as you sweep", &tp,
+                      "At Dead Eye level 3: each press of the left trigger marks every target the barrel sweeps over for a moment (the "
+                      "window below), as at level 2. Mash it to keep marking; holding it does nothing more. A trigger already held "
+                      "when Dead Eye starts does not count. The button (the right stick flicked up) still marks too. Not in duels."))
+                deadeye::set_tap_paint(tp, true);
+            if (tp) {
+                float tw = deadeye::tap_paint_window();
+                if (nudge1("Each press marks for##deadeye tap window", &tw, 0.05f, 0.05f, 2.0f, "%.2f s",
+                           "How long one press of the left trigger keeps marking as you sweep."))
+                    deadeye::set_tap_paint_window(tw, true);
+            }
+        }
         bool sp = deadeye::sepia();
         if (check("Dead Eye's sepia colour", &sp, "Dead Eye's sepia screen colour. Off: the colours stay as they are; the slow motion and the rest stay."))
             deadeye::set_sepia(sp);
-        bool dr = deadeye::duel_trigger_fires();  // (GOAL-after-0.8.13.2 item 6) [DeadEye] DuelTriggerFires
-        if (check("In a duel, the right trigger fires", &dr,
-                  "In a duel, flick the right stick up to place each X, then pull the right trigger to fire at them: once your X's "
-                  "score enough to win, the duel ends there and they fire (with too few the time runs on). Off: the game's way "
-                  "(the right trigger places the X's, the duel fires them). Needs the right stick's flick up on."))
-            deadeye::set_duel_trigger_fires(dr, true);
+        {
+            const int ds = deadeye::duel_style();
+            static const char kDsTip[] =
+                "Shoot: aim the gun in your hand at the opponent and pull the trigger once; that shot is the duel (a hand disarms, the body "
+                "wins), no X's shown. A miss uses a round and you may shoot again, up to the rounds in the gun. "
+                "X's then fire: flick the right stick up to place each X, the trigger fires them once they score enough. "
+                "The game's: the trigger places the X's, the duel fires them when its time runs out.";
+            ImGui::TextUnformatted("In a duel:");
+            ImGui::SameLine();
+            if (radio("shoot##duel shot", ds == 2, kDsTip)) deadeye::set_duel_style(2, true);
+            ImGui::SameLine();
+            if (radio("X's then fire##duel marks", ds == 1, kDsTip)) deadeye::set_duel_style(1, true);
+            ImGui::SameLine();
+            if (radio("the game's##duel game", ds == 0, kDsTip)) deadeye::set_duel_style(0, true);
+            bool dg = deadeye::draw_gate();
+            if (check("In a duel, no draw before the opponent draws", &dg,
+                      "While a duel's stand-off waits, reaching for a holster does not draw (a short buzz); once the opponent goes for "
+                      "his gun, grab yours as usual. The game itself lets you draw first, with worse aim."))
+                deadeye::set_draw_gate(dg, true);
+        }
         bool dn = deadeye::duel_no_turn();  // (round 138) [DeadEye] DuelNoTurn
         if (check("In a duel, the right stick does not turn you", &dn,
                   "In first person, while a duel's Dead Eye runs (from its start until the marks are fired), pushing the right stick "
@@ -2402,8 +2605,12 @@ void page_reloading() {
             "Stick held, gun down and up: hold the right stick down, move the gun down to open the lever and up to shut it; the gun "
             "stays put meanwhile. Roll the gun: after a shot, roll your gun hand a little left or right to open the lever, and back "
             "to shut it. Flick the stick: after a shot, a flick of the right stick down works the lever. Flick the gun: after a shot, "
-            "flick the gun down and back up (with the lever drawn: the flick down opens it, the flick up shuts it).";
+            "flick the gun down and back up (with the lever drawn: the flick down opens it, the flick up shuts it). Grip: held "
+            "with both hands, after a shot let go of the gun hand's grip to open the lever and squeeze it again to shut it; "
+            "one-handed, flick the gun as above (letting go puts the gun away).";
         note("Lever guns:");
+        if (radio("Grip##lever", lc == 6, kLeverTip)) actions::set_lever_control(6, true);
+        ImGui::SameLine();
         if (radio("Stick held, gun down and up##lever", lc == 4, kLeverTip)) actions::set_lever_control(4, true);
         ImGui::SameLine();
         if (radio("Roll the gun##lever", lc == 5, kLeverTip)) actions::set_lever_control(5, true);

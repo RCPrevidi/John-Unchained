@@ -77,6 +77,7 @@ void api_log(int level, const char* text) {
 std::atomic<void (*)()> g_tick_hook{nullptr};
 std::atomic<void (*)()> g_tick_hook2{nullptr};  // (2026-10-29) a second: [Hands] OffHandItems' throw (offhand.cpp)
 std::atomic<void (*)()> g_tick_hook3{nullptr};  // (2026-10-31) a third: the test-only probe commands (probe.cpp; set by a command only)
+std::atomic<void (*)()> g_tick_hook4{nullptr};
 std::atomic<void (*)()> g_tick_once{nullptr};   // (round 130) run on the next script tick, once (run_on_tick)
 void api_on_script_tick(uint64_t tick, double /*script_ms*/) {
     if (!g_attached.exchange(true)) log::info("[api] gameplay plugin attached; first script tick %llu", tick);
@@ -87,6 +88,7 @@ void api_on_script_tick(uint64_t tick, double /*script_ms*/) {
     if (void (*h)() = g_tick_hook.load(std::memory_order_acquire)) h();  // before the lock: it may queue natives
     if (void (*h2)() = g_tick_hook2.load(std::memory_order_acquire)) h2();
     if (void (*h3)() = g_tick_hook3.load(std::memory_order_acquire)) h3();
+    if (void (*h5)() = g_tick_hook4.load(std::memory_order_acquire)) h5();
     if (void (*h4)() = g_tick_once.exchange(nullptr, std::memory_order_acq_rel)) h4();
     int n = g_watch_count.load(std::memory_order_acquire);
     if (!n) return;
@@ -299,7 +301,7 @@ bool faulted(uint64_t id) {
     return false;
 }
 void set_tick_hook(void (*hook)(), int slot) {
-    (slot == 2 ? g_tick_hook3 : slot == 1 ? g_tick_hook2 : g_tick_hook).store(hook, std::memory_order_release);
+    (slot == 3 ? g_tick_hook4 : slot == 2 ? g_tick_hook3 : slot == 1 ? g_tick_hook2 : g_tick_hook).store(hook, std::memory_order_release);
 }
 void run_on_tick(void (*f)()) { g_tick_once.store(f, std::memory_order_release); }
 void time_native(uint64_t id, int slot) {

@@ -64,6 +64,9 @@ std::string command(const std::string& line) {
     d.buttons = v.size() > 9 ? static_cast<uint32_t>(v[9]) : 0;
     d.stick[0] = v.size() > 10 ? v[10] : 0;
     d.stick[1] = v.size() > 11 ? v[11] : 0;
+    d.has_touch = v.size() > 13;
+    d.trig_touch = v.size() > 13 ? v[12] : 0;
+    d.thumb_touch = v.size() > 13 ? v[13] : 0;
     d.valid = true;
     d.connected = true;
     // (2026-11-08: the wrist HUD on SteamVR's null driver, no controllers) the grip the hand's own pose

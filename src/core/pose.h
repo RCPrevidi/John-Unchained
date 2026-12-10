@@ -133,6 +133,7 @@ float saddle_smoothing();
 void set_saddle(bool on, float tau, bool save);
 void reset_ride_jitter();  // the test channel's "pose jitter reset"
 float body_heading_deg();    // the anchored camera's body heading (degrees; positive turns left)
+bool move_heading_deg(float* out, double now);
 float eye_lift();            // [Body] SeatedLift: metres added to the eye height
 // (GOAL-doorway-and-poker item 3) [Body] TableGameHeadView, off by default: while a minigame runs (poker), the view at
 // John's head bone (its height and its place ahead of the root), not the standing eye height over the root
@@ -142,8 +143,14 @@ uint64_t table_game_head_frames();  // the frames the view was put at the head
 bool table_game_view_active();      // the view at the head, or easing back from it (the body drawn seated meanwhile)
 void set_eye_lift(float m);
 // Turning ([Comfort] TurnMode / TurnSpeed / SnapAngle), applied at once (the menu's Comfort tab, "pose turn ...").
-void set_turning(bool snap, float speed_deg_s, float snap_deg);
+enum { kTurnSmooth = 0, kTurnSnap = 1, kTurnHybrid = 2 };
+void set_turning(int mode, float speed_deg_s, float snap_deg);
+int turn_mode();
 bool snap_turning();
+float hybrid_turn_speed();
+float hybrid_turn_ease();
+void set_hybrid_turn(float speed_deg_s, float ease_deg, bool save);
+std::string hybrid_turn_status();
 // "pose tpsnap [on|off]": [Comfort] ThirdPersonSnap for the session (2026-11-06, GOAL-remaining 6c), its counters
 std::string tps_command(const std::string& v);
 // [Comfort] ThirdPersonSnap and ThirdPersonSnapAngle (round 98: the menu's; 10-90 deg); save: also written to the user ini

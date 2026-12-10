@@ -6,7 +6,6 @@
 // It is hidden where the game's scene is nearer: each eye's scene depth is copied inside the game's own CopyResource
 // into "Depth Resolve" (the frame grabber's tap) into a buffer the mod owns, and the pixel shader compares the game's
 // distance with the round's. No game resource changes state; nothing is written to the game.
-//
 // 2026-10-27 (the user: "Create new models for the bullets. Make them match the game style and resolution. Use the
 // games shotgun shells."; research/run27/rounds.md): [Reload] RoundModels = 1 (the default) draws each gun's own round
 // at its real calibre (kind_of: the .44-40 of the revolvers, the Carbine and the Winchester; the Henry's .44 rimfire;
@@ -79,6 +78,10 @@ enum Kind {
     kKBig,        // .45-70 Government (rimmed, straight): the Springfield (a trapdoor), the Buffalo, the Rolling Block
     kKShell,      // the shotgun shell, the game's own size (47.4 x 19.6 mm): the four shotguns
     kKPaper,      // a paper cartridge (a muzzle loader): the Blunderbuss
+    kK45S,
+    kK38Lc,
+    kKBall,
+    kKCap,
     kKinds
 };
 int kind_of(int weapon);
@@ -92,9 +95,16 @@ void note_pass(int eye, const float* cam, float l, float r, float u, float d);
 // rounds that hand holds ([Reload] RoundsPerGrab; up to 8 drawn): side by side across the pinch, the first where one
 // round is drawn. fwd: the body's forward (world, level; the new rounds' light), nullptr: kept as it was.
 void set_held(int john_hand, int weapon, int count = 1, const float* fwd = nullptr);
+void set_cylinder(int weapon, float clip);
+void note_cylinder(const float* sm, int count, const float* rec, const float* off);
+void gate_round(int weapon, int n);
 // John's hand holding a round now (set_held within 250 ms), -1 none: body.cpp gives it the pinch's fingers with a long
 // gun (cycle r171). Any thread.
 int held_hand();
+bool marble_on();
+void set_marble_on(bool on);
+bool marble_state(int john_hand, int* weapon, int* rounds, float* phase);
+void set_marble(int john_hand, int n, const float* rows);
 
 // The eye images the blit has just drawn the swapchain images from (xr_blit's staging textures, in
 // PIXEL_SHADER_RESOURCE): the new rounds read a ring of them round each round for the scene's light there (2026-10-27).

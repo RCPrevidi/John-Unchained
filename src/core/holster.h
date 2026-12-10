@@ -42,6 +42,7 @@ bool aim_pose();
 // The gun hand raised: a gun in hand, the barrel within [Hands] RaisedPitchMin..Max degrees of level and the hand
 // RaisedReach ahead of the chest, not at a holster nor loading (debounced; the last frame end). Any thread.
 bool gun_raised();
+bool barrel_pitch(float* deg);
 // The gun ready to fire now (the gun controller's states and timers FUN_140d16400 checks; the last frame end).
 bool fire_ready();
 // The player's gun controller's fire clip (G +0x24, read at each frame end): its phase from 0, below 0 when none plays.
@@ -100,6 +101,12 @@ float turn_dead_zone();
 void set_turn_dead_zone(float deg, bool save = true);
 bool show_back_guns();
 void set_show_back_guns(bool on, bool save = true);
+bool saddle_scabbards();
+void set_saddle_scabbards(bool on, bool save = true);
+bool show_saddle_guns();
+void set_show_saddle_guns(bool on, bool save = true);
+bool saddle_bob();
+void set_saddle_bob(bool on, bool save = true);
 // The gun hand inside a holster zone (the last frame end): no aim stance through a put-away.
 bool gun_at_zone();
 // The rings ([Holsters] ShowZones, the menu's "Show the holsters"; zone_rings.h draws them): each zone, the foregrip
@@ -162,6 +169,17 @@ void foregrip_zone(float off[3], float* radius);
 void set_foregrip_zone(const float off[3], float radius, bool save);  // save: also written to the user ini
 void set_load_point(const float off[3], float radius, bool touch, bool save);  // save: also written to the user ini
 bool foregrip_snap();
+bool grab_anywhere();
+void set_grab_anywhere(bool on, bool save);
+struct TwoGrab {
+    uint64_t serial = 0;
+    bool held = false, anywhere = false, swap_zone = false;
+    int ctrl = -1;
+    float at[3] = {};
+};
+TwoGrab two_hand_grab();
+bool hand_swap();
+void set_hand_swap(bool on, bool save);
 // [Reload] PhysicalStock (run 14; off): the front hand's trigger also holds the foregrip, the front hand does not turn the
 // gun, and every long gun is turned in the gun hand by [Reload] StockTurn (degrees, a rotation vector), learned by
 // stock_calibrate: in delay_ms, with a long gun held on both controllers, its barrel set along the line from the gun hand's
@@ -210,6 +228,8 @@ const char* weapon_token(int w);  // "Cattleman" (the ini's token); "" out of ra
 // held, the arm is the game's, on the gun's handle or its crank). h: the controller (0 left, 1 right)
 bool turret_hand_free(int h);
 bool turret_ready();  // [Hands] MountedGunFirstPerson: the turret drive read the mounted gun within 0.5 s (pose keeps first person only then)
+bool turret_ray(float m[3], float d[3]);
+bool turret_steers();
 bool weapon_choice();
 void set_weapon_choice(bool on);  // also written to the user ini
 bool any_weapon();

@@ -65,5 +65,6 @@ void pulse(int h, float amplitude, int ms);
 // keeping up. Off: the poses as the runtime gives them. Any thread.
 bool hand_smoothing();
 void set_hand_smoothing(bool on, bool save);  // save: the user ini
+void set_support_steady(int ctrl, float k);
 
 }  // namespace rdrvr::controllers

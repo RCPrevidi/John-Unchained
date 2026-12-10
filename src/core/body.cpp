@@ -1,4 +1,5 @@
 #include "core/body.h"
+#include "core/world_coll.h"
 
 #include <windows.h>
 
@@ -11,9 +12,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <condition_variable>
 #include <mutex>
+#include <thread>
 #include <optional>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include "core/actions.h"
@@ -22,6 +26,7 @@
 #include "core/anchors.h"
 #include "core/api.h"
 #include "core/camera_lever.h"
+#include "core/climb.h"
 #include "core/config.h"
 #include "core/controllers.h"
 #include "core/controls.h"
@@ -29,6 +34,7 @@
 #include "core/dual.h"
 #include "core/dual_pass.h"
 #include "core/fcensus.h"
+#include "core/fps_move.h"
 #include "core/gpu_stages.h"
 #include "core/hands.h"
 #include "core/held_prop.h"
@@ -36,14 +42,23 @@
 #include "core/holster.h"
 #include "core/horseshoe.h"
 #include "core/round_draw.h"
+#include "core/watch.h"
+#include "core/flywheel.h"
 #include "core/hooks.h"
 #include "core/image_mem.h"
 #include "core/log.h"
 #include "core/main_instanced.h"
 #include "core/pose.h"
+#include "core/kit/leg_solve.h"
+#include "core/kit/john_hand.h"
+#include "core/kit/john_contact.h"
+#include "core/kit/john_grab.h"
+#include "core/kit/john_lean.h"
 #include "core/prepass_arrays.h"
 #include "core/pso.h"
 #include "core/reload.h"
+#include "core/reins.h"
+#include "core/strike.h"
 #include "core/zone_rings.h"
 
 namespace rdrvr::body {
@@ -148,6 +163,7 @@ HandCfg g_hand_cfg;
 float g_cfg_pitch = 2.0f;       // [Body] TorsoPitch: degrees added to the upright torso (positive leans it forward)
 bool g_cfg_lock_torso = true;  // [Body] LockTorso: the upper body kept over the hips as at rest (horizontally)
 bool g_cfg_auto_show = true;   // [Body] AutoShow: forearms and hands while crouching, in cover, riding or driving
+bool g_cfg_auto_crouch = false;
 std::atomic<uint32_t> g_actor_flags{0};  // the latest RdrvrActorState flags seen (status)
 std::string g_cfg_up_bone = "spine00";  // the lowest spine bone: its subtree is the whole upper body (legs hang off pelvis)
 float g_cfg_fwd_sign = 1.0f;            // 1: the model faces the root bone's -z (measured); -1 flips it
@@ -180,6 +196,8 @@ struct Rig {
     int att_elbow[2] = {-1, -1};  // elbow_l_Attachment (poker01 hangs the dealer's deck on it while he deals), elbow_r_Attachment (chips)
     int att_pelvis = -1;          // pelvis_Attachment (round 135: five finger fillet hangs the knife on it, the animation carries it to his hand)
     int finger[2][15] = {};       // thumb_01..03, finger_11..43 of each hand (-1: absent)
+    int lean_b[5] = {-1, -1, -1, -1, -1};
+    std::vector<int> lean_set[5];
     bool mirror_ok = false;       // the rest skeleton is left/right symmetric across a plane (n . x = c), within 5 mm
     float mir_n[3] = {1, 0, 0}, mir_c = 0, mir_res = 1e9f;
     int pelvis = -1;                    // straightened on its own; its subtree less the legs (hip_l, hip_r) goes with it
@@ -210,6 +228,9 @@ struct Rig {
     std::vector<float> grot;     // (round 103) each joint's rest turn in the model space (9 per bone, its axes as columns)
 };
 Rig g_rig;
+extern const float kDefPieceJoint[body::kPieces][3];
+std::atomic<uint64_t> g_holster_synth{0};
+std::atomic<bool> g_vrik_anim{false};
 std::atomic<uint32_t> g_rig_gen{0};  // build_rig's count: a filter entry is for one rig
 
 int bone_index(uintptr_t bones, int count, const char* name) {
@@ -352,6 +373,14 @@ bool build_rig(uintptr_t data, const std::string& up_name) {
         for (int b : g_rig.clav_set[h]) g_rig.side[b] = static_cast<int8_t>(h);
     }
     g_rig.pelvis = bone_index(bones, count, "pelvis");
+    {
+        static const char* const kLeanB[5] = {"pelvis", "spine00", "spine01", "spine02", "spine03"};
+        for (int i = 0; i < 5; ++i) {
+            g_rig.lean_b[i] = bone_index(bones, count, kLeanB[i]);
+            g_rig.lean_set[i].clear();
+            if (g_rig.lean_b[i] >= 0) g_rig.lean_set[i] = subtree(bones, count, g_rig.lean_b[i]);
+        }
+    }
     if (g_rig.pelvis >= 0) {
         std::vector<int> all = subtree(bones, count, g_rig.pelvis), legs;
         for (const char* leg : {"hip_l", "hip_r"}) {
@@ -683,12 +712,16 @@ struct Frame {
     float barrel_open = 0.0f;  // the barrels' drawn opening (0 shut - 1 open), for the hand's turn with them
     float pump = 0.0f;         // [Reload] PumpParts: the fore-end's drawn travel (0 - 1 of kPumpSlide): the front hand's grip with it
     bool snap = false;         // [Reload] TwoHandedSnap
+    uint64_t grab_serial = 0;
+    bool grab_any = false;
     float fore_off[3] = {};    // [Reload] ForegripOffset: right, up, forward in the gun's axes
     int carry_j = -1;          // [Hands] CarryByForegrip: John's hand carrying a long gun (-1: none)
+    int carry2_j = -1;
     // and the long gun in hand is the carried one, its put-away under way (not taken back): drawn at the carrying hand
     // (hk_obj_set_matrix), so no two-handed turn of the gun hand, no LeverControl carry, no foregrip on it
     bool carry_put = false;
     int round_hand = -1;       // the hand holding a round (round_draw::held_hand), read once a draw: both sets agree
+    int watch_hand = -1;
     // (2026-10-27, [Hands] DualWieldCrossReload) John's hand holding the second gun or the copy (-1: none, or a carry): it
     // may hold the gun in hand's rounds now, and keeps the gun's grip (no round pinch put on it)
     int sec_j = -1;
@@ -923,10 +956,9 @@ const GunModel kGunModels[] = {
     {7, 6, 0, 0, 4, {{3, 0, kDrvOpen, kOwn, -70.0f, {0.0063f, 0.0192f, -0.0554f}, {}, {}}, {4, 0, kDrvOpen, kHinged, -70.0f, {0.0063f, 0.0192f, -0.0554f}, {}, {}},
                      {4, 2, kDrvIndex, kOwn, -60.0f, {0.0f, 0.04120f, -0.02906f}, {}, {}}, {2, 0, kDrvHammer, kRef, 40.0f, {0.0f, 0.02664f, 0.01354f}, {}, {}}}},
     // the Double-action: its cylinder (bone 2) swung out to the left on a crane beside it (the mod's own, approved by the
-    // user), turned a chamber a round about its own centre: the Cattleman's (its frame is the Cattleman's: the flap's and
-    // the trigger's pivots within 0.1 mm). Not bone 2's origin (-6.4, 22.1) mm: that is the crane, about which the game's
     // own reload swings the cylinder out 60 degrees (round 13: turned about it, the cylinder went round the gun)
-    {6, 6, 0, 0, 2, {{2, 2, kDrvOpen, kOwn, 80.0f, {0.0056f, 0.0101f, -0.0478f}, {}, {}}, {2, 2, kDrvIndex, kOwn, -60.0f, {0.0f, 0.04826f, 0.0f}, {}, {}}}},
+    {6, 6, 0, 0, 3, {{2, 2, kDrvOpen, kOwn, 80.0f, {0.0056f, 0.0101f, -0.0478f}, {}, {}}, {2, 2, kDrvIndex, kOwn, -60.0f, {0.0f, 0.0461f, 0.0f}, {}, {}},
+                     {4, 2, kDrvOpen, kOwn, 80.0f, {0.0056f, 0.0101f, -0.0478f}, {}, {}}}},
     // the Cattleman: its loading gate (bone 4) 50 degrees about the barrel's axis at (15.7, 35.3) mm (a hinge within
     // 0.04 mm in its own reload); its cylinder (bone 2, the Double-action's place in the same skeleton; it never turns in
     // the game's clips) a chamber a round
@@ -970,7 +1002,8 @@ const GunModel kGunModels[] = {
     // run 6 item 9e: [Reload] PumpParts: the Pump-action's fore-end (2, "sliding") 82.3 mm back at the rear stop (its own
     // fire clip, cycle J; 86.7 in its reload), rebuilt from the root (the game's own pumping replaced). Its hammer (4)
     // only flicks at the shot in the game's clip (0-40-0 within 0.1 s) and is left at the model's rest.
-    {17, 5, 0, kStopFireClip | kSteady, 1, {{2, 0, kDrvPump, kRef, 0.0f, {}, {0.0f, 0.0f, kPumpSlide}, {}}}},
+    {17, 5, 0, kStopFireClip | kSteady, 2,
+     {{2, 0, kDrvPump, kRef, 0.0f, {}, {0.0f, 0.0f, kPumpSlide}, {}}, {4, 0, kDrvPump, kRef, 70.0f, {0.0f, 0.0470f, -0.0150f}, {}, {}}}},
     // run 6 item 9f: [Reload] BoltParts: the bolt (2, "sliding") turned up about its own axis (z, through its bind origin's
     // height) by 59.7 degrees, then slid back 82.5 mm (the Bolt Action's own reload, cycle J: the turn about (0, 76.3) mm
     // within 0.1 mm, the slide 82.5). The turn and the slide share the axis, so their order does not matter. The
@@ -1006,7 +1039,7 @@ const GunModel kGunModels[] = {
      {{2, 0, kDrvBreech, kRef, -90.0f, {0.0f, 0.06671f, -0.11778f}, {}, {}}, {3, 0, kDrvBreech, kRef, -90.0f, {0.0f, 0.06671f, -0.11778f}, {}, {}},
       {5, 0, kDrvHammer, kRef, 35.0f, {0.0f, 0.04377f, -0.02194f}, {}, {}}}},
     {19, 5, 0, kStopFireClip | kSteady, 2,
-     {{4, 0, kDrvBreech, kRef, 75.0f, {0.0f, 0.05265f, 0.02453f}, {}, {}}, {3, 0, kDrvHammer, kRef, 36.7f, {0.0f, 0.04262f, 0.05544f}, {}, {}}}},
+     {{4, 0, kDrvBreech, kRef, 75.0f, {0.0f, 0.0590f, -0.0300f}, {}, {}}, {3, 0, kDrvHammer, kRef, 36.7f, {0.0f, 0.0430f, 0.0021f}, {}, {}}}},
     {14, 5, 0, kStopFireClip | kSteady, 2,
      {{2, 0, kDrvBreech, kRef, 37.0f, {0.0f, 0.03182f, -0.05969f}, {}, {}}, {4, 0, kDrvHammer, kRef, 30.0f, {0.0f, 0.05270f, -0.02644f}, {}, {}}}},
     // run 6 item 9h: [Reload] SemiAutoParts: the Semi-Auto Shotgun's bolt (2, "sliding") racked 65 mm back (the mod's:
@@ -2330,6 +2363,11 @@ FingerRel curled(const FingerRel& x, int h, float k, float cap) {
 }
 // (r273's pictures, the turns about each joint: at 1 two fingertips stood straight out past the bolt, at 1.4 one, at 1.8 the
 // fingers closed round it; r272's knob check: its tips' middle 8 mm from the knob)
+std::atomic<float> g_size_body{1.15f}, g_size_arm{1.2f}, g_size_len{1.1f};
+std::atomic<uint64_t> g_size_draws{0};
+float clamp_size(float v, float lo, float hi) { return !(v >= lo) ? lo : v > hi ? hi : v; }
+std::atomic<bool> g_touch_on{true};
+std::atomic<float> g_touch_force[4] = {-1.0f, -1.0f, -1.0f, -1.0f};
 std::atomic<float> g_grasp_curl_k{1.8f};  // "skel grasp curl <k>" (the session, tuning by the pictures): curled()'s k on the bolt's pose
 const FingerRel* grasp_pose(int h, FingerRel* scratch, int* src, int weapon) {
     *src = 0;
@@ -2545,7 +2583,7 @@ std::atomic<uint64_t> g_prop_mv_fixed{0}, g_prop_mv_none{0};
 struct GunMvStats;
 GunMvStats* g_prop_mv_st = nullptr;  // (gun_prev_fix's own, once a prop came by)
 bool prop_mv_slot(int s) {
-    return (s >= held_prop::kHolsterSlot && s < held_prop::kCensusSlot) || (s >= held_prop::kBeltPropSlot && s <= held_prop::kBeltPropSlot + 2);
+    return (s >= held_prop::kHolsterSlot && s < held_prop::kCensusSlot) || (s >= held_prop::kBeltPropSlot && s <= held_prop::kBeltPropSlot + 4);
 }
 std::atomic<bool> g_gun_mv{true};
 struct GunMvStats {
@@ -3059,6 +3097,11 @@ std::atomic<bool> g_coll_nosnap{false};
 // The bodies as held take the hand's last move out (as the arms do), so the move is not counted twice.
 // "skel collide handmove off" (the session, a test aid): the old slide of the drawn gun off the hand, its control
 std::atomic<bool> g_coll_handmove{true};
+std::atomic<bool> g_hand_stop{true};
+std::atomic<float> g_hand_leash{0.15f};
+constexpr float kHandTouchAmp = 0.5f, kHandHolderAmp = 0.2f;
+constexpr int kHandTouchMs = 30;
+constexpr float kHandOnsetLatch = 0.01f, kHandOnsetClosing = 0.3f;
 constexpr float kCollSkin = 0.003f;       // the gap kept at a contact (m)
 constexpr float kCollMaxDepth = 0.15f;    // a pair pressed deeper is let go until it parts (m)
 constexpr double kCollEaseMs = 40.0;      // a move let go eased out over this
@@ -3233,6 +3276,9 @@ void coll_frame(Frame& f) {
     std::memset(f.coll_hand, 0, sizeof(f.coll_hand));
     const bool on = g_coll_cfg.load(std::memory_order_relaxed), meas = g_coll_measure.load(std::memory_order_relaxed);
     const bool nosnap = g_coll_nosnap.load(std::memory_order_relaxed);
+    const bool hstop = g_hand_stop.load(std::memory_order_relaxed);
+    const float leash = g_hand_leash.load(std::memory_order_relaxed);
+    auto depth_max = [&](int b) { return hstop && b >= 3 ? leash : kCollMaxDepth; };
     const double now = log::now_ms();
     // (the review of 8ea2be1) turned off with "skel collide measure" left on: the moves and the pairs' state (the let-go
     // latches) cleared as a full off clears them, so the measuring that follows starts clean, never stuck latched
@@ -3367,9 +3413,26 @@ void coll_frame(Frame& f) {
         float fa[3] = {Wn[0] - En[0], Wn[1] - En[1], Wn[2] - En[2]};
         const float fl = std::sqrt(cdot(fa, fa));
         if (!(fl > 0.05f && fl < 1.0f)) continue;
+        float hend[3];
+        for (int k = 0; k < 3; ++k) hend[k] = Kn[k] + 0.35f * (Kn[k] - Wn[k]);
+        bool holds_gun = false;
+        for (int g = 0; g < 3; ++g) holds_gun = holds_gun || (B[g].ok && B[g].john == h);
+        if (hstop && !holds_gun && bp.tips_ok[h]) {
+            float T0[3], Tn[3], ax[3] = {Kn[0] - Wn[0], Kn[1] - Wn[1], Kn[2] - Wn[2]};
+            for (int k = 0; k < 3; ++k) T0[k] = bp.index_tip[h][k] - bp.hand_push[h][k];
+            carry_pt(h, bp.target_rot[h], bp.hand[h], T0, Tn);
+            const float al = std::sqrt(cdot(ax, ax));
+            if (al > 0.02f && al < 0.2f) {
+                for (float& v : ax) v /= al;
+                const float rel[3] = {Tn[0] - Wn[0], Tn[1] - Wn[1], Tn[2] - Wn[2]};
+                const float st = cdot(rel, ax) - 0.01f;
+                if (std::isfinite(st) && st > 1.35f * al && st < al + 0.12f)
+                    for (int k = 0; k < 3; ++k) hend[k] = Wn[k] + ax[k] * st;
+            }
+        }
         for (int k = 0; k < 3; ++k) {
             b.cap[0].a[k] = Wn[k];
-            b.cap[0].b[k] = Kn[k] + 0.35f * (Kn[k] - Wn[k]);
+            b.cap[0].b[k] = hend[k];
             b.cap[1].a[k] = En[k];
             b.cap[1].b[k] = Wn[k];
             b.cap[2].a[k] = En[k];
@@ -3398,15 +3461,15 @@ void coll_frame(Frame& f) {
     // a hand that neither pushes nor is pushed by gun g: loading, an empty hand gripping, on a snap of g, near a long gun's foregrip
     auto exempt = [&](int h, int g) {
         if (nosnap) return false;
-        if (loading[h] || (!holding[h] && grip[h] >= 0.5f)) return true;
+        if (loading[h] || (!hstop && !holding[h] && grip[h] >= 0.5f)) return true;
         if (g == 0) {
             if (h != gj && (f.two_blend > 0.0f || f.part_blend > 0.0f || f.barrel_blend > 0.0f)) return true;
-            if (B[0].weapon >= 8 && bp_ok && bp.fore_ok) {
+            if (!hstop && B[0].weapon >= 8 && bp_ok && bp.fore_ok) {
                 float d[3] = {wrist_last[h][0] - bp.fore[0], wrist_last[h][1] - bp.fore[1], wrist_last[h][2] - bp.fore[2]};
                 if (cdot(d, d) < kCollForeFree * kCollForeFree) return true;
             }
         }
-        if (g == 2 && f.cpart_blend > 0.0f && h != B[2].john) return true;
+        if (g == 2 && h != B[2].john && (f.cpart_blend > 0.0f || h == f.carry2_j)) return true;
         return false;
     };
     // the pairs: each gun with each later gun (not while either's hand loads: the cross reload); each gun with the other
@@ -3484,10 +3547,12 @@ void coll_frame(Frame& f) {
                         if (q.active && q.stamp + 1 == g_coll_stamp) lost[g] = lost[3 + h] = true;
                     }
             } else if (!exempt(h, g)) {
-                const float wa = B[g].w > 0.0f ? 0.0f : holding[h] ? 0.0f : 1.0f;  // (an empty hand moves off a gun held still)
+                const bool yields = hstop && !holding[h];
+                const float wg = yields ? 0.0f : B[g].w;
+                const float wa = yields ? 1.0f : B[g].w > 0.0f ? 0.0f : holding[h] ? 0.0f : 1.0f;
                 for (int i = 0; i < B[g].n; ++i) {
-                    add(g, i, 3 + h, 0, 1, B[g].w, wa);
-                    add(g, i, 3 + h, 1, 2, B[g].w, wa);
+                    add(g, i, 3 + h, 0, 1, wg, wa);
+                    add(g, i, 3 + h, 1, 2, wg, wa);
                 }
             }
         }
@@ -3498,6 +3563,7 @@ void coll_frame(Frame& f) {
     float hand_in[2][2] = {};  // how far the other hand is in the gun in hand's and the second gun's body [0] and grip [1], as held (m)
     bool pulse_c[2] = {false, false};
     float pulse_a[2] = {0.0f, 0.0f};
+    int pulse_ms[2] = {20, 20};
     bool sound = false;
     float sound_at[3] = {};
     for (int i = 0; i < np; ++i) {
@@ -3543,13 +3609,20 @@ void coll_frame(Frame& f) {
             ++unresolved;
             continue;
         }
-        if (p.depth > kCollMaxDepth) {
+        if (p.depth > ((p.cat == 1 || p.cat == 2) ? depth_max(p.b) : kCollMaxDepth)) {
             if (was) lost[p.a] = lost[p.b] = true;
             ps.latched = true;
             ps.end_ms = now;
             ++releases;
             log::limited("body.coll.let", 20, "[collide] %s and %s pressed %.0f mm deep: let go until they part", kCollBodyName[p.a], kCollBodyName[p.b],
                          p.depth * 1000.0f);
+            continue;
+        }
+        if (hstop && (p.cat == 1 || p.cat == 2) && !was && p.depth > kHandOnsetLatch && closing < kHandOnsetClosing) {
+            ps.latched = true;
+            ps.end_ms = now;
+            log::limited("body.coll.onset", 20, "[collide] %s and %s: %.0f mm in as the contact began (closing %.2f m/s: a hold let go or a "
+                         "round loaded, not a reach): let go until they part", kCollBodyName[p.a], kCollBodyName[p.b], p.depth * 1000.0f, closing);
             continue;
         }
         ps.active = p.act = true;
@@ -3598,10 +3671,10 @@ void coll_frame(Frame& f) {
     for (int round = 0; round <= np; ++round) {
         solve();
         int bi = -1;
-        float worst = kCollMaxDepth * kCollMaxDepth;
+        float worst = 0.0f;
         for (int c = 0; c < kCollN; ++c) {
-            const float l2 = cdot(B[c].x, B[c].x);
-            if (l2 > worst) worst = l2, bi = c;
+            const float l2 = cdot(B[c].x, B[c].x), lim = depth_max(c);
+            if (l2 > lim * lim && l2 > worst) worst = l2, bi = c;
         }
         if (bi < 0) break;
         int n_cut = 0;
@@ -3627,13 +3700,15 @@ void coll_frame(Frame& f) {
         if (!p.act || !p.begin) continue;
         ++begun_now;
         const int ja = B[p.a].john, jb = p.cat == 3 ? -1 : B[p.b].john;
-        const float amp = p.cat == 0 ? 0.5f : 0.35f;
+        const bool touch = hstop && p.cat == 1;
         for (int j : {ja, jb})
             if (j >= 0 && j <= 1) {
                 const int c = f.ctrl[j];
                 if (c >= 0 && c <= 1) {
+                    const float amp = touch ? (j == jb ? kHandTouchAmp : kHandHolderAmp) : p.cat == 0 ? 0.5f : 0.35f;
                     pulse_c[c] = true;
                     pulse_a[c] = std::fmax(pulse_a[c], amp);
+                    if (touch && j == jb) pulse_ms[c] = kHandTouchMs;
                 }
             }
         log::limited("body.coll.touch", 40, "[collide] contact: %s and %s (%s, %.1f mm in, closing %.2f m/s): a pulse on %s", kCollBodyName[p.a],
@@ -3657,8 +3732,8 @@ void coll_frame(Frame& f) {
     static bool s_active_was[kCollN] = {};
     for (int b = 0; b < kCollN; ++b) {
         float l2 = cdot(B[b].x, B[b].x);
-        if (l2 > kCollMaxDepth * kCollMaxDepth) {  // (a guard only: past it the pairs were let go above)
-            const float s = kCollMaxDepth / std::sqrt(l2);
+        if (l2 > depth_max(b) * depth_max(b)) {  // (a guard only: past it the pairs were let go above)
+            const float s = depth_max(b) / std::sqrt(l2);
             for (float& x : B[b].x) x *= s;
         }
         if (!on || !B[b].ok) {
@@ -3706,7 +3781,7 @@ void coll_frame(Frame& f) {
         f.coll_hand_on[h] = true;
     }
     for (int c = 0; c < 2; ++c)
-        if (pulse_c[c]) controllers::pulse(c, pulse_a[c], 20);
+        if (pulse_c[c]) controllers::pulse(c, pulse_a[c], pulse_ms[c]);
     // the measures: as the moves put them, and the last frame's as drawn (the drawn guns "skel recoil trace" kept, the published
     // drawn arms; the carried gun as held: it never moves)
     float moved_now[4] = {1e9f, 1e9f, 1e9f, 1e9f}, drawn_now[4] = {1e9f, 1e9f, 1e9f, 1e9f};
@@ -3887,12 +3962,13 @@ void coll_frame(Frame& f) {
 // shots. Two-handed, the turn is also capped so the foregrip (the published one's distance ahead of the root, else
 // kKickForeReach) lifts at most kKickForeLift, whatever the strength or the stacking; the slide is kept.
 constexpr float kKickForeReach = 0.5f, kKickForeLift = 0.005f;
+std::atomic<uint64_t> g_kick_extra{0};
 void kick_frame(Frame& f) {
     const float k = g_recoil.load(std::memory_order_relaxed);
     const bool trace = g_kick_trace_on.load(std::memory_order_relaxed);
     const double now = log::now_ms();
     int sec_w = -1;
-    const uint64_t n[2] = {aim::player_shots(), dual::shots_fired(&sec_w)};
+    const uint64_t n[2] = {aim::player_shots() + g_kick_extra.load(std::memory_order_relaxed), dual::shots_fired(&sec_w)};
     const int w[2] = {f.weapon, sec_w};
     f.kick_j[0] = f.gun_j >= 0 && f.gun_j <= 1 ? f.gun_j : -1;
     f.kick_key[0] = f.weapon;
@@ -4011,6 +4087,14 @@ bool kick_half(float* m, int count, const float* X, float* out) {
         else rec_from34(out, m);
     }
     return true;
+}
+std::atomic<float> g_long_size{1.0f};
+void long_gun_scale(float* m, int count) {
+    const float s = g_long_size.load(std::memory_order_relaxed);
+    if (s == 1.0f || !g_frame.long_gun || count > 8) return;
+    const float X[12] = {s, 0, 0, 0, 0, s, 0, 0, 0, 0, s, 0};
+    float out[8 * 12];
+    for (int h = 0; h < 2; ++h) kick_half(m + static_cast<size_t>(h) * (count ? count * 12 : 16), count, X, out);
 }
 // spring r's kick put on a draw of its gun (John's hand `side` holding it): a skinned set's `count` matrices of each
 // half (the root first; or a set under its record's matrix, its local matrices: the record is a fixed left factor, so
@@ -4413,6 +4497,8 @@ std::atomic<bool> g_show_whole_shadow{true};  // (SS2: drawn from a copy of the 
 std::atomic<bool> g_show_no_shadow{true};
 std::atomic<uint64_t> g_show_none_n{0}, g_show_none_out{0};  // the light's draws of John left out: in entity calls, outside them
 std::atomic<float> g_show_shadow_shift{0.0f};  // (item 4, test) "skel body showshadow shift <m>": the shadow maps' John moved up
+std::atomic<uint32_t> g_show_skip_vp{0};
+std::atomic<uint64_t> g_show_skip_vp_n{0};
 std::atomic<uint64_t> g_show_whole_n{0}, g_show_eye0_n{0};  // the player's pass 0 draws in a show mode: drawn whole, in the eye's camera (cut)
 struct ShowVp {  // (item 4, test) the player's pass 0 draws in a show mode by viewport (under g_draw_mutex)
     uintptr_t vp = 0;
@@ -4454,10 +4540,72 @@ void show_vp_note(bool cut) {
 // draw is made from a private copy of the set (set_copy_to, its records marked to upload), the player's set never
 // uploaded whole. t_force_cut: this call's set not of the layout a copy needs, so cut as before
 thread_local bool t_force_cut = false;
+std::atomic<uint64_t> g_eye_vp_caught{0};
+std::atomic<uintptr_t> g_eye_vp_last{0};
+std::atomic<float> g_eye_vp_dist{0.0f};
+bool eye_like_viewport(uintptr_t vp, void* scene) {
+    if (!scene) return false;
+    struct M16 {
+        float v[16];
+    } cmm{}, scm{};
+    if (!rd(vp + 0x140, &cmm) || !rd(reinterpret_cast<uintptr_t>(scene) + 0x140, &scm)) return false;
+    const float* cm = cmm.v;
+    const float* sc = scm.v;
+    float d2 = 0.0f, dot = 0.0f, l1 = 0.0f, l2 = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        d2 += (cm[12 + k] - sc[12 + k]) * (cm[12 + k] - sc[12 + k]);
+        dot += cm[8 + k] * sc[8 + k], l1 += cm[8 + k] * cm[8 + k], l2 += sc[8 + k] * sc[8 + k];
+    }
+    if (!std::isfinite(d2) || !(l1 > 1e-6f) || !(l2 > 1e-6f)) return false;
+    const bool eye = d2 < 0.5f * 0.5f && dot / std::sqrt(l1 * l2) > 0.95f;
+    if (eye) g_eye_vp_dist.store(std::sqrt(d2), std::memory_order_relaxed);
+    return eye;
+}
+std::atomic<bool> g_pshadow_cut{true};
+std::atomic<uint64_t> g_pshadow_cut_n{0};
+std::atomic<bool> g_game_body_shots{true};
+bool player_centred_light_here() {
+    if ((t_draw_pass & 7) != 0 || !g_pshadow_cut.load(std::memory_order_relaxed)) return false;
+    uintptr_t vp = 0;
+    if (!rd(anchors::addr(anchors::Id::ViewportCurrent), &vp) || !vp) return false;
+    if (reinterpret_cast<void*>(vp) == camera_lever::scene_viewport()) return false;
+    thread_local uintptr_t t_vp = 0;
+    thread_local uint64_t t_frame = ~0ull;
+    thread_local bool t_on = false;
+    if (vp == t_vp && g_body_frame == t_frame) return t_on;
+    t_vp = vp, t_frame = g_body_frame, t_on = false;
+    struct M16 {
+        float v[16];
+    } cm{};
+    float p[3];
+    if (!rd(vp + 0x140, &cm) || !fps_move::player_place(p)) return false;
+    const float dx = cm.v[12] - p[0], dy = cm.v[13] - p[1], dz = cm.v[14] - p[2];
+    t_on = std::isfinite(dx + dy + dz) && dx * dx + dz * dz < 0.35f * 0.35f && dy > 0.4f && dy < 1.6f;
+    if (t_on && g_pshadow_cut_n.fetch_add(1, std::memory_order_relaxed) == 0)
+        log::info("[body] the game's player-centred light view (vp %llx, its camera %.2f m beside John's feet, %.2f m up): John left out of it "
+                  "(the see-through John)",
+                  static_cast<unsigned long long>(vp & 0xffffff), std::sqrt(dx * dx + dz * dz), dy);
+    return t_on;
+}
 bool light_view_here() {  // pass 0 in a viewport not the scene's: a light's (the sun's cascades)
     if ((t_draw_pass & 7) != 0) return false;
     uintptr_t vp = 0;
-    return rd(anchors::addr(anchors::Id::ViewportCurrent), &vp) && vp && reinterpret_cast<void*>(vp) != camera_lever::scene_viewport();
+    if (!rd(anchors::addr(anchors::Id::ViewportCurrent), &vp) || !vp) return false;
+    void* scene = camera_lever::scene_viewport();
+    if (reinterpret_cast<void*>(vp) == scene) return false;
+    thread_local uintptr_t t_vp = 0;
+    thread_local uint64_t t_frame = ~0ull;
+    thread_local bool t_eye = false;
+    if (vp != t_vp || g_body_frame != t_frame) {
+        t_vp = vp, t_frame = g_body_frame;
+        t_eye = eye_like_viewport(vp, scene);
+        if (t_eye && g_eye_vp_caught.fetch_add(1, std::memory_order_relaxed) == 0) {
+            g_eye_vp_last.store(vp, std::memory_order_relaxed);
+            log::info("[body] a pass-0 viewport not the scene's object but at its camera (%.3f m, looking its way): an eye's, the hidden "
+                      "body and head cut there (vp %llx)", g_eye_vp_dist.load(), static_cast<unsigned long long>(vp & 0xffffff));
+        }
+    }
+    return !t_eye;
 }
 // (round 117's review) "none" only in the user's own show mode: AutoShow's forearms (crouching, in cover, riding) on a
 // full-body user keep his whole shadow (a horse without its rider's shadow otherwise)
@@ -4467,6 +4615,12 @@ bool show_cut_here() {
     return !light_view_here();
 }
 bool show_none_here() { return no_shadow_now() && light_view_here(); }  // (round 117)
+std::atomic<bool> g_head_shadow{true};
+std::atomic<uint64_t> g_head_whole_n{0};
+bool head_cut_here() {
+    if (!g_head_shadow.load(std::memory_order_relaxed) || t_force_cut || (t_draw_pass & 7) != 0) return true;
+    return !light_view_here();
+}
 std::atomic<uint64_t> g_cull_skipped{0}, g_cull_filtered{0}, g_cull_runs{0}, g_cull_mismatch{0}, g_cull_nodraw{0}, g_cull_built{0},
     g_cull_kind[5] = {};
 // the last built entries' summaries, for the log (before_scene) and "skel cull list"
@@ -4918,7 +5072,7 @@ uint64_t glow_bones(int weapon, int id) {
             if (m) break;
         }
     } else if (id == holster::kHlPump) {  // the Pump-action's fore-end
-        if (weapon == 17) add([](const GunPart& p) { return p.drv == kDrvPump; });
+        if (weapon == 17) add([](const GunPart& p) { return p.drv == kDrvPump && p.deg == 0.0f; });
     } else if (id == holster::kHlLoad || id == holster::kHlLoadSec) {  // the top-breaks' and the Double-action's cylinder
         if (weapon == 5 || weapon == 6 || weapon == 7) add([](const GunPart& p) { return p.drv == kDrvIndex; });
     }
@@ -6413,7 +6567,17 @@ std::string parts_post() {
                   "deg | deg/mm/left mm/clip:",
                   worst_a, worst_t, worst_l, l0[0] * 1000.0f, l0[1] * 1000.0f, l0[2] * 1000.0f, ll[0] * 1000.0f, ll[1] * 1000.0f, ll[2] * 1000.0f,
                   worst_jm, worst_jd, worst_sm, worst_sd, worst_g[0][0], worst_g[0][1], worst_g[1][0], worst_g[1][1], worst_g[2][0], worst_g[2][1]);
-    return b + series;
+    std::string gun_on_att;
+    if (have_g0) {
+        const float* g = G0[2];
+        char ga[400];
+        std::snprintf(ga, sizeof(ga),
+                      " | the gun on the hand's attachment (its skinning matrix, origin at its joint), the first sample, rows (%.5f %.5f %.5f | %.2f mm) "
+                      "(%.5f %.5f %.5f | %.2f mm) (%.5f %.5f %.5f | %.2f mm)",
+                      g[0], g[1], g[2], g[3] * 1000.0f, g[4], g[5], g[6], g[7] * 1000.0f, g[8], g[9], g[10], g[11] * 1000.0f);
+        gun_on_att = ga;
+    }
+    return b + gun_on_att + series;
 }
 
 void to_axis_angle(const float* R, float* axis, float* ang) {
@@ -6503,6 +6667,1681 @@ bool apply_pieces(int n, const float* s, const float* jb, std::vector<Corr>& cor
     }
     return true;
 }
+namespace va {
+struct Clip {
+    std::string name;
+    int frames = 0;
+    float fps = 30.0f, speed = 0.0f, dir = 0.0f, stride = 0.0f;
+    bool loop = false, prog = false;
+    std::vector<int> tb;
+    std::vector<std::vector<float>> tq;
+};
+struct Pose {
+    std::string name;
+    std::vector<int> tb;
+    std::vector<float> q;
+};
+struct Fr {
+    float R[9];
+    float p[3];
+};
+std::vector<std::string> g_names;
+std::vector<Clip> g_clips;
+std::vector<Pose> g_poses;
+bool g_tried = false, g_loaded = false;
+std::atomic<bool> g_on{true};
+std::atomic<uint64_t> g_updates{0}, g_applied{0};
+std::atomic<bool> g_force{false};
+std::atomic<float> g_force_speed{0.0f}, g_force_dir{0.0f};
+int c_walk_slow[8], c_walk[8], c_run[8], c_sprint = -1, c_idle = -1, c_mup = -1, c_mover = -1;
+int p_rise = -1, p_apex = -1, p_fall = -1, p_hang = -1;
+int c_kick_g = -1, c_kick_a = -1, c_stomp_g = -1, c_stomp_a = -1;
+uint32_t g_map_gen = 0xffffffffu;
+bool g_map_ok = false;
+std::vector<int> g_id_of_bone;
+int g_chain[2][6];
+std::vector<int> g_side_order[2];
+std::vector<int8_t> g_chain_j;
+double g_last_ms = 0.0;
+float g_phase = 0.0f, g_idle_phase = 0.0f, g_vy = 0.0f, g_last_y = 0.0f;
+bool g_have_y = false;
+float g_out[2][6][4];
+bool g_out_ok = false;
+std::mutex g_out_mutex;
+std::mutex g_desc_mutex;
+char g_desc[300] = "not running";
+const char* const kChainName[6] = {"hip", "hiproll", "knee", "ankle", "ball", "toe"};
+
+bool rd_bytes(const std::vector<uint8_t>& d, size_t& at, void* out, size_t n) {
+    if (at + n > d.size()) return false;
+    std::memcpy(out, d.data() + at, n);
+    at += n;
+    return true;
+}
+bool rd_str(const std::vector<uint8_t>& d, size_t& at, std::string& s) {
+    uint8_t l = 0;
+    if (!rd_bytes(d, at, &l, 1) || at + l > d.size()) return false;
+    s.assign(reinterpret_cast<const char*>(d.data() + at), l);
+    at += l;
+    return true;
+}
+int find_clip(const char* n) {
+    for (size_t i = 0; i < g_clips.size(); ++i)
+        if (g_clips[i].name == n) return static_cast<int>(i);
+    return -1;
+}
+int find_pose(const char* n) {
+    for (size_t i = 0; i < g_poses.size(); ++i)
+        if (g_poses[i].name == n) return static_cast<int>(i);
+    return -1;
+}
+void load() {
+    g_tried = true;
+    wchar_t path[MAX_PATH] = {};
+    HMODULE m = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(&load), &m) ||
+        !GetModuleFileNameW(m, path, MAX_PATH))
+        return;
+    std::wstring p(path);
+    p = p.substr(0, p.find_last_of(L"\\/") + 1) + L"RDRVR_body.bin";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, p.c_str(), L"rb") != 0 || !f) {
+        log::warn("[body] VrikAnim: no RDRVR_body.bin beside the dll: the legs stay the game's");
+        return;
+    }
+    std::vector<uint8_t> d;
+    uint8_t buf[65536];
+    size_t got;
+    while ((got = std::fread(buf, 1, sizeof(buf), f)) > 0) d.insert(d.end(), buf, buf + got);
+    std::fclose(f);
+    size_t at = 0;
+    char magic[4];
+    uint32_t ver = 0, nn = 0, nc = 0, np = 0;
+    if (!rd_bytes(d, at, magic, 4) || std::memcmp(magic, "RDRB", 4) != 0 || !rd_bytes(d, at, &ver, 4) || ver != 1 || !rd_bytes(d, at, &nn, 4)) {
+        log::warn("[body] VrikAnim: RDRVR_body.bin is not version 1");
+        return;
+    }
+    g_names.resize(nn);
+    for (auto& s : g_names)
+        if (!rd_str(d, at, s)) return;
+    if (!rd_bytes(d, at, &nc, 4)) return;
+    g_clips.resize(nc);
+    for (Clip& c : g_clips) {
+        uint32_t fr = 0, nt = 0, ntr = 0;
+        uint8_t lp = 0, pg = 0;
+        if (!rd_str(d, at, c.name) || !rd_bytes(d, at, &fr, 4) || !rd_bytes(d, at, &c.fps, 4) || !rd_bytes(d, at, &lp, 1) || !rd_bytes(d, at, &pg, 1) ||
+            !rd_bytes(d, at, &c.speed, 4) || !rd_bytes(d, at, &c.dir, 4) || !rd_bytes(d, at, &c.stride, 4) || !rd_bytes(d, at, &nt, 4))
+            return;
+        c.frames = static_cast<int>(fr), c.loop = lp != 0, c.prog = pg != 0;
+        c.tb.resize(nt), c.tq.resize(nt);
+        for (uint32_t i = 0; i < nt; ++i) {
+            uint16_t b = 0;
+            c.tq[i].resize(static_cast<size_t>(fr) * 4);
+            if (!rd_bytes(d, at, &b, 2) || !rd_bytes(d, at, c.tq[i].data(), c.tq[i].size() * 4)) return;
+            c.tb[i] = b;
+        }
+        if (!rd_bytes(d, at, &ntr, 4)) return;
+        for (uint32_t i = 0; i < ntr; ++i) {
+            uint16_t b = 0;
+            at += 2 + static_cast<size_t>(fr) * 12;
+            (void)b;
+        }
+    }
+    if (!rd_bytes(d, at, &np, 4)) return;
+    g_poses.resize(np);
+    for (Pose& ps : g_poses) {
+        uint32_t nt = 0, ntr = 0;
+        if (!rd_str(d, at, ps.name) || !rd_bytes(d, at, &nt, 4)) return;
+        ps.tb.resize(nt), ps.q.resize(static_cast<size_t>(nt) * 4);
+        for (uint32_t i = 0; i < nt; ++i) {
+            uint16_t b = 0;
+            if (!rd_bytes(d, at, &b, 2) || !rd_bytes(d, at, &ps.q[static_cast<size_t>(i) * 4], 16)) return;
+            ps.tb[i] = b;
+        }
+        if (!rd_bytes(d, at, &ntr, 4)) return;
+        at += static_cast<size_t>(ntr) * 14;
+    }
+    static const char* const kDir[8] = {"000", "045", "090", "135", "180", "225", "270", "315"};
+    for (int i = 0; i < 8; ++i) {
+        c_walk_slow[i] = find_clip((std::string("loco_walk_slow_") + kDir[i]).c_str());
+        c_walk[i] = find_clip((std::string("loco_walk_") + kDir[i]).c_str());
+        c_run[i] = find_clip((std::string("loco_run_") + kDir[i]).c_str());
+    }
+    c_sprint = find_clip("loco_sprint_000"), c_idle = find_clip("loco_idle"), c_mup = find_clip("mantle_up"), c_mover = find_clip("mantle_over");
+    p_rise = find_pose("air_rise"), p_apex = find_pose("air_apex_tuck"), p_fall = find_pose("air_fall"), p_hang = find_pose("climb_hang");
+    c_kick_g = find_clip("kick_ground"), c_kick_a = find_clip("kick_air"), c_stomp_g = find_clip("stomp_ground"), c_stomp_a = find_clip("stomp_air");
+    log::info("[kick] the kit's clips: kick %d / %d, stomp %d / %d (ground / air; -1 missing)", c_kick_g, c_kick_a, c_stomp_g, c_stomp_a);
+    bool all = c_sprint >= 0 && c_idle >= 0;
+    for (int i = 0; i < 8; ++i) all = all && c_walk_slow[i] >= 0 && c_walk[i] >= 0 && c_run[i] >= 0;
+    g_loaded = all;
+    log::info("[body] VrikAnim: %zu bones, %zu clips, %zu poses from RDRVR_body.bin (%zu bytes): the gait set %s; air %d/%d/%d, hang %d, mantle %d/%d",
+              g_names.size(), g_clips.size(), g_poses.size(), d.size(), all ? "complete" : "INCOMPLETE (off)", p_rise >= 0, p_apex >= 0, p_fall >= 0,
+              p_hang >= 0, c_mup >= 0, c_mover >= 0);
+}
+bool map_rig() {
+    g_map_gen = g_rig_gen.load(std::memory_order_relaxed);
+    g_map_ok = false;
+    uintptr_t bones = 0;
+    const int n = g_rig.count;
+    if (!g_rig.data || !rd(g_rig.data, &bones) || !bones || n <= 0) return false;
+    g_id_of_bone.assign(n, -1);
+    g_chain_j.assign(n, -1);
+    for (int b = 0; b < n; ++b) {
+        uintptr_t np = 0;
+        char s[48] = {};
+        if (!rd(bones + b * 0x110, &np) || !np) continue;
+        for (int k = 0; k < 47; ++k)
+            if (!rd(np + k, &s[k]) || !s[k]) break;
+        for (size_t i = 0; i < g_names.size(); ++i)
+            if (g_names[i] == s) g_id_of_bone[b] = static_cast<int>(i);
+    }
+    for (int h = 0; h < 2; ++h) {
+        for (int j = 0; j < 6; ++j) {
+            g_chain[h][j] = bone_index(bones, n, (std::string(kChainName[j]) + (h ? "_r" : "_l")).c_str());
+            if (g_chain[h][j] >= 0) g_chain_j[g_chain[h][j]] = static_cast<int8_t>(j);
+        }
+        g_side_order[h] = g_chain[h][0] >= 0 ? subtree(bones, n, g_chain[h][0]) : std::vector<int>{};
+        std::sort(g_side_order[h].begin(), g_side_order[h].end());
+    }
+    {
+        std::vector<uint8_t> out(static_cast<size_t>(n), 0);
+        auto torso_held = [&](int b) {
+            if (b < 0 || b >= n) return false;
+            for (int k = 0; k < body::kHolsterBones; ++k)
+                if (g_rig.holster[k] == b) return true;
+            for (int k = 0; k < body::kPieces; ++k)
+                if (g_rig.piece[k] == b) return true;
+            return b < static_cast<int>(g_rig.belt_pin.size()) && g_rig.belt_pin[b] != 0;
+        };
+        std::string names;
+        for (int h = 0; h < 2; ++h) {
+            for (int b : g_side_order[h]) {
+                if (b < 0 || b >= n || out[b] || g_chain_j[b] >= 0 || !torso_held(b)) continue;
+                for (int c : subtree(bones, n, b))
+                    if (c >= 0 && c < n) out[c] = 1;
+                uintptr_t np = 0;
+                char s[48] = {};
+                if (rd(bones + b * 0x110, &np) && np)
+                    for (int k = 0; k < 47; ++k)
+                        if (!rd(np + k, &s[k]) || !s[k]) break;
+                names += std::string(names.empty() ? "" : ", ") + (s[0] ? s : "?") + " (" + std::to_string(b) + ")";
+            }
+            std::vector<int> kept;
+            for (int b : g_side_order[h])
+                if (b >= 0 && b < n && !out[b]) kept.push_back(b);
+            g_side_order[h].swap(kept);
+        }
+        log::info("[body] VrikAnim: left with the torso (the belt's bones under the legs): %s", names.empty() ? "none" : names.c_str());
+    }
+    g_map_ok = g_chain[0][0] >= 0 && g_chain[1][0] >= 0 && g_chain[0][2] >= 0 && g_chain[1][2] >= 0 && g_chain[0][3] >= 0 && g_chain[1][3] >= 0 &&
+               g_rig.local16.size() >= static_cast<size_t>(n) * 16 && g_rig.grot.size() >= static_cast<size_t>(n) * 9 && !g_rig.parent.empty();
+    log::info("[body] VrikAnim: the rig mapped (%d bones; legs %d/%d bones under the hips): %s", n, static_cast<int>(g_side_order[0].size()),
+              static_cast<int>(g_side_order[1].size()), g_map_ok ? "ready" : "NOT ready (no bind locals or no leg chain)");
+    return g_map_ok;
+}
+void quat_mat(const float* q, float* R) {
+    const float x = q[0], y = q[1], z = q[2], w = q[3];
+    R[0] = 1 - 2 * (y * y + z * z), R[1] = 2 * (x * y - z * w), R[2] = 2 * (x * z + y * w);
+    R[3] = 2 * (x * y + z * w), R[4] = 1 - 2 * (x * x + z * z), R[5] = 2 * (y * z - x * w);
+    R[6] = 2 * (x * z - y * w), R[7] = 2 * (y * z + x * w), R[8] = 1 - 2 * (x * x + y * y);
+}
+void add_clip(int ci, float ph, float w, float acc[2][6][4]) {
+    if (ci < 0 || w <= 0.0f) return;
+    const Clip& c = g_clips[static_cast<size_t>(ci)];
+    if (c.frames <= 0) return;
+    float f = c.loop ? ph * c.frames : ph * static_cast<float>(c.frames - 1);
+    if (c.loop) f = std::fmod(std::fmod(f, static_cast<float>(c.frames)) + c.frames, static_cast<float>(c.frames));
+    else f = std::fmin(std::fmax(f, 0.0f), static_cast<float>(c.frames - 1));
+    const int i0 = static_cast<int>(f);
+    const int i1 = c.loop ? (i0 + 1) % c.frames : std::min(i0 + 1, c.frames - 1);
+    const float t = f - static_cast<float>(i0);
+    for (size_t k = 0; k < c.tb.size(); ++k) {
+        for (int h = 0; h < 2; ++h)
+            for (int j = 0; j < 6; ++j) {
+                const int b = g_chain[h][j];
+                if (b < 0 || g_id_of_bone[b] != c.tb[k]) continue;
+                const float* a = &c.tq[k][static_cast<size_t>(i0) * 4];
+                const float* bq = &c.tq[k][static_cast<size_t>(i1) * 4];
+                const float sg = a[0] * bq[0] + a[1] * bq[1] + a[2] * bq[2] + a[3] * bq[3] < 0.0f ? -1.0f : 1.0f;
+                float q[4];
+                for (int e = 0; e < 4; ++e) q[e] = a[e] * (1.0f - t) + bq[e] * sg * t;
+                const float s2 = q[3] < 0.0f ? -w : w;
+                for (int e = 0; e < 4; ++e) acc[h][j][e] += q[e] * s2;
+            }
+    }
+    for (int h = 0; h < 2; ++h)
+        for (int j = 0; j < 6; ++j) {
+            const int b = g_chain[h][j];
+            if (b < 0) continue;
+            bool has = false;
+            for (int id : c.tb) has = has || id == g_id_of_bone[b];
+            if (!has) acc[h][j][3] += w;
+        }
+}
+void add_pose(int pi, float w, float acc[2][6][4]) {
+    if (pi < 0 || w <= 0.0f) return;
+    const Pose& ps = g_poses[static_cast<size_t>(pi)];
+    for (int h = 0; h < 2; ++h)
+        for (int j = 0; j < 6; ++j) {
+            const int b = g_chain[h][j];
+            if (b < 0) continue;
+            bool has = false;
+            for (size_t k = 0; k < ps.tb.size(); ++k) {
+                if (ps.tb[k] != g_id_of_bone[b]) continue;
+                const float* q = &ps.q[k * 4];
+                const float s2 = q[3] < 0.0f ? -w : w;
+                for (int e = 0; e < 4; ++e) acc[h][j][e] += q[e] * s2;
+                has = true;
+            }
+            if (!has) acc[h][j][3] += w;
+        }
+}
+std::atomic<int> g_kick_req{0};
+int g_kick_kind = 0;
+double g_kick_t0 = 0.0;
+bool g_kick_hit_sent = false;
+float g_shift[3] = {}, g_shift_want[3] = {};
+float g_kick_fw[3] = {0.0f, 0.0f, -1.0f}, g_kick_rt[3] = {1.0f, 0.0f, 0.0f};
+void kick_solve(bool stomp, bool air, float t, float acc[2][6][4], float yaw = 0.0f, float pitch = 0.0f) {
+    LegSolve::Keys k = LegSolve::KeysAt(stomp, air, t);
+    const float ca = std::cos(yaw), sa = std::sin(yaw), cb = std::cos(pitch), sb = std::sin(pitch);
+    auto turn_y = [&](float* v) {
+        const float x = v[0], z = v[2];
+        v[0] = x * ca + z * sa;
+        v[2] = -x * sa + z * ca;
+    };
+    if (yaw != 0.0f) {
+        turn_y(k.pole);
+        turn_y(k.shift);
+    }
+    for (int h = 0; h < 2; ++h) {
+        if (h == 0 && air) continue;
+        LegSolve::Bind b;
+        for (int j = 0; j < 6; ++j) {
+            const int x = g_chain[h][j] >= 0 ? g_chain[h][j] : g_chain[h][3];
+            std::memcpy(b.G[j], &g_rig.grot[static_cast<size_t>(x) * 9], sizeof(b.G[j]));
+        }
+        std::memcpy(b.hip, &g_rig.jbind[static_cast<size_t>(g_chain[h][0]) * 3], 12);
+        std::memcpy(b.knee, &g_rig.jbind[static_cast<size_t>(g_chain[h][2]) * 3], 12);
+        std::memcpy(b.ankle, &g_rig.jbind[static_cast<size_t>(g_chain[h][3]) * 3], 12);
+        float target[3], got[3], q[6][4];
+        for (int i = 0; i < 3; ++i) target[i] = b.ankle[i] + (h ? k.ankle[i] : 0.0f);
+        if (h && (yaw != 0.0f || pitch != 0.0f)) {
+            float v[3];
+            for (int i = 0; i < 3; ++i) v[i] = target[i] - (b.hip[i] + k.shift[i]);
+            const float y = v[1], z = v[2];
+            v[1] = y * cb - z * sb;
+            v[2] = y * sb + z * cb;
+            turn_y(v);
+            for (int i = 0; i < 3; ++i) target[i] = b.hip[i] + k.shift[i] + v[i];
+        }
+        const float stand[3] = {0.0f, 0.2f, -1.0f};
+        LegSolve::Solve(b, k.shift, target, h ? k.pole : stand, h ? k.pitch : 0.0f, q, got);
+        std::memcpy(acc[h], q, sizeof(q));
+    }
+    std::memcpy(g_shift_want, k.shift, sizeof(g_shift_want));
+}
+std::atomic<uint64_t> g_kicks{0}, g_stomps{0}, g_kick_hits{0}, g_kick_missing{0}, g_kick_landed{0}, g_kick_dry{0};
+uint64_t g_kick_req_id = 0;
+double g_kick_req_ms = 0.0;
+constexpr float kKickHitPh = 24.0f / 62.0f, kStompHitPh = 26.0f / 74.0f;
+constexpr double kKickMs = 630.0, kStompMs = 750.0, kStompAirMs = 200.0, kStompAirMaxMs = 3000.0;
+strike::Kind kick_strike_kind(int kick_kind) {
+    return kick_kind == 1 ? strike::kKick : kick_kind == 2 ? strike::kAirKick : kick_kind == 4 ? strike::kAirStomp : strike::kStomp;
+}
+void kick_hit(int kick_kind) {
+    const bool stomp = kick_kind >= 3;
+    RdrvrActorState st{};
+    if (!api::actor_state(&st) || !st.valid || !st.actor || anchors::stand_down()) return;
+    if (strike::enabled()) {
+        const uint64_t req = strike::kick_hit(kick_strike_kind(kick_kind), st);
+        g_kick_req_id = req;
+        g_kick_req_ms = log::now_ms();
+        g_kick_hits.fetch_add(1, std::memory_order_relaxed);
+        log::info("[kick] the %s's hit sent by [Strike] (request %llu), heading %.1f", stomp ? "stomp" : "kick", static_cast<unsigned long long>(req),
+                  st.heading_deg);
+        return;
+    }
+    const float h = st.heading_deg * 0.0174532925f;
+    const float fwd[3] = {-std::sin(h), 0.0f, -std::cos(h)};
+    const float a0 = stomp ? 0.60f : 0.45f, y0 = stomp ? 0.60f : 0.85f, a1 = stomp ? 0.66f : 1.00f, y1 = stomp ? 0.02f : 1.15f;
+    RdrvrGunMeleeArgs a{};
+    for (int i = 0; i < 3; ++i) {
+        a.seg[0][0][i] = st.pos[i] + fwd[i] * a0 + (i == 1 ? y0 : 0.0f);
+        a.seg[0][1][i] = st.pos[i] + fwd[i] * a1 + (i == 1 ? y1 : 0.0f);
+        a.vel[0][i] = stomp ? fwd[i] * 1.0f + (i == 1 ? -6.0f : 0.0f) : fwd[i] * 6.0f + (i == 1 ? 1.0f : 0.0f);
+    }
+    a.guard = static_cast<uint64_t>(anchors::addr(anchors::Id::ScriptThreadCurrent));
+    a.actor = static_cast<uint32_t>(st.actor);
+    a.weapon = -1;
+    a.flags = 0;
+    a.radius_cm = stomp ? 120 : 150;
+    a.speed = 1.0f;
+    uint64_t args[12];
+    static_assert(sizeof(RdrvrGunMeleeArgs) <= sizeof(args), "the gun melee's args fit the request");
+    std::memcpy(args, &a, sizeof(a));
+    const uint64_t req = api::queue_op(RDRVR_NATIVE_GUN_MELEE, args, 12, nullptr);
+    g_kick_req_id = req;
+    g_kick_req_ms = log::now_ms();
+    g_kick_hits.fetch_add(1, std::memory_order_relaxed);
+    log::info("[kick] the %s's hit sent (request %llu): from (%.2f %.2f %.2f) to (%.2f %.2f %.2f), heading %.1f", stomp ? "stomp" : "kick",
+              static_cast<unsigned long long>(req), a.seg[0][0][0], a.seg[0][0][1], a.seg[0][0][2], a.seg[0][1][0], a.seg[0][1][1], a.seg[0][1][2],
+              st.heading_deg);
+}
+bool kick_frame(double now, float acc[2][6][4], const char** what) {
+    if (g_kick_req_id) {
+        RdrvrNativeResult r{};
+        if (api::wait_native(g_kick_req_id, &r, 0)) {
+            const unsigned outcome = static_cast<unsigned>(r.value >> 32) & 0xff, code = static_cast<unsigned>(r.value >> 40) & 0xff,
+                           actors = static_cast<unsigned>(r.value >> 48) & 0xff;
+            const bool hit = outcome == RDRVR_GUN_MELEE_HIT;
+            if (hit && code == RDRVR_MELEE_HIT_OK) g_kick_landed.fetch_add(1, std::memory_order_relaxed);
+            if (hit && code == RDRVR_MELEE_HIT_DRY) g_kick_dry.fetch_add(1, std::memory_order_relaxed);
+            log::info("[kick] the hit's answer: %s (outcome %u, code %u: 0 made, 1 dry run, 5 victim, 6 blocked, 8 cooldown), victim %u, "
+                      "%u actor(s) in the sphere, the nearest a strike came to a bone %.2f m", hit ? "a bone entered" : "no bone entered", outcome, code,
+                      static_cast<unsigned>(r.value & 0xffffffffu), actors, r.vec[3]);
+            strike::kick_answer(kick_strike_kind(g_kick_kind), hit && code == RDRVR_MELEE_HIT_OK, static_cast<uint32_t>(r.value & 0xffffffffu));
+            g_kick_req_id = 0;
+        } else if (now - g_kick_req_ms > 500.0) {
+            api::cancel_op(g_kick_req_id);
+            log::info("[kick] the hit's request had no answer in 500 ms: dropped");
+            g_kick_req_id = 0;
+        }
+    }
+    if (const int r = g_kick_req.exchange(0)) {
+        if (g_kick_kind == 0) {
+            const bool air = fps_move::player_in_air() || fps_move::hop_busy();
+            g_kick_kind = r == 1 ? (air ? 2 : 1) : (air ? 4 : 3);
+            g_kick_t0 = now;
+            g_kick_hit_sent = false;
+            (r == 1 ? g_kicks : g_stomps).fetch_add(1, std::memory_order_relaxed);
+            log::info("[kick] %s%s", air ? "air " : "", r == 1 ? "kick" : "stomp");
+            strike::kick_begin(kick_strike_kind(g_kick_kind), now);
+        }
+    }
+    if (g_kick_kind == 0) return false;
+    const double t = now - g_kick_t0;
+    strike::kick_tick(kick_strike_kind(g_kick_kind), t);
+    int clip = -1;
+    float ph = 0.0f, hit_ph = 2.0f;
+    switch (g_kick_kind) {
+        case 1:
+        case 2:
+            clip = g_kick_kind == 1 ? c_kick_g : c_kick_a;
+            ph = static_cast<float>(t / kKickMs);
+            hit_ph = kKickHitPh;
+            break;
+        case 3:
+            clip = c_stomp_g;
+            ph = static_cast<float>(t / kStompMs);
+            hit_ph = kStompHitPh;
+            break;
+        default:
+            clip = c_stomp_a;
+            ph = static_cast<float>(std::fmin(1.0, t / kStompAirMs));
+            if (t >= kStompAirMs && (!fps_move::player_in_air() || t > kStompAirMaxMs)) {
+                g_kick_kind = 3;
+                g_kick_t0 = now - (20.0 / 74.0) * kStompMs;
+                log::info("[kick] the air stomp landed after %.0f ms: the ground stomp from its frame 20", t);
+                return kick_frame(now, acc, what);
+            }
+            break;
+    }
+    if (clip < 0) {
+        g_kick_missing.fetch_add(1, std::memory_order_relaxed);
+        log::warn("[kick] the clip for %d is not in RDRVR_body.bin (re-run body_json_to_bin.py on the kit's rdrvr_body.json)", g_kick_kind);
+        g_kick_kind = 0;
+        strike::kick_end();
+        return false;
+    }
+    if (ph >= 1.0f) {
+        g_kick_kind = 0;
+        strike::kick_end();
+        return false;
+    }
+    if (!g_kick_hit_sent && ph >= hit_ph) {
+        g_kick_hit_sent = true;
+        kick_hit(g_kick_kind);
+        for (int h = 0; h < 2; ++h) controllers::pulse(h, g_kick_kind >= 3 ? 0.9f : 0.6f, g_kick_kind >= 3 ? 90 : 60);
+    }
+    const bool air = g_kick_kind == 2 || g_kick_kind == 4;
+    if (air) add_clip(clip, ph, 1.0f, acc);
+    float kyaw = 0.0f, kpitch = 0.0f;
+    if (g_kick_kind <= 2) strike::kick_aim(g_kick_fw, g_kick_rt, &kyaw, &kpitch);
+    kick_solve(g_kick_kind >= 3, air, static_cast<float>((g_kick_kind == 4 ? std::fmin(t, kStompAirMs) : t) / 1000.0), acc, kyaw, kpitch);
+    *what = g_kick_kind == 1 ? "kick" : g_kick_kind == 2 ? "air kick" : g_kick_kind == 3 ? "stomp" : "air stomp";
+    return true;
+}
+void update(const float* s, int n, double now) {
+    if (!g_on.load(std::memory_order_relaxed)) {
+        g_out_ok = false;
+        return;
+    }
+    if (!g_tried) load();
+    if (!g_loaded) return;
+    if (g_map_gen != g_rig_gen.load(std::memory_order_relaxed) && !map_rig()) return;
+    if (!g_map_ok) return;
+    if (g_last_ms > 0.0 && now - g_last_ms < 4.0) return;
+    const float dt = g_last_ms > 0.0 ? static_cast<float>(std::fmin(0.1, std::fmax(0.0, (now - g_last_ms) / 1000.0))) : 0.0f;
+    g_last_ms = now;
+    g_updates.fetch_add(1, std::memory_order_relaxed);
+    {
+        constexpr uint32_t kSeated = RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING | RDRVR_ACTOR_VEHICLE | RDRVR_ACTOR_PASSENGER;
+        const bool seated = (g_actor_flags.load(std::memory_order_relaxed) & kSeated) != 0;
+        static bool s_seated = false;
+        if (seated != s_seated) {
+            s_seated = seated;
+            log::info("[body] VrikAnim: %s", seated ? "riding or seated: the legs left to the game" : "off the saddle or seat: the clips again");
+        }
+        if (seated) {
+            std::lock_guard out_lock(g_out_mutex);
+            g_out_ok = false;
+            std::lock_guard lock(g_desc_mutex);
+            std::snprintf(g_desc, sizeof(g_desc), "riding or seated: the legs are the game's");
+            return;
+        }
+    }
+    const int pel = g_rig.parent[g_chain[0][0]];
+    if (pel < 0 || pel >= n) return;
+    const float* M = s + pel * 12;
+    float fw[3] = {-M[2], -M[6], -M[10]}, rt[3] = {M[0], M[4], M[8]};
+    const float fl = std::sqrt(fw[0] * fw[0] + fw[2] * fw[2]), rl = std::sqrt(rt[0] * rt[0] + rt[2] * rt[2]);
+    float vx = 0.0f, vz = 0.0f;
+    fps_move::move_velocity(&vx, &vz, now);
+    float speed = std::sqrt(vx * vx + vz * vz), ang = 0.0f;
+    if (g_force.load(std::memory_order_relaxed)) {
+        speed = g_force_speed.load(std::memory_order_relaxed);
+        ang = std::fmod(std::fmod(g_force_dir.load(std::memory_order_relaxed), 360.0f) + 360.0f, 360.0f);
+    } else if (fl > 1e-3f && rl > 1e-3f && speed > 0.05f) {
+        const float vf = (vx * fw[0] + vz * fw[2]) / fl, vr = (vx * rt[0] + vz * rt[2]) / rl;
+        ang = std::atan2(vr, vf) * 57.2957795f;
+        if (ang < 0.0f) ang += 360.0f;
+    }
+    float jp[3];
+    if (fps_move::player_place(jp)) {
+        static double s_y_ms = 0.0;
+        if (!g_have_y) g_last_y = jp[1], s_y_ms = now, g_have_y = true;
+        else if (now - s_y_ms >= 30.0) {
+            const float w = static_cast<float>((now - s_y_ms) / 1000.0);
+            g_vy += ((jp[1] - g_last_y) / w - g_vy) * std::fmin(1.0f, w * 12.0f);
+            g_last_y = jp[1], s_y_ms = now;
+        }
+    }
+    if (fl > 1e-3f && rl > 1e-3f) {
+        g_kick_fw[0] = fw[0] / fl, g_kick_fw[1] = 0.0f, g_kick_fw[2] = fw[2] / fl;
+        g_kick_rt[0] = rt[0] / rl, g_kick_rt[1] = 0.0f, g_kick_rt[2] = rt[2] / rl;
+    }
+    float acc[2][6][4] = {};
+    const char* what = "";
+    bool kicking = false;
+    g_shift_want[0] = g_shift_want[1] = g_shift_want[2] = 0.0f;
+    int mph = 0;
+    float mpr = 0.0f;
+    if (climb::mantle_state(&mph, &mpr) && (mph == 1 ? c_mup : c_mover) >= 0) {
+        add_clip(mph == 1 ? c_mup : c_mover, mpr, 1.0f, acc);
+        what = mph == 1 ? "mantle up" : "mantle over";
+    } else if (kick_frame(now, acc, &what)) {
+        kicking = true;
+    } else if (fps_move::climbing(now) && p_hang >= 0) {
+        add_pose(p_hang, 1.0f, acc);
+        what = "climb hang";
+    } else if (fps_move::hop_busy() && p_apex >= 0) {
+        add_pose(g_vy > 1.5f ? p_rise : g_vy < -1.5f ? p_fall : p_apex, 1.0f, acc);
+        what = g_vy > 1.5f ? "air rise" : g_vy < -1.5f ? "air fall" : "air apex";
+    } else if (fps_move::player_in_air() && g_vy < -3.0f && p_fall >= 0) {
+        add_pose(p_fall, 1.0f, acc);
+        what = "air fall";
+    } else if (fps_move::player_in_air()) {
+        static bool s_logged = false;
+        if (!s_logged) {
+            s_logged = true;
+            log::info("[body] VrikAnim: in the air by the game's own motion (a mount, a vault): the legs left to the game (logged once)");
+        }
+        std::lock_guard out_lock(g_out_mutex);
+        g_out_ok = false;
+        std::lock_guard lock(g_desc_mutex);
+        std::snprintf(g_desc, sizeof(g_desc), "in the air by the game's own motion: the legs are the game's");
+        return;
+    } else {
+        const int d0 = static_cast<int>(ang / 45.0f) % 8, d1 = (d0 + 1) % 8;
+        const float wd = (ang - d0 * 45.0f) / 45.0f;
+        int lo[2] = {-1, -1}, hi[2] = {-1, -1};
+        float ws = 0.0f, idle_w = 0.0f;
+        const int* A = c_walk_slow;
+        const int* B = c_walk_slow;
+        if (speed < 1.0f) {
+            ws = 0.0f, idle_w = 1.0f - std::fmin(1.0f, speed / 1.0f);
+        } else if (speed < 1.53f) {
+            A = c_walk_slow, B = c_walk, ws = (speed - 1.0f) / 0.53f;
+        } else if (speed < 3.65f) {
+            A = c_walk, B = c_run, ws = (speed - 1.53f) / (3.65f - 1.53f);
+        } else {
+            A = c_run, B = c_run, ws = 0.0f;
+        }
+        lo[0] = A[d0], lo[1] = A[d1], hi[0] = B[d0], hi[1] = B[d1];
+        const float gw = 1.0f - idle_w;
+        const float w4[4] = {gw * (1 - ws) * (1 - wd), gw * (1 - ws) * wd, gw * ws * (1 - wd), gw * ws * wd};
+        const int c4[4] = {lo[0], lo[1], hi[0], hi[1]};
+        float stride = 0.0f, sw = 0.0f;
+        for (int i = 0; i < 4; ++i)
+            if (c4[i] >= 0 && w4[i] > 0.0f) stride += g_clips[static_cast<size_t>(c4[i])].stride * w4[i], sw += w4[i];
+        stride = sw > 0.0f ? stride / sw : 1.0f;
+        float spw = 0.0f;
+        if (speed > 3.65f && c_sprint >= 0 && (ang < 30.0f || ang > 330.0f)) spw = std::fmin(1.0f, (speed - 3.65f) / (5.8f - 3.65f));
+        if (speed > 0.05f && stride > 0.05f) g_phase = std::fmod(g_phase + dt * speed / stride, 1.0f);
+        g_idle_phase = std::fmod(g_idle_phase + dt / 4.0f, 1.0f);
+        for (int i = 0; i < 4; ++i) add_clip(c4[i], g_phase, w4[i] * (1.0f - spw), acc);
+        add_clip(c_sprint, g_phase, gw * spw, acc);
+        add_clip(c_idle, g_idle_phase, idle_w, acc);
+        what = idle_w > 0.99f ? "idle" : speed < 1.53f ? "walk" : speed < 3.65f ? "walk-run" : spw > 0.0f ? "run-sprint" : "run";
+    }
+    std::lock_guard out_lock(g_out_mutex);
+    const float k = dt > 0.0f ? 1.0f - std::exp(-dt * (kicking ? 80.0f : 14.0f)) : 1.0f;
+    for (int i = 0; i < 3; ++i) g_shift[i] += (g_shift_want[i] - g_shift[i]) * (g_out_ok ? k : 1.0f);
+    for (int h = 0; h < 2; ++h)
+        for (int j = 0; j < 6; ++j) {
+            float* a = acc[h][j];
+            float l = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2] + a[3] * a[3]);
+            if (!(l > 1e-6f)) a[0] = a[1] = a[2] = 0.0f, a[3] = 1.0f, l = 1.0f;
+            for (int e = 0; e < 4; ++e) a[e] /= l;
+            float* o = g_out[h][j];
+            if (!g_out_ok) {
+                std::memcpy(o, a, 16);
+                continue;
+            }
+            const float sg = o[0] * a[0] + o[1] * a[1] + o[2] * a[2] + o[3] * a[3] < 0.0f ? -1.0f : 1.0f;
+            for (int e = 0; e < 4; ++e) o[e] += (a[e] * sg - o[e]) * k;
+            const float ol = std::sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2] + o[3] * o[3]);
+            for (int e = 0; e < 4; ++e) o[e] /= ol > 1e-6f ? ol : 1.0f;
+        }
+    g_out_ok = true;
+    static const char* s_last_what = "";
+    static double s_last_log = 0.0;
+    const bool gait_now = std::strncmp(what, "walk", 4) == 0 || std::strncmp(what, "run", 3) == 0 || std::strcmp(what, "idle") == 0;
+    const bool gait_was = std::strncmp(s_last_what, "walk", 4) == 0 || std::strncmp(s_last_what, "run", 3) == 0 || std::strcmp(s_last_what, "idle") == 0;
+    const float pel_h = fl > 1e-3f ? std::atan2(-fw[0], -fw[2]) * 57.2957795f : 0.0f;
+    const float mov_h = speed > 0.05f ? std::atan2(-vx, -vz) * 57.2957795f : 0.0f;
+    const float tor_h = pose::torso_heading_deg();
+    if (std::strcmp(what, s_last_what) != 0 && !(gait_now && gait_was && now - s_last_log < 1000.0)) {
+        log::info("[body] VrikAnim: %s (speed %.2f m/s, direction %.0f deg, vertical %.2f m/s; headings: pelvis %.0f, torso %.0f, move %.0f)", what, speed,
+                  ang, g_vy, pel_h, tor_h, mov_h);
+        s_last_what = what, s_last_log = now;
+    }
+    std::lock_guard lock(g_desc_mutex);
+    std::snprintf(g_desc, sizeof(g_desc), "%s: speed %.2f m/s, direction %.0f deg, vertical %.2f m/s, phase %.2f; headings pelvis %.0f torso %.0f move %.0f",
+                  what, speed, ang, g_vy, g_phase, pel_h, tor_h, mov_h);
+}
+void apply(float* s, int n) {
+    float q[2][6][4], shift[3];
+    {
+        std::lock_guard out_lock(g_out_mutex);
+        if (!g_out_ok || !g_map_ok || g_rig.count != static_cast<int>(g_id_of_bone.size())) return;
+        std::memcpy(q, g_out, sizeof(q));
+        std::memcpy(shift, g_shift, sizeof(shift));
+    }
+    static thread_local std::vector<Fr> wold, wnew;
+    static thread_local std::vector<uint8_t> done;
+    wold.resize(n), wnew.resize(n), done.assign(n, 0);
+    auto drawn = [&](int b, Fr& o) {
+        const float* m = s + b * 12;
+        const float M[9] = {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]};
+        mul3(M, &g_rig.grot[static_cast<size_t>(b) * 9], o.R);
+        const float* j = &g_rig.jbind[static_cast<size_t>(b) * 3];
+        for (int k = 0; k < 3; ++k) o.p[k] = M[k * 3] * j[0] + M[k * 3 + 1] * j[1] + M[k * 3 + 2] * j[2] + m[k * 4 + 3];
+    };
+    auto compose = [](const Fr& a, const Fr& b, Fr& o) {
+        mul3(a.R, b.R, o.R);
+        for (int k = 0; k < 3; ++k) o.p[k] = a.R[k * 3] * b.p[0] + a.R[k * 3 + 1] * b.p[1] + a.R[k * 3 + 2] * b.p[2] + a.p[k];
+    };
+    auto local_of = [&](const Fr& par, const Fr& ch, Fr& o) {
+        float Rt[9] = {par.R[0], par.R[3], par.R[6], par.R[1], par.R[4], par.R[7], par.R[2], par.R[5], par.R[8]};
+        mul3(Rt, ch.R, o.R);
+        float d[3] = {ch.p[0] - par.p[0], ch.p[1] - par.p[1], ch.p[2] - par.p[2]};
+        for (int k = 0; k < 3; ++k) o.p[k] = Rt[k * 3] * d[0] + Rt[k * 3 + 1] * d[1] + Rt[k * 3 + 2] * d[2];
+    };
+    for (int h = 0; h < 2; ++h) {
+        const int hip = g_chain[h][0];
+        if (hip < 0 || hip >= n) continue;
+        const int pel = g_rig.parent[hip];
+        if (pel < 0 || pel >= n) continue;
+        drawn(pel, wold[pel]);
+        for (int b : g_side_order[h])
+            if (b >= 0 && b < n) drawn(b, wold[b]);
+        for (int b : g_side_order[h]) {
+            if (b < 0 || b >= n) continue;
+            const int p = g_rig.parent[b];
+            if (p < 0 || p >= n) continue;
+            const Fr& wp = p == pel ? wold[pel] : (done[p] ? wnew[p] : wold[p]);
+            Fr L;
+            const int j = g_chain_j[b];
+            if (j >= 0) {
+                const float* l = &g_rig.local16[static_cast<size_t>(b) * 16];
+                float rl[9], Rq[9];
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c) rl[r * 3 + c] = l[c * 4 + r];
+                quat_mat(q[h][j], Rq);
+                mul3(rl, Rq, L.R);
+                for (int k = 0; k < 3; ++k) L.p[k] = l[12 + k];
+                if (j == 0 && p == pel) {
+                    const float* G = &g_rig.grot[static_cast<size_t>(pel) * 9];
+                    for (int k = 0; k < 3; ++k) L.p[k] += G[k] * shift[0] + G[3 + k] * shift[1] + G[6 + k] * shift[2];
+                }
+            } else {
+                local_of(p == pel ? wold[pel] : wold[p], wold[b], L);
+            }
+            compose(wp, L, wnew[b]);
+            done[b] = 1;
+        }
+        for (int b : g_side_order[h]) {
+            if (b < 0 || b >= n || !done[b]) continue;
+            const float* G = &g_rig.grot[static_cast<size_t>(b) * 9];
+            const float Gt[9] = {G[0], G[3], G[6], G[1], G[4], G[7], G[2], G[5], G[8]};
+            float Mn[9];
+            mul3(wnew[b].R, Gt, Mn);
+            const float* j = &g_rig.jbind[static_cast<size_t>(b) * 3];
+            float* m = s + b * 12;
+            bool fin = true;
+            for (int k = 0; k < 9; ++k) fin = fin && std::isfinite(Mn[k]);
+            if (!fin) continue;
+            for (int r = 0; r < 3; ++r) {
+                m[r * 4 + 0] = Mn[r * 3 + 0], m[r * 4 + 1] = Mn[r * 3 + 1], m[r * 4 + 2] = Mn[r * 3 + 2];
+                m[r * 4 + 3] = wnew[b].p[r] - (Mn[r * 3] * j[0] + Mn[r * 3 + 1] * j[1] + Mn[r * 3 + 2] * j[2]);
+            }
+        }
+    }
+    g_applied.fetch_add(1, std::memory_order_relaxed);
+}
+std::string status() {
+    std::lock_guard lock(g_desc_mutex);
+    char b[480];
+    std::snprintf(b, sizeof(b), "VrikAnim %d (loaded %d, rig %s, updates %llu, applied %llu): %s", g_on.load() ? 1 : 0, g_loaded ? 1 : 0,
+                  g_map_ok ? "mapped" : "not mapped", static_cast<unsigned long long>(g_updates.load()), static_cast<unsigned long long>(g_applied.load()), g_desc);
+    return b;
+}
+std::atomic<uint64_t> g_touch_frames{0};
+bool apply_finger_quats(float* s, int n, int hand, const JohnHand::Quat* q, uint32_t skip_kit = 0) {
+    if (hand < 0 || hand > 1 || n <= 0 || !q) return false;
+    const size_t nn = static_cast<size_t>(n);
+    if (g_rig.grot.size() < nn * 9 || g_rig.local16.size() < nn * 16 || g_rig.jbind.size() < nn * 3 || g_rig.parent.size() < nn) return false;
+    auto drawn = [&](int b, Fr& o) {
+        const float* m = s + b * 12;
+        const float M[9] = {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]};
+        mul3(M, &g_rig.grot[static_cast<size_t>(b) * 9], o.R);
+        const float* j = &g_rig.jbind[static_cast<size_t>(b) * 3];
+        for (int k = 0; k < 3; ++k) o.p[k] = M[k * 3] * j[0] + M[k * 3 + 1] * j[1] + M[k * 3 + 2] * j[2] + m[k * 4 + 3];
+    };
+    Fr W[15];
+    bool ok[15] = {};
+    int done = 0;
+    for (int i = 0; i < 15; ++i) {
+        const int b = g_rig.finger[hand][i];
+        if (b < 0 || b >= n) continue;
+        const int p = g_rig.parent[static_cast<size_t>(b)];
+        if (p < 0 || p >= n) continue;
+        Fr wp;
+        int pi = -1;
+        for (int k = 0; k < 15; ++k)
+            if (ok[k] && g_rig.finger[hand][k] == p) pi = k;
+        if (pi >= 0) wp = W[pi];
+        else drawn(p, wp);
+        const int kj = i < 3 ? 12 + i : i - 3;
+        if ((skip_kit >> kj) & 1u) continue;
+        const float* l = &g_rig.local16[static_cast<size_t>(b) * 16];
+        float rl[9], Rq[9], LR[9];
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) rl[r * 3 + c] = l[c * 4 + r];
+        const float qa[4] = {q[kj].x, q[kj].y, q[kj].z, q[kj].w};
+        quat_mat(qa, Rq);
+        mul3(rl, Rq, LR);
+        mul3(wp.R, LR, W[i].R);
+        for (int k = 0; k < 3; ++k) W[i].p[k] = wp.R[k * 3] * l[12] + wp.R[k * 3 + 1] * l[13] + wp.R[k * 3 + 2] * l[14] + wp.p[k];
+        ok[i] = true;
+    }
+    for (int i = 0; i < 15; ++i) {
+        if (!ok[i]) continue;
+        const int b = g_rig.finger[hand][i];
+        const float* G = &g_rig.grot[static_cast<size_t>(b) * 9];
+        const float Gt[9] = {G[0], G[3], G[6], G[1], G[4], G[7], G[2], G[5], G[8]};
+        float SR[9];
+        mul3(W[i].R, Gt, SR);
+        const float* jb = &g_rig.jbind[static_cast<size_t>(b) * 3];
+        float* m = s + b * 12;
+        for (int a = 0; a < 3; ++a) {
+            for (int c = 0; c < 3; ++c) m[a * 4 + c] = SR[a * 3 + c];
+            m[a * 4 + 3] = W[i].p[a] - (SR[a * 3] * jb[0] + SR[a * 3 + 1] * jb[1] + SR[a * 3 + 2] * jb[2]);
+        }
+        ++done;
+    }
+    return done >= 10;
+}
+bool touch_fingers(float* s, int n, int hand, float trigger, float squeeze, float tt, float th) {
+    if (hand < 0 || hand > 1 || n <= 0) return false;
+    JohnHand::Quat q[JohnHand::kJointCount];
+    const JohnHand::Side side = hand ? JohnHand::kRight : JohnHand::kLeft;
+    if (tt >= 0.0f) {
+        JohnHand::Inputs in;
+        in.squeeze = squeeze;
+        in.trigger = trigger;
+        in.trigNear = in.trigTouch = tt;
+        in.thumbNear = in.thumbTouch = std::fmax(0.0f, th);
+        JohnHand::HandQuatsFromInputs(side, in, q);
+    } else {
+        JohnHand::HandQuatsFromTriggerGrip(side, trigger, squeeze, q);
+    }
+    return apply_finger_quats(s, n, hand, q);
+}
+bool chop_fingers(float* s, int n, int hand, float trigger, float squeeze, float level) {
+    if (hand < 0 || hand > 1 || n <= 0) return false;
+    const JohnHand::Side side = hand ? JohnHand::kRight : JohnHand::kLeft;
+    const JohnHand::HandDeg base = JohnHand::HandFromTriggerGrip(side, trigger, squeeze);
+    float g = (squeeze - 0.2f) / 0.6f;
+    g = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g;
+    g = g * g * (3.0f - 2.0f * g);
+    const JohnHand::HandDeg cf = JohnHand::ChopFist(g);
+    const float l = level < 0.0f ? 0.0f : level > 1.0f ? 1.0f : level;
+    JohnHand::HandDeg out;
+    for (int j = 0; j < JohnHand::kJointCount; ++j) {
+        const float tc = cf.j[j].curl, ts = cf.j[j].side;
+        out.j[j].curl = base.j[j].curl + (tc - base.j[j].curl) * l;
+        out.j[j].side = base.j[j].side + (ts - base.j[j].side) * l;
+    }
+    JohnHand::Quat q[JohnHand::kJointCount];
+    JohnHand::JointQuats(side, out, q);
+    return apply_finger_quats(s, n, hand, q);
+}
+bool drawn_wrist_row(const float* s, int n, int hand, double out[4][4]) {
+    if (hand < 0 || hand > 1 || n <= 0) return false;
+    const int b = g_rig.wrist[hand];
+    const size_t nn = static_cast<size_t>(n);
+    if (b < 0 || b >= n || g_rig.grot.size() < nn * 9 || g_rig.jbind.size() < nn * 3) return false;
+    const float* m = s + b * 12;
+    const float M[9] = {m[0], m[1], m[2], m[4], m[5], m[6], m[8], m[9], m[10]};
+    float R[9];
+    mul3(M, &g_rig.grot[static_cast<size_t>(b) * 9], R);
+    const float* j = &g_rig.jbind[static_cast<size_t>(b) * 3];
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k) out[r][k] = R[k * 3 + r];
+    for (int k = 0; k < 3; ++k) out[3][k] = M[k * 3] * j[0] + M[k * 3 + 1] * j[1] + M[k * 3 + 2] * j[2] + m[k * 4 + 3];
+    out[0][3] = out[1][3] = out[2][3] = 0.0;
+    out[3][3] = 1.0;
+    return true;
+}
+}
+
+std::atomic<bool> g_wrap_grips{true};
+std::atomic<uint64_t> g_wrap_frames{0}, g_wrap_misses{0};
+constexpr int kWrapPumpWeapon = 17;
+constexpr float kWrapPumpForward = 0.115f;
+struct WrapSlot {
+    bool ready = false;
+    bool failed = false;
+    float hold[3] = {};
+    float seat_off[3] = {};
+    JohnHand::Quat q[JohnHand::kJointCount];
+    double made_ms = 0.0;
+};
+struct WrapJob {
+    bool pending = false;
+    int weapon = -1;
+    float hold[3] = {}, off[3] = {};
+    double wig[4][4] = {};
+    int free_hand = -1;
+    uint64_t serial = 0;
+    bool sight = true;
+};
+struct FreeWrap {
+    uint64_t serial = 0;
+    int hand = -1, weapon = -1;
+    bool ready = false, failed = false;
+    float seat_off[3] = {};
+    JohnHand::Quat q[JohnHand::kJointCount];
+};
+FreeWrap g_free_wrap;
+std::mutex g_wrap_mx;
+std::condition_variable g_wrap_cv;
+WrapSlot g_wrap_slot[kGripW][2];
+WrapJob g_wrap_job;
+bool g_wrap_busy = false;
+std::atomic<bool> g_wrap_thread_on{false};
+std::atomic<uint64_t> g_wrap_jobs{0}, g_wrap_fail{0};
+std::atomic<double> g_wrap_ms_last{0.0}, g_wrap_ms_max{0.0};
+float g_hold_raw[kGripW][3] = {}, g_hold_off[kGripW][3] = {};
+bool g_hold_seen[kGripW] = {};
+bool near3(const float* a, const float* b, float d) {
+    const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return x * x + y * y + z * z < d * d;
+}
+std::atomic<bool> g_wrap_thumb_fwd{true};
+std::atomic<float> g_thumb_max_down{12.0f};
+std::atomic<uint64_t> g_sight_thumbs{0}, g_sight_least{0}, g_sight_fingers{0};
+bool gun_section(const JohnContact::PrismSet& ps, double z, float* x0, float* x1, float* y0, float* y1) {
+    bool any = false;
+    float a = 1e9f, b = -1e9f, c = 1e9f, d = -1e9f;
+    for (int i = 0; i < ps.count; ++i) {
+        const JohnContact::Prism& pr = ps.prisms[i];
+        if (z < pr.z0 || z > pr.z1) continue;
+        for (int k = 0; k < pr.n; ++k) {
+            a = std::fmin(a, pr.xy[2 * k]);
+            b = std::fmax(b, pr.xy[2 * k]);
+            c = std::fmin(c, pr.xy[2 * k + 1]);
+            d = std::fmax(d, pr.xy[2 * k + 1]);
+        }
+        any = true;
+    }
+    if (any) {
+        *x0 = a;
+        *x1 = b;
+        *y0 = c;
+        *y1 = d;
+    }
+    return any;
+}
+JohnHand::Quat scale_turn(const JohnHand::Quat& q, float k) {
+    const float s = std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z);
+    if (s < 1e-7f) return q;
+    const float half = std::atan2(s, q.w) * k, sn = std::sin(half) / s;
+    JohnHand::Quat o;
+    o.x = q.x * sn;
+    o.y = q.y * sn;
+    o.z = q.z * sn;
+    o.w = std::cos(half);
+    return o;
+}
+struct SightClear {
+    int thumb = 0;
+    float side = 0.0f, t = 0.0f, clearance = 0.0f, off_deg = 0.0f, pitch_deg = 0.0f;
+    float open[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+};
+SightClear sight_clear(JohnHand::Side side, const double W[4][4], const char* tok, JohnHand::Quat q[JohnHand::kJointCount]) {
+    SightClear sc;
+    JohnContact::PrismSet ps{};
+    if (!JohnGrab::GunPrisms(tok, &ps) || ps.count <= 0) return sc;
+    double a[JohnHand::kJointCount][3], b[JohnHand::kJointCount][3], r[JohnHand::kJointCount];
+    float x0, x1, y0, y1;
+    float open[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    for (int f = 0; f < 4; ++f) {
+        JohnHand::Quat base[3];
+        for (int k = 0; k < 3; ++k) base[k] = q[f * 3 + k];
+        for (int step = 0; step < 10; ++step) {
+            open[f] = 1.0f - 0.1f * step;
+            for (int k = 0; k < 3; ++k) q[f * 3 + k] = scale_turn(base[k], open[f]);
+            JohnContact::HandCapsules(side, W, q, a, b, r);
+            const int j = f * 3 + 2;
+            bool over = false;
+            for (const double* p : {a[j], b[j]})
+                if (gun_section(ps, p[2], &x0, &x1, &y0, &y1) && p[1] > y1 - 0.003) over = true;
+            if (!over) break;
+        }
+    }
+    float best_cost = 1e9f, best_pen = -1e9f;
+    JohnHand::Quat keep_q[3] = {q[12], q[13], q[14]}, pen_q[3] = {q[12], q[13], q[14]};
+    SightClear pen;
+    for (int si = 0; si < 11; ++si) {
+        const float sd = -60.0f + 10.0f * si;
+        for (int ti = 0; ti < 9; ++ti) {
+            const float t = -0.6f + 0.1f * ti;
+            JohnHand::HandDeg d;
+            for (int k = 0; k < 3; ++k) d.j[12 + k].curl = static_cast<float>(t * JohnContact::ClosedDeg(side, 12 + k));
+            d.j[12].side = sd;
+            JohnHand::Quat tq[JohnHand::kJointCount];
+            JohnHand::JointQuats(side, d, tq);
+            for (int k = 12; k < 15; ++k) q[k] = tq[k];
+            JohnContact::HandCapsules(side, W, q, a, b, r);
+            double c = 1e9;
+            for (int j = 13; j < 15; ++j)
+                for (int i = 0; i < 7; ++i) {
+                    const double u = i / 6.0, p[3] = {a[j][0] + (b[j][0] - a[j][0]) * u, a[j][1] + (b[j][1] - a[j][1]) * u, a[j][2] + (b[j][2] - a[j][2]) * u};
+                    c = std::fmin(c, JohnContact::PrismSetSdf(p, &ps) - r[j]);
+                }
+            double dv[3] = {b[14][0] - a[13][0], b[14][1] - a[13][1], b[14][2] - a[13][2]};
+            const double dl = std::sqrt(dv[0] * dv[0] + dv[1] * dv[1] + dv[2] * dv[2]);
+            if (dl < 1e-6) continue;
+            for (double& v : dv) v /= dl;
+            const double h = std::sqrt(dv[0] * dv[0] + dv[2] * dv[2]);
+            const double fwd = h > 1e-6 ? -dv[2] / h : -1.0;
+            bool low = true;
+            for (const double* p : {a[14], b[14]})
+                if (gun_section(ps, p[2], &x0, &x1, &y0, &y1) && p[1] > y0 + 0.5 * (y1 - y0)) low = false;
+            if (!low || fwd < 0.85) continue;
+            const double pitch = std::asin(std::fmax(-1.0, std::fmin(1.0, dv[1])));
+            const float cost = static_cast<float>(pitch >= -g_thumb_max_down.load(std::memory_order_relaxed) * 0.0174532925
+                                                      ? std::fabs(pitch) + 0.5 * std::fabs(t + 0.3)
+                                                      : 10.0 + std::fabs(pitch));
+            SightClear here;
+            here.side = sd;
+            here.t = t;
+            here.clearance = static_cast<float>(c);
+            here.off_deg = static_cast<float>(std::acos(std::fmin(1.0, fwd)) * 57.29578);
+            here.pitch_deg = static_cast<float>(std::asin(std::fmax(-1.0, std::fmin(1.0, dv[1]))) * 57.29578);
+            if (c > 0.0 && cost < best_cost) {
+                best_cost = cost;
+                here.thumb = 1;
+                sc = here;
+                for (int k = 0; k < 3; ++k) keep_q[k] = q[12 + k];
+            } else if (c <= 0.0 && c > best_pen) {
+                best_pen = static_cast<float>(c);
+                here.thumb = 2;
+                pen = here;
+                for (int k = 0; k < 3; ++k) pen_q[k] = q[12 + k];
+            }
+        }
+    }
+    if (sc.thumb == 0 && pen.thumb == 2) {
+        sc = pen;
+        for (int k = 0; k < 3; ++k) keep_q[k] = pen_q[k];
+    }
+    for (int k = 0; k < 3; ++k) q[12 + k] = keep_q[k];
+    std::memcpy(sc.open, open, sizeof(sc.open));
+    return sc;
+}
+WrapSlot* wrap_slot_for(int w, const float* hold) {
+    for (WrapSlot& s : g_wrap_slot[w])
+        if (s.ready && near3(s.hold, hold, 0.02f)) return &s;
+    return nullptr;
+}
+void wrap_worker() {
+    for (;;) {
+        WrapJob j;
+        {
+            std::unique_lock lk(g_wrap_mx);
+            g_wrap_cv.wait(lk, [] { return g_wrap_job.pending; });
+            j = g_wrap_job;
+            g_wrap_job.pending = false;
+            g_wrap_busy = true;
+        }
+        const char* tok = holster::weapon_token(j.weapon);
+        JohnHand::Quat q[JohnHand::kJointCount];
+        double seated[4][4];
+        const double t0 = log::now_ms();
+        const JohnHand::Side side = j.free_hand == 1 ? JohnHand::kRight : JohnHand::kLeft;
+        const bool ok = tok && *tok && JohnGrab::WrapGun(side, j.wig, tok, q, seated);
+        SightClear sight_res;
+        const bool sight = ok && g_wrap_thumb_fwd.load(std::memory_order_relaxed) && j.sight;
+        if (sight) {
+            sight_res = sight_clear(side, seated, tok, q);
+            if (sight_res.thumb == 1) g_sight_thumbs.fetch_add(1, std::memory_order_relaxed);
+            if (sight_res.thumb == 2) g_sight_least.fetch_add(1, std::memory_order_relaxed);
+            if (sight_res.open[0] < 1.0f || sight_res.open[1] < 1.0f || sight_res.open[2] < 1.0f || sight_res.open[3] < 1.0f)
+                g_sight_fingers.fetch_add(1, std::memory_order_relaxed);
+        }
+        const double dt = log::now_ms() - t0;
+        if (sight) {
+            static std::atomic<int> s_logged{0};
+            if (s_logged.fetch_add(1, std::memory_order_relaxed) < 60)
+                log::info("[body] wrap grips: the sight line kept clear (WrapThumb=forward) on the %s: the thumb %s (oppose %+.0f deg, %.1f of its "
+                          "close; %+.1f mm from the gun, %.0f deg off the barrel, pitch %+.0f deg); the fingers kept at %.1f %.1f %.1f %.1f of "
+                          "their wrap (index..pinky, 1 = as wrapped, less = opened below the gun's top)",
+                          tok ? tok : "?", sight_res.thumb == 1 ? "forward, clear of the gun" : sight_res.thumb == 2 ? "forward, the least inside (none clear)"
+                                                                                       : "as the kit wrapped it (no forward pose below the gun's middle)",
+                          sight_res.side, sight_res.t, sight_res.clearance * 1000.0f, sight_res.off_deg, sight_res.pitch_deg, sight_res.open[0], sight_res.open[1], sight_res.open[2], sight_res.open[3]);
+        }
+        g_wrap_ms_last = dt;
+        if (dt > g_wrap_ms_max.load()) g_wrap_ms_max = dt;
+        g_wrap_jobs.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard lk(g_wrap_mx);
+        g_wrap_busy = false;
+        if (j.free_hand >= 0) {
+            FreeWrap fw;
+            fw.serial = j.serial;
+            fw.hand = j.free_hand;
+            fw.weapon = j.weapon;
+            fw.ready = ok;
+            fw.failed = !ok;
+            if (ok) {
+                float l2 = 0.0f;
+                for (int k = 0; k < 3; ++k) {
+                    fw.seat_off[k] = static_cast<float>(seated[3][k] - j.wig[3][k]);
+                    l2 += fw.seat_off[k] * fw.seat_off[k];
+                }
+                if (l2 > 0.06f * 0.06f) {
+                    const float sc = 0.06f / std::sqrt(l2);
+                    for (int k = 0; k < 3; ++k) fw.seat_off[k] *= sc;
+                }
+                std::memcpy(fw.q, q, sizeof(fw.q));
+            } else {
+                g_wrap_fail.fetch_add(1, std::memory_order_relaxed);
+            }
+            g_free_wrap = fw;
+            log::info("[body] wrap grips: the glued %s hand on the %s %s in %.1f ms, seat offset (%.3f %.3f %.3f) m; the wrist at (%.3f %.3f %.3f) "
+                      "in the gun's frame",
+                      j.free_hand ? "right" : "left", tok ? tok : "?", ok ? "wrapped" : "found nothing in reach (the game's fingers kept)", dt,
+                      fw.seat_off[0], fw.seat_off[1], fw.seat_off[2], j.wig[3][0], j.wig[3][1], j.wig[3][2]);
+            continue;
+        }
+        if (!ok) {
+            if (g_wrap_fail.fetch_add(1, std::memory_order_relaxed) < 30)
+                log::info("[body] wrap grips: %s's front hold found nothing in reach in %.1f ms (the wrist at (%.3f %.3f %.3f) in the gun's "
+                          "frame): its old fingers kept", tok ? tok : "?", dt, j.wig[3][0], j.wig[3][1], j.wig[3][2]);
+            WrapSlot* a = &g_wrap_slot[j.weapon][0];
+            WrapSlot* b = &g_wrap_slot[j.weapon][1];
+            WrapSlot* f = !a->ready ? a : !b->ready ? b : (a->made_ms <= b->made_ms ? a : b);
+            *f = WrapSlot{};
+            f->failed = true;
+            f->made_ms = log::now_ms();
+            std::memcpy(f->hold, j.hold, sizeof(f->hold));
+            continue;
+        }
+        WrapSlot* s = nullptr;
+        for (WrapSlot& c : g_wrap_slot[j.weapon])
+            if (c.ready && near3(c.hold, j.hold, 0.02f)) s = &c;
+        if (!s) {
+            WrapSlot* a = &g_wrap_slot[j.weapon][0];
+            WrapSlot* b = &g_wrap_slot[j.weapon][1];
+            s = !a->ready ? a : !b->ready ? b : (a->made_ms <= b->made_ms ? a : b);
+        }
+        s->ready = true;
+        s->failed = false;
+        s->made_ms = log::now_ms();
+        std::memcpy(s->hold, j.hold, sizeof(s->hold));
+        std::memcpy(s->q, q, sizeof(s->q));
+        float l2 = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            s->seat_off[k] = j.off[k] + static_cast<float>(seated[3][k] - j.wig[3][k]);
+            l2 += s->seat_off[k] * s->seat_off[k];
+        }
+        if (l2 > 0.06f * 0.06f) {
+            const float sc = 0.06f / std::sqrt(l2);
+            for (int k = 0; k < 3; ++k) s->seat_off[k] *= sc;
+        }
+        log::info("[body] wrap grips: %s's front hold wrapped in %.1f ms, seat offset (%.3f %.3f %.3f) m", tok, dt, s->seat_off[0],
+                  s->seat_off[1], s->seat_off[2]);
+    }
+}
+void wrap_hold(int w, float* p, float slide) {
+    if (w < 0 || w >= kGripW) return;
+    if (w == kWrapPumpWeapon) p[2] -= kWrapPumpForward;
+    std::memcpy(g_hold_raw[w], p, sizeof(g_hold_raw[w]));
+    g_hold_raw[w][2] -= slide;
+    float off[3] = {0.0f, 0.0f, 0.0f};
+    {
+        std::lock_guard lk(g_wrap_mx);
+        if (const WrapSlot* s = wrap_slot_for(w, g_hold_raw[w])) std::memcpy(off, s->seat_off, sizeof(off));
+    }
+    static double s_ms[kGripW] = {};
+    const double now = log::now_ms();
+    const float a = g_hold_seen[w] && now - s_ms[w] < 500.0 ? 1.0f - std::exp(-static_cast<float>(now - s_ms[w]) / 35.0f) : 1.0f;
+    s_ms[w] = now;
+    for (int k = 0; k < 3; ++k) off[k] = g_hold_off[w][k] + (off[k] - g_hold_off[w][k]) * a;
+    std::memcpy(g_hold_off[w], off, sizeof(off));
+    g_hold_seen[w] = true;
+    for (int k = 0; k < 3; ++k) p[k] += off[k];
+}
+bool wrap_front(float* s, int n, int weapon, const float* G, const float* o_world, const float* set_off, bool arrived) {
+    if (weapon < 0 || weapon >= kGripW || !g_hold_seen[weapon]) return false;
+    float o[3] = {0.0f, 0.0f, 0.0f};
+    if (G && o_world && set_off)
+        for (int k = 0; k < 3; ++k) o[k] = o_world[k] - set_off[k];
+    const char* tok = holster::weapon_token(weapon);
+    if (!tok || !*tok) return false;
+    JohnHand::Quat q[JohnHand::kJointCount];
+    {
+        std::lock_guard lk(g_wrap_mx);
+        if (const WrapSlot* sl = wrap_slot_for(weapon, g_hold_raw[weapon])) {
+            std::memcpy(q, sl->q, sizeof(q));
+        } else if (!G || !o_world || !set_off) {
+            return false;
+        } else {
+            bool failed_lately = false;
+            for (const WrapSlot& c : g_wrap_slot[weapon])
+                if (c.failed && near3(c.hold, g_hold_raw[weapon], 0.02f) && log::now_ms() - c.made_ms < 5000.0) failed_lately = true;
+            if (failed_lately || !arrived) return false;
+            if (!g_wrap_job.pending && !g_wrap_busy) {
+                JohnContact::PrismSet ps{};
+                if (!JohnGrab::GunPrisms(tok, &ps) || ps.count <= 0) {
+                    g_wrap_misses.fetch_add(1, std::memory_order_relaxed);
+                    return false;
+                }
+                double w[4][4];
+                if (!va::drawn_wrist_row(s, n, 0, w)) return false;
+                WrapJob& j = g_wrap_job;
+                for (int r = 0; r < 3; ++r)
+                    for (int k = 0; k < 3; ++k) j.wig[r][k] = G[0 * 3 + k] * w[r][0] + G[1 * 3 + k] * w[r][1] + G[2 * 3 + k] * w[r][2];
+                for (int k = 0; k < 3; ++k)
+                    j.wig[3][k] = G[0 * 3 + k] * (w[3][0] - o[0]) + G[1 * 3 + k] * (w[3][1] - o[1]) + G[2 * 3 + k] * (w[3][2] - o[2]);
+                j.wig[0][3] = j.wig[1][3] = j.wig[2][3] = 0.0;
+                j.wig[3][3] = 1.0;
+                j.weapon = weapon;
+                j.free_hand = -1;
+                j.sight = true;
+                j.serial = 0;
+                std::memcpy(j.hold, g_hold_raw[weapon], sizeof(j.hold));
+                std::memcpy(j.off, g_hold_off[weapon], sizeof(j.off));
+                j.pending = true;
+                g_wrap_cv.notify_one();
+                if (!g_wrap_thread_on.exchange(true)) std::thread(wrap_worker).detach();
+            }
+            return false;
+        }
+    }
+    return va::apply_finger_quats(s, n, 0, q);
+}
+
+struct FreeHold {
+    uint64_t serial = 0;
+    bool ok = false;
+    int weapon = -1, hand = -1;
+    float p[3] = {};
+    float O[9] = {};
+    float seat[3] = {};
+    double seat_ms = 0.0, made_ms = 0.0;
+    bool top = false;
+};
+FreeHold g_free;
+std::atomic<uint64_t> g_free_caps{0}, g_free_wrap_frames{0};
+std::atomic<bool> g_glue_under{true};
+std::atomic<float> g_glue_yaw{30.0f}, g_glue_roll{25.0f}, g_glue_side{0.018f};
+std::atomic<uint64_t> g_glue_unders{0};
+std::atomic<bool> g_top_free{true};
+std::atomic<uint64_t> g_top_grabs{0};
+std::atomic<float> g_top_down_deg{35.0f};
+std::atomic<uint64_t> g_cap_serial{0};
+std::atomic<int> g_cap_hand{-1};
+std::atomic<bool> g_cap_top{false};
+std::mutex g_cpose_mu;
+float g_cpose[16] = {};
+double g_cpose_ms = -1.0;
+bool glue_under(int hand, int weapon, bool mir, const float* B, float* p, float* O, float* zc_out) {
+    const char* tok = holster::weapon_token(weapon);
+    JohnContact::PrismSet ps{};
+    if (!tok || !*tok || !JohnGrab::GunPrisms(tok, &ps) || ps.count <= 0) return false;
+    float fo[3];
+    for (int k = 0; k < 3; ++k) fo[k] = O[k * 3] * B[0] + O[k * 3 + 1] * B[3] + O[k * 3 + 2] * B[6];
+    const float zc = p[2] + 0.037f * fo[2];
+    float x0, x1, y0, y1;
+    if (zc >= 0.0f || !gun_section(ps, zc, &x0, &x1, &y0, &y1)) return false;
+    const float sx = hand == 0 ? 1.0f : -1.0f;
+    const float ya = g_glue_yaw.load(std::memory_order_relaxed) * 0.0174532925f, ro = g_glue_roll.load(std::memory_order_relaxed) * 0.0174532925f;
+    const float P[3] = {sx * std::sin(ro), std::cos(ro), 0.0f};
+    float F[3] = {sx * std::cos(ya), 0.0f, -std::sin(ya)};
+    const float dp = F[0] * P[0] + F[1] * P[1] + F[2] * P[2];
+    for (int k = 0; k < 3; ++k) F[k] -= dp * P[k];
+    norm(F);
+    float T[3];
+    cross(F, P, T);
+    float On[9];
+    for (int k = 0; k < 3; ++k)
+        for (int j = 0; j < 3; ++j) On[k * 3 + j] = F[k] * B[j * 3] + P[k] * B[j * 3 + 1] + T[k] * B[j * 3 + 2];
+    float r0[3], r1[3] = {-F[0], -F[1], -F[2]}, r2[3];
+    for (int k = 0; k < 3; ++k) r0[k] = hand == 0 ? P[k] : -P[k];
+    cross(r0, r1, r2);
+    static const float kPalmMid[2][3] = {{0.00975f, -0.03691f, 0.00665f}, {-0.00988f, -0.03665f, 0.00431f}};
+    const float* pc = kPalmMid[hand == 0 ? 0 : 1];
+    const float xl = mir ? -x1 : x0, xr = mir ? -x0 : x1, side = g_glue_side.load(std::memory_order_relaxed);
+    const float c[3] = {hand == 0 ? xl - side : xr + side, y0 - 0.010f, zc};
+    float np[3], d2 = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        np[k] = c[k] - (pc[0] * r0[k] + pc[1] * r1[k] + pc[2] * r2[k]);
+        d2 += (np[k] - p[k]) * (np[k] - p[k]);
+    }
+    if (!std::isfinite(d2) || d2 > 0.25f * 0.25f) return false;
+    std::memcpy(p, np, sizeof(np));
+    std::memcpy(O, On, sizeof(On));
+    if (zc_out) *zc_out = zc;
+    return true;
+}
+void free_seat(float* out, bool advance) {
+    if (!advance) {
+        for (int k = 0; k < 3; ++k) out[k] = g_free.p[k] + g_free.seat[k];
+        return;
+    }
+    float target[3] = {0.0f, 0.0f, 0.0f};
+    {
+        std::lock_guard lk(g_wrap_mx);
+        if (g_free_wrap.ready && g_free_wrap.serial == g_free.serial && g_free_wrap.hand == g_free.hand)
+            std::memcpy(target, g_free_wrap.seat_off, sizeof(target));
+    }
+    const double now = log::now_ms();
+    const float a = g_free.seat_ms > 0.0 && now - g_free.seat_ms < 500.0 ? 1.0f - std::exp(-static_cast<float>(now - g_free.seat_ms) / 35.0f) : 1.0f;
+    g_free.seat_ms = now;
+    for (int k = 0; k < 3; ++k) {
+        g_free.seat[k] += (target[k] - g_free.seat[k]) * a;
+        out[k] = g_free.p[k] + g_free.seat[k];
+    }
+}
+bool free_wrap(float* s, int n, int hand, int weapon, const float* G, const float* o_world, const float* set_off, bool arrived) {
+    if (!g_free.ok || g_free.hand != hand || g_free.weapon != weapon || hand < 0 || hand > 1) return false;
+    float o[3] = {0.0f, 0.0f, 0.0f};
+    if (G && o_world && set_off)
+        for (int k = 0; k < 3; ++k) o[k] = o_world[k] - set_off[k];
+    const char* tok = holster::weapon_token(weapon);
+    if (!tok || !*tok) return false;
+    JohnHand::Quat q[JohnHand::kJointCount];
+    {
+        std::lock_guard lk(g_wrap_mx);
+        const FreeWrap& fw = g_free_wrap;
+        if (fw.serial == g_free.serial && fw.hand == hand && fw.weapon == weapon) {
+            if (!fw.ready) return false;
+            std::memcpy(q, fw.q, sizeof(q));
+        } else {
+            const bool queued = g_wrap_job.pending && g_wrap_job.free_hand == hand && g_wrap_job.serial == g_free.serial;
+            if (!G || !o_world || !set_off || !arrived || queued || g_wrap_busy || g_wrap_job.pending) return false;
+            JohnContact::PrismSet ps{};
+            if (!JohnGrab::GunPrisms(tok, &ps) || ps.count <= 0) {
+                g_wrap_misses.fetch_add(1, std::memory_order_relaxed);
+                return false;
+            }
+            double w[4][4];
+            if (!va::drawn_wrist_row(s, n, hand, w)) return false;
+            WrapJob& j = g_wrap_job;
+            for (int r = 0; r < 3; ++r)
+                for (int k = 0; k < 3; ++k) j.wig[r][k] = G[0 * 3 + k] * w[r][0] + G[1 * 3 + k] * w[r][1] + G[2 * 3 + k] * w[r][2];
+            for (int k = 0; k < 3; ++k)
+                j.wig[3][k] = G[0 * 3 + k] * (w[3][0] - o[0]) + G[1 * 3 + k] * (w[3][1] - o[1]) + G[2 * 3 + k] * (w[3][2] - o[2]);
+            j.wig[0][3] = j.wig[1][3] = j.wig[2][3] = 0.0;
+            j.wig[3][3] = 1.0;
+            for (int k = 0; k < 3; ++k) j.wig[3][k] -= g_free.seat[k];
+            j.weapon = weapon;
+            j.free_hand = hand;
+            j.sight = !g_free.top;
+            j.serial = g_free.serial;
+            j.pending = true;
+            g_wrap_cv.notify_one();
+            if (!g_wrap_thread_on.exchange(true)) std::thread(wrap_worker).detach();
+            return false;
+        }
+    }
+    if (!va::apply_finger_quats(s, n, hand, q)) return false;
+    g_free_wrap_frames.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+std::atomic<bool> g_finger_contact{true};
+std::atomic<uint64_t> g_contact_runs{0}, g_contact_frames{0}, g_contact_posts{0}, g_contact_stale{0};
+std::atomic<float> g_contact_us_max{0.0f};
+constexpr double kContactNear = 0.20;
+constexpr double kContactKeep = 0.02;
+struct ContactCache {
+    bool ok = false;
+    bool asked = false;
+    int weapon = -1;
+    double wig[4][4] = {};
+    JohnHand::HandDeg target{};
+    JohnHand::Quat q[JohnHand::kJointCount];
+};
+ContactCache g_contact[2];
+struct ContactJob {
+    uint64_t seq = 0;
+    int weapon = -1;
+    double wig[4][4] = {};
+    JohnHand::HandDeg target{};
+};
+struct ContactDone {
+    uint64_t seq = 0;
+    int weapon = -1;
+    bool touched = false;
+    double wig[4][4] = {};
+    JohnHand::Quat q[JohnHand::kJointCount];
+};
+std::mutex g_cw_mu;
+std::condition_variable g_cw_cv;
+ContactJob g_cw_job[2];
+ContactDone g_cw_done[2];
+uint64_t g_cw_taken[2] = {0, 0};
+uint64_t g_cw_seq = 0;
+std::atomic<bool> g_cw_on{false};
+void contact_worker() {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    for (;;) {
+        ContactJob job;
+        int h = 0;
+        {
+            std::unique_lock lk(g_cw_mu);
+            g_cw_cv.wait(lk, [] { return g_cw_job[0].seq > g_cw_taken[0] || g_cw_job[1].seq > g_cw_taken[1]; });
+            const bool p0 = g_cw_job[0].seq > g_cw_taken[0], p1 = g_cw_job[1].seq > g_cw_taken[1];
+            h = p0 && p1 ? (g_cw_job[0].seq < g_cw_job[1].seq ? 0 : 1) : p0 ? 0 : 1;
+            job = g_cw_job[h];
+            g_cw_taken[h] = job.seq;
+        }
+        const char* tok = holster::weapon_token(job.weapon);
+        JohnContact::PrismSet ps{};
+        if (!tok || !*tok || !JohnGrab::GunPrisms(tok, &ps) || ps.count <= 0) continue;
+        LARGE_INTEGER q0, q1, qf;
+        QueryPerformanceCounter(&q0);
+        const JohnHand::Side side = h ? JohnHand::kRight : JohnHand::kLeft;
+        JohnHand::HandDeg out{};
+        int st[JohnHand::kJointCount] = {};
+        JohnContact::CloseHandSoft(side, job.wig, JohnContact::PrismSetSdf, &ps, job.target, out, st);
+        bool touched = false;
+        int stops = 0;
+        for (int j = 0; j < JohnHand::kJointCount; ++j)
+            if (st[j] == JohnContact::kContact || st[j] == JohnContact::kBlocked) touched = true, ++stops;
+        JohnHand::Quat q[JohnHand::kJointCount];
+        JohnHand::JointQuats(side, out, q);
+        QueryPerformanceCounter(&q1);
+        QueryPerformanceFrequency(&qf);
+        {
+            std::lock_guard lk(g_cw_mu);
+            ContactDone& d = g_cw_done[h];
+            d.seq = job.seq;
+            d.weapon = job.weapon;
+            d.touched = touched;
+            std::memcpy(d.wig, job.wig, sizeof(d.wig));
+            std::memcpy(d.q, q, sizeof(d.q));
+        }
+        const float us = qf.QuadPart > 0 ? static_cast<float>(static_cast<double>(q1.QuadPart - q0.QuadPart) * 1e6 / static_cast<double>(qf.QuadPart)) : 0.0f;
+        if (us > g_contact_us_max.load(std::memory_order_relaxed)) g_contact_us_max.store(us, std::memory_order_relaxed);
+        const uint64_t runs = g_contact_runs.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (runs % 3000 == 0)
+            log::info("[body] finger contact: %llu closings on the worker (%llu asked, %llu frames drawn touching, %llu results too far behind "
+                      "the hand), the slowest %.0f us", static_cast<unsigned long long>(runs),
+                      static_cast<unsigned long long>(g_contact_posts.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(g_contact_frames.load(std::memory_order_relaxed)),
+                      static_cast<unsigned long long>(g_contact_stale.load(std::memory_order_relaxed)), g_contact_us_max.load(std::memory_order_relaxed));
+        static int s_logged = 0;
+        if (touched && s_logged < 8) {
+            ++s_logged;
+            const double wp[3] = {job.wig[3][0], job.wig[3][1], job.wig[3][2]};
+            log::info("[body] finger contact: John's %s hand on the %s, %d finger joints stopped on its prisms (%.0f us on the worker; the wrist "
+                      "%.3f m off its surface)", h ? "right" : "left", tok, stops, us, JohnContact::PrismSetSdf(wp, &ps));
+        }
+    }
+}
+bool contact_fingers(float* s, int n, int hand, int weapon, const float* G, const float* o_world, const float* set_off,
+                     const JohnHand::HandDeg& target, bool compute) {
+    if (hand < 0 || hand > 1) return false;
+    ContactCache& cc = g_contact[hand];
+    if (!compute) return cc.ok && va::apply_finger_quats(s, n, hand, cc.q);
+    cc.ok = false;
+    if (!G || !o_world || !set_off) return false;
+    const char* tok = holster::weapon_token(weapon);
+    JohnContact::PrismSet ps{};
+    if (!tok || !*tok || !JohnGrab::GunPrisms(tok, &ps) || ps.count <= 0) return false;
+    double w[4][4];
+    if (!va::drawn_wrist_row(s, n, hand, w)) return false;
+    const double o[3] = {static_cast<double>(o_world[0]) - set_off[0], static_cast<double>(o_world[1]) - set_off[1],
+                         static_cast<double>(o_world[2]) - set_off[2]};
+    double wig[4][4];
+    for (int r = 0; r < 3; ++r)
+        for (int k = 0; k < 3; ++k) wig[r][k] = G[0 * 3 + k] * w[r][0] + G[1 * 3 + k] * w[r][1] + G[2 * 3 + k] * w[r][2];
+    for (int k = 0; k < 3; ++k) wig[3][k] = G[0 * 3 + k] * (w[3][0] - o[0]) + G[1 * 3 + k] * (w[3][1] - o[1]) + G[2 * 3 + k] * (w[3][2] - o[2]);
+    wig[0][3] = wig[1][3] = wig[2][3] = 0.0;
+    wig[3][3] = 1.0;
+    const double wp[3] = {wig[3][0], wig[3][1], wig[3][2]};
+    if (!(JohnContact::PrismSetSdf(wp, &ps) < kContactNear)) {
+        cc.asked = false;
+        return false;
+    }
+    bool same = cc.asked && cc.weapon == weapon;
+    for (int r = 0; r < 4 && same; ++r)
+        for (int k = 0; k < 3 && same; ++k) same = std::fabs(wig[r][k] - cc.wig[r][k]) < (r == 3 ? 0.001 : 0.008);
+    for (int j = 0; j < JohnHand::kJointCount && same; ++j)
+        same = std::fabs(target.j[j].curl - cc.target.j[j].curl) < 0.5f && std::fabs(target.j[j].side - cc.target.j[j].side) < 0.5f;
+    ContactDone d;
+    {
+        std::lock_guard lk(g_cw_mu);
+        if (!same) {
+            ContactJob& jb = g_cw_job[hand];
+            jb.seq = ++g_cw_seq;
+            jb.weapon = weapon;
+            std::memcpy(jb.wig, wig, sizeof(jb.wig));
+            jb.target = target;
+        }
+        d = g_cw_done[hand];
+    }
+    if (!same) {
+        cc.asked = true;
+        cc.weapon = weapon;
+        std::memcpy(cc.wig, wig, sizeof(wig));
+        cc.target = target;
+        g_contact_posts.fetch_add(1, std::memory_order_relaxed);
+        if (!g_cw_on.exchange(true)) {
+            std::thread(contact_worker).detach();
+            log::info("[body] finger contact: its worker thread started (the closing off the render thread)");
+        }
+        g_cw_cv.notify_one();
+    }
+    if (d.seq == 0 || d.weapon != weapon || !d.touched) return false;
+    bool near_now = true;
+    for (int r = 0; r < 4 && near_now; ++r)
+        for (int k = 0; k < 3 && near_now; ++k) near_now = std::fabs(wig[r][k] - d.wig[r][k]) < (r == 3 ? kContactKeep : 0.05);
+    if (!near_now) {
+        g_contact_stale.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    if (!va::apply_finger_quats(s, n, hand, d.q)) return false;
+    std::memcpy(cc.q, d.q, sizeof(cc.q));
+    cc.ok = true;
+    g_contact_frames.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+std::atomic<uint64_t> g_marble_frames{0};
+std::atomic<float> g_marble_motion{0.5f};
+std::atomic<float> g_marble_forward{0.0f};
+bool marble_hand(float* s, int n, int hand, const float* set_off, bool publish) {
+    int w = -1, rounds = 0;
+    float phase = 0.0f;
+    if (!round_draw::marble_state(hand, &w, &rounds, &phase) || rounds <= 0) return false;
+    const char* tok = holster::weapon_token(w);
+    if (!tok || !*tok) return false;
+    JohnHand::Quat q[JohnHand::kJointCount];
+    float xf[8][12];
+    const JohnHand::Side side = hand ? JohnHand::kRight : JohnHand::kLeft;
+    const int got = JohnGrab::AmmoHold(side, tok, rounds, phase, q, xf);
+    if (got <= 0) return false;
+    if (const float mm = g_marble_motion.load(std::memory_order_relaxed); phase > 0.0f && mm < 0.999f) {
+        JohnHand::Quat q0[JohnHand::kJointCount];
+        float xf0[8][12];
+        if (JohnGrab::AmmoHold(side, tok, rounds, 0.0f, q0, xf0) == got) {
+            for (int r = 0; r < got && r < 8; ++r)
+                for (int k = 9; k < 12; ++k) xf[r][k] = xf0[r][k] + (xf[r][k] - xf0[r][k]) * mm;
+            for (int j = 0; j < JohnHand::kJointCount; ++j) {
+                const JohnHand::Quat& a = q0[j];
+                JohnHand::Quat b = q[j];
+                if (a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0f) b.x = -b.x, b.y = -b.y, b.z = -b.z, b.w = -b.w;
+                JohnHand::Quat m{a.x + (b.x - a.x) * mm, a.y + (b.y - a.y) * mm, a.z + (b.z - a.z) * mm, a.w + (b.w - a.w) * mm};
+                const float l = std::sqrt(m.x * m.x + m.y * m.y + m.z * m.z + m.w * m.w);
+                if (l > 1e-6f) q[j] = JohnHand::Quat{m.x / l, m.y / l, m.z / l, m.w / l};
+            }
+        }
+    }
+    if (const float fw = g_marble_forward.load(std::memory_order_relaxed); fw != 0.0f) {
+        const float lx = hand ? 0.00327132f : -0.00327132f, ly = -0.999787f, lz = -0.0203716f;
+        for (int r = 0; r < got && r < 8; ++r) {
+            xf[r][9] += lx * fw;
+            xf[r][10] += ly * fw;
+            xf[r][11] += lz * fw;
+        }
+    }
+    double wr[4][4];
+    if (!va::drawn_wrist_row(s, n, hand, wr)) return false;
+    const int m = got < 8 ? got : 8;
+    float rows[8][12];
+    for (int r = 0; r < m; ++r) {
+        for (int a = 0; a < 3; ++a)
+            for (int k = 0; k < 3; ++k)
+                rows[r][a * 3 + k] = static_cast<float>(xf[r][a * 3 + 0] * wr[0][k] + xf[r][a * 3 + 1] * wr[1][k] + xf[r][a * 3 + 2] * wr[2][k]);
+        for (int k = 0; k < 3; ++k)
+            rows[r][9 + k] = static_cast<float>(wr[3][k] + xf[r][9] * wr[0][k] + xf[r][10] * wr[1][k] + xf[r][11] * wr[2][k]) +
+                             (set_off ? set_off[k] : 0.0f);
+    }
+    if (!va::apply_finger_quats(s, n, hand, q)) return false;
+    if (publish && set_off) {
+        round_draw::set_marble(hand, m, &rows[0][0]);
+        g_marble_frames.fetch_add(1, std::memory_order_relaxed);
+        static int s_logged = 0;
+        if (s_logged < 5) {
+            ++s_logged;
+            log::info("[round] marble stack: %d rounds of the %s in John's %s hand (phase %.2f), the first at (%.2f %.2f %.2f) world, the wrist "
+                      "at (%.2f %.2f %.2f) world", m, tok, hand ? "right" : "left", phase, rows[0][9], rows[0][10], rows[0][11],
+                      wr[3][0] + set_off[0], wr[3][1] + set_off[1], wr[3][2] + set_off[2]);
+        }
+    }
+    return true;
+}
+
+std::atomic<uint64_t> g_watch_hold_frames{0};
+bool watch_hand_pose(float* s, int n, int hand, const float* set_off, bool publish) {
+    JohnHand::Quat q[JohnHand::kJointCount];
+    float xf[12];
+    JohnGrab::WatchHold(hand ? JohnHand::kRight : JohnHand::kLeft, q, xf);
+    double wr[4][4];
+    if (!va::drawn_wrist_row(s, n, hand, wr)) return false;
+    float pose[12];
+    for (int a = 0; a < 3; ++a)
+        for (int k = 0; k < 3; ++k)
+            pose[a * 3 + k] = static_cast<float>(xf[a * 3 + 0] * wr[0][k] + xf[a * 3 + 1] * wr[1][k] + xf[a * 3 + 2] * wr[2][k]);
+    for (int k = 0; k < 3; ++k)
+        pose[9 + k] = static_cast<float>(wr[3][k] + xf[9] * wr[0][k] + xf[10] * wr[1][k] + xf[11] * wr[2][k]) + (set_off ? set_off[k] : 0.0f);
+    if (!va::apply_finger_quats(s, n, hand, q)) return false;
+    if (publish && set_off) {
+        watch::set_drawn_pose(hand, pose);
+        if (g_watch_hold_frames.fetch_add(1, std::memory_order_relaxed) < 3)
+            log::info("[watch] held in John's %s hand (WatchHold): the bow ring at (%.2f %.2f %.2f) world, the wrist at (%.2f %.2f %.2f)",
+                      hand ? "right" : "left", pose[9], pose[10], pose[11], wr[3][0] + set_off[0], wr[3][1] + set_off[1], wr[3][2] + set_off[2]);
+    }
+    return true;
+}
+
+std::atomic<bool> g_wrap_climb{true};
+std::atomic<uint64_t> g_climb_wrap_frames{0}, g_climb_wraps{0}, g_climb_wrap_fails{0};
+struct ClimbWrap {
+    double since = -1.0;
+    bool ok = false;
+    JohnHand::Quat q[JohnHand::kJointCount];
+};
+ClimbWrap g_climb_wrap[2];
+bool climb_wrap(float* s, int n, int hand, int ctrl, const float* set_off) {
+    if (!g_wrap_climb.load(std::memory_order_relaxed) || hand < 0 || hand > 1) return false;
+    climb::HoldSurface hs;
+    if (ctrl < 0 || ctrl > 1 || !climb::hold_surface(ctrl, &hs)) {
+        g_climb_wrap[hand].since = -1.0;
+        return false;
+    }
+    if (set_off)
+        for (int k = 0; k < 3; ++k) {
+            hs.point[k] -= set_off[k];
+            hs.from[k] -= set_off[k];
+        }
+    ClimbWrap& cw = g_climb_wrap[hand];
+    if (cw.since != hs.since && set_off) {
+        cw.since = hs.since;
+        cw.ok = false;
+        double w[4][4];
+        if (va::drawn_wrist_row(s, n, hand, w)) {
+            double nrm[3] = {0.0, 1.0, 0.0};
+            if (hs.from_ok) {
+                double l = 0.0;
+                for (int k = 0; k < 3; ++k) {
+                    nrm[k] = static_cast<double>(hs.from[k]) - hs.point[k];
+                    l += nrm[k] * nrm[k];
+                }
+                l = std::sqrt(l);
+                if (l > 1e-4) {
+                    for (double& v : nrm) v /= l;
+                } else {
+                    nrm[0] = 0.0, nrm[1] = 1.0, nrm[2] = 0.0;
+                }
+            }
+            double e[3] = {w[0][0], w[0][1], w[0][2]};
+            const double en = e[0] * nrm[0] + e[1] * nrm[1] + e[2] * nrm[2];
+            double el = 0.0;
+            for (int k = 0; k < 3; ++k) {
+                e[k] -= en * nrm[k];
+                el += e[k] * e[k];
+            }
+            el = std::sqrt(el);
+            if (el < 1e-4) {
+                e[0] = -nrm[1], e[1] = nrm[0], e[2] = 0.0;
+                el = std::sqrt(e[0] * e[0] + e[1] * e[1]);
+                if (el < 1e-4) e[0] = 1.0, e[1] = 0.0, e[2] = 0.0, el = 1.0;
+            }
+            for (double& v : e) v /= el;
+            constexpr double kR = 0.5;
+            double a[3], b[3];
+            for (int k = 0; k < 3; ++k) {
+                const double c = hs.point[k] - nrm[k] * kR;
+                a[k] = c - e[k] * 0.5;
+                b[k] = c + e[k] * 0.5;
+            }
+            cw.ok = JohnGrab::WrapCapsule(hand ? JohnHand::kRight : JohnHand::kLeft, w, a, b, kR, cw.q);
+            g_climb_wraps.fetch_add(1, std::memory_order_relaxed);
+            static int s_logged = 0;
+            if (s_logged < 10) {
+                ++s_logged;
+                const double up = (w[3][0] - hs.point[0]) * nrm[0] + (w[3][1] - hs.point[1]) * nrm[1] + (w[3][2] - hs.point[2]) * nrm[2];
+                const double dx = w[3][0] - hs.point[0], dy = w[3][1] - hs.point[1], dz = w[3][2] - hs.point[2];
+                log::info("[body] climb wrap: John's %s hand on a hold %s; the wrist %.3f m off the surface, %.3f m from the held point",
+                          hand ? "right" : "left", cw.ok ? "wrapped" : "found nothing in reach (the controller's fingers kept)", up,
+                          std::sqrt(dx * dx + dy * dy + dz * dz));
+            }
+            if (!cw.ok) g_climb_wrap_fails.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    if (!cw.ok) return false;
+    return va::apply_finger_quats(s, n, hand, cw.q);
+}
+
+std::atomic<bool> g_lean_on{false};
+std::atomic<float> g_lean_fwd{0.2f};
+std::atomic<int> g_lean_forced{0};
+std::atomic<float> g_lean_force[3] = {0.0f, 0.0f, 0.0f};
+std::atomic<uint64_t> g_lean_frames{0};
+std::atomic<float> g_lean_pub[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+struct LeanFrame {
+    uint64_t frame = ~0ull;
+    bool ok = false;
+    JohnLean::Pose P, N;
+    double warm[5] = {0, 0, 0, 0, 0};
+    bool warm_ok = false, n_ok = false;
+};
+LeanFrame g_lean;
+void limit_forward(float k, double* fwd, double* down) {
+    constexpr double kNeck = 0.58;
+    auto drop = [&](double f) {
+        const double x = std::fmin(std::fabs(f), kNeck * 0.95);
+        return kNeck - std::sqrt(kNeck * kNeck - x * x);
+    };
+    const double was = *fwd, now = was * std::fmin(1.0, std::fmax(0.0, static_cast<double>(k)));
+    *fwd = now;
+    *down = std::fmax(0.0, *down - (drop(was) - drop(now)));
+}
+const LeanFrame* lean_frame() {
+    if (g_lean.frame == g_body_frame) return g_lean.ok ? &g_lean : nullptr;
+    g_lean.frame = g_body_frame;
+    g_lean.ok = false;
+    const bool forced = g_lean_forced.load(std::memory_order_relaxed) != 0;
+    if (!forced && !g_lean_on.load(std::memory_order_relaxed)) return nullptr;
+    double side = 0.0, fwd = 0.0, down = 0.0;
+    if (forced) {
+        side = g_lean_force[0].load(), fwd = g_lean_force[1].load(), down = g_lean_force[2].load();
+    } else {
+        RdrvrActorState st{};
+        if (!api::actor_state(&st) || !st.valid || (st.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING))) return nullptr;
+        float no[3];
+        if (!camera_lever::room_neck_offset(no)) return nullptr;
+        const float ws = camera_lever::world_scale();
+        side = no[0] * ws, fwd = -no[2] * ws, down = -no[1] * ws;
+    }
+    if (!std::isfinite(side + fwd + down)) return nullptr;
+    if (fwd > 0.0) limit_forward(g_lean_fwd.load(std::memory_order_relaxed), &fwd, &down);
+    const JohnLean::Split sp = JohnLean::SplitHeadPose(side, fwd, down);
+    if (!forced && sp.crouch01 > 0.3) {
+        g_lean.warm_ok = false;
+        return nullptr;
+    }
+    if (!g_lean.n_ok) {
+        const double z[3] = {0.0, 0.0, 0.0};
+        JohnLean::Solve(z, 0.0, nullptr, JohnLean::Options{}, g_lean.N);
+        g_lean.n_ok = true;
+    }
+    JohnLean::Solve(sp.lean, 0.0, g_lean.warm_ok ? g_lean.warm : nullptr, JohnLean::Options{}, g_lean.P);
+    bool fin = true;
+    for (int i = 0; i < 5; ++i) fin = fin && std::isfinite(g_lean.P.u[i]);
+    if (!fin) {
+        g_lean.warm_ok = false;
+        return nullptr;
+    }
+    std::memcpy(g_lean.warm, g_lean.P.u, sizeof(g_lean.warm));
+    g_lean.warm_ok = true;
+    g_lean.ok = true;
+    g_lean_frames.fetch_add(1, std::memory_order_relaxed);
+    g_lean_pub[0] = static_cast<float>(sp.lean[0]), g_lean_pub[1] = static_cast<float>(sp.lean[1]), g_lean_pub[2] = static_cast<float>(sp.lean[2]);
+    g_lean_pub[3] = static_cast<float>(g_lean.P.headError);
+    return &g_lean;
+}
+
+std::vector<uint8_t> g_size_lower;
 void transform_set(float* s, int count, int slot, const Frame& f, const float* off) {
     const int n = count < g_rig.count ? count : g_rig.count;
     const float* r = s;  // the root bone: never changed, the reference
@@ -6654,11 +8493,53 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
             for (int b : g_rig.chain_set[0])
                 if (b < n) corr_apply(g_corr[b], rp, piv);
         }
+        bool lean_now = false;
+        if (const LeanFrame* lf = lean_frame()) {
+            lean_now = true;
+            const JohnLean::Pose& P = lf->P;
+            const JohnLean::Pose& N = lf->N;
+            const float dm[3] = {P.rootTranslation[0] - N.rootTranslation[0], P.rootTranslation[1] - N.rootTranslation[1],
+                                 P.rootTranslation[2] - N.rootTranslation[2]};
+            float tw[3];
+            for (int k = 0; k < 3; ++k) tw[k] = ro[k * 3] * dm[0] + ro[k * 3 + 1] * dm[1] + ro[k * 3 + 2] * dm[2];
+            for (int i = 0; i < 2; ++i)
+                for (int b : g_rig.lean_set[i])
+                    if (b < n)
+                        for (int k = 0; k < 3; ++k) g_corr[b].a[k] += tw[k];
+            float acc[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+            for (int i = 0; i < 5; ++i) {
+                const int b = g_rig.lean_b[i];
+                if (b < 0 || b >= n || static_cast<size_t>(b) * 9 + 8 >= g_rig.grot.size()) continue;
+                float roG[9], W[9], Wt[9], qn[4] = {N.rot[i].x, N.rot[i].y, N.rot[i].z, N.rot[i].w},
+                                           qp[4] = {P.rot[i].x, P.rot[i].y, P.rot[i].z, P.rot[i].w};
+                mul3(ro, &g_rig.grot[static_cast<size_t>(b) * 9], roG);
+                if (i >= 2) mul3(acc, roG, W);
+                else std::memcpy(W, roG, sizeof(W));
+                float RN[9], RP[9], RNt[9], D[9], WD[9], Rw[9];
+                va::quat_mat(qn, RN);
+                va::quat_mat(qp, RP);
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c) RNt[r * 3 + c] = RN[c * 3 + r], Wt[r * 3 + c] = W[c * 3 + r];
+                mul3(RNt, RP, D);
+                mul3(W, D, WD);
+                mul3(WD, Wt, Rw);
+                float pj[3], piv[3];
+                jdrawn(b, pj);
+                corr_point(g_corr[b], pj, piv);
+                for (int x : g_rig.lean_set[i])
+                    if (x < n) corr_apply(g_corr[x], Rw, piv);
+                if (i >= 1) {
+                    float a2[9];
+                    mul3(Rw, acc, a2);
+                    std::memcpy(acc, a2, sizeof(acc));
+                }
+            }
+        }
         // stage 2 ([Body] StillFeet): each leg carried with the pinned pelvis keeps the animation's own sway from the
         // hips, so standing the feet slid 25-96 mm (cycle r10d). A two-bone solve puts each foot back where the animation
         // planted it: the hip where the pinned pelvis carries it, the knee in the leg's own bend plane, the foot turned to
         // its animated orientation
-        if (f.still_feet)
+        if (f.still_feet || lean_now)
             for (int h = 0; h < 2; ++h) {
                 const int hj = g_rig.hipj[h], kj = g_rig.knee[h], fj = g_rig.foot[h];
                 if (hj < 0 || kj < 0 || fj < 0 || hj >= n || kj >= n || fj >= n || g_rig.leg_set[h][1].empty()) continue;
@@ -6853,6 +8734,105 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
         for (int k = 0; k < 3; ++k) d[k] = mr[k * 3 + 0] * f.shift_bind[0] + mr[k * 3 + 1] * f.shift_bind[1] + mr[k * 3 + 2] * f.shift_bind[2];
         for (int b = 1; b < n; ++b)
             for (int k = 0; k < 3; ++k) g_corr[b].a[k] += d[k];
+    }
+    const float sg = f.show == 0 ? g_size_body.load(std::memory_order_relaxed) : 1.0f;
+    const float ag = g_size_arm.load(std::memory_order_relaxed), al = g_size_len.load(std::memory_order_relaxed);
+    if ((sg != 1.0f || ag != 1.0f || al != 1.0f) && f.show != 2) {
+        auto joint = [&](int b, float* o) {
+            float j[3];
+            jdrawn(b, j);
+            corr_point(g_corr[b], j, o);
+        };
+        auto in_n = [&](int b) { return b > 0 && b < n; };
+        auto scale_k = [&](const float* u, float along, float across, float* K) {
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c) K[r * 3 + c] = (r == c ? across : 0.0f) + (along - across) * u[r] * u[c];
+        };
+        auto move_by = [&](int b, const float* K, const float* p, const float* at) {
+            float d[3] = {at[0] - p[0], at[1] - p[1], at[2] - p[2]};
+            for (int k = 0; k < 3; ++k) g_corr[b].a[k] += K[k * 3] * d[0] + K[k * 3 + 1] * d[1] + K[k * 3 + 2] * d[2] + p[k] - at[k];
+        };
+        static std::vector<uint8_t> kind;
+        kind.assign(n, 0);
+        for (int b : g_rig.attach)
+            if (in_n(b)) kind[b] = 1;
+        for (int h = 0; h < 2; ++h) {
+            for (int b : g_rig.arm_set[h])
+                if (in_n(b)) kind[b] = 2;
+            for (int b : g_rig.leg_set[h][0])
+                if (in_n(b) && kind[b] == 0) kind[b] = 2;
+            for (int b : g_rig.leg_set[h][1])
+                if (in_n(b)) kind[b] = 2;
+        }
+        for (int b : g_rig.head_set)
+            if (in_n(b)) kind[b] = 2;
+        const bool trunk = in_n(g_rig.arm[0]) && in_n(g_rig.arm[1]) && in_n(g_rig.hipj[0]) && in_n(g_rig.hipj[1]) && in_n(g_rig.chain[0]);
+        if (sg != 1.0f && trunk) {
+            float a0[3], a1[3], h0[3], h1[3], p[3], u[3], K[9];
+            joint(g_rig.arm[0], a0);
+            joint(g_rig.arm[1], a1);
+            joint(g_rig.hipj[0], h0);
+            joint(g_rig.hipj[1], h1);
+            for (int k = 0; k < 3; ++k) {
+                p[k] = 0.5f * (h0[k] + h1[k]);
+                u[k] = 0.5f * (a0[k] + a1[k]) - p[k];
+            }
+            norm(u);
+            static std::vector<float> share;
+            share.assign(n, 0.0f);
+            for (int b = 1; b < n; ++b) {
+                const int pa = b < static_cast<int>(g_rig.parent.size()) ? g_rig.parent[b] : -1;
+                share[b] = pa > 0 && pa < b ? share[pa] : 0.0f;
+                for (int c = 0; c < 4; ++c)
+                    if (b == g_rig.chain[c]) share[b] = c == 0 ? 0.2f : c == 1 ? 0.5f : c == 2 ? 0.85f : 1.0f;
+                if (g_rig.head > 0 && b < g_rig.head && b == g_rig.parent[g_rig.head]) share[b] *= 0.5f;
+            }
+            for (int b = 1; b < n; ++b) {
+                if (!(g_rig.pin[b] || kind[b] == 1) || kind[b] == 2 || share[b] <= 0.0f) continue;
+                float Kb[9];
+                scale_k(u, 1.0f, 1.0f + (sg - 1.0f) * share[b], Kb);
+                if (kind[b] == 1) {
+                    float at[3];
+                    joint(b, at);
+                    move_by(b, Kb, p, at);
+                } else {
+                    corr_apply(g_corr[b], Kb, p);
+                }
+            }
+            scale_k(u, 1.0f, sg, K);
+            for (int h = 0; h < 2; ++h)
+                for (int b : g_rig.arm_set[h])
+                    if (in_n(b)) move_by(b, K, p, h ? a1 : a0);
+        }
+        if (ag != 1.0f || al != 1.0f) {
+            for (int h = 0; h < 2; ++h) {
+                if (!in_n(g_rig.arm[h]) || !in_n(g_rig.elbow[h]) || !in_n(g_rig.wrist[h])) continue;
+                float S[3], E[3], W[3], K[9], u[3];
+                joint(g_rig.arm[h], S);
+                joint(g_rig.elbow[h], E);
+                for (int seg = 0; seg < 2; ++seg) {
+                    const float* p = seg ? E : S;
+                    if (seg) joint(g_rig.elbow[h], E), joint(g_rig.wrist[h], W);
+                    const float* q = seg ? W : E;
+                    const float len[3] = {q[0] - p[0], q[1] - p[1], q[2] - p[2]};
+                    for (int k = 0; k < 3; ++k) u[k] = len[k];
+                    norm(u);
+                    scale_k(u, al, ag, K);
+                    for (int b : g_rig.seg_def[h][seg])
+                        if (in_n(b)) corr_apply(g_corr[b], K, p);
+                    for (int b : g_rig.seg_att[h][seg])
+                        if (in_n(b)) {
+                            float at[3];
+                            joint(b, at);
+                            move_by(b, K, p, at);
+                        }
+                    for (int b : seg ? g_rig.wrist_set[h] : g_rig.elbow_set[h])
+                        if (in_n(b))
+                            for (int k = 0; k < 3; ++k) g_corr[b].a[k] += (al - 1.0f) * len[k];
+                }
+            }
+        }
+        if (slot == 0) g_size_draws.fetch_add(1, std::memory_order_relaxed);
     }
     // the transplant (left-handed, the gun drawn in John's left hand d while the game holds it in its right hand g):
     // hand g's IK turn on d's target (a rotation: the right hand's bind axes and palm sign on the left target, the gun
@@ -7492,6 +9472,67 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
                     // the grip moved by the offset: right (+x), up (+y), forward (-z); [Reload] PumpParts: back with the
                     // fore-end as drawn
                     float p[3] = {use->p[0] + f.fore_off[0], use->p[1] + f.fore_off[1], use->p[2] - f.fore_off[2] + (f.weapon == 17 ? kPumpSlide * f.pump : 0.0f)};
+                    if (g_wrap_grips.load(std::memory_order_relaxed) && !mir && f.weapon >= 0 && f.weapon < kGripW) {
+                        wrap_hold(f.weapon, p, f.weapon == 17 ? kPumpSlide * f.pump : 0.0f);
+                    }
+                    bool free_now = false;
+                    if (f.grab_any && f.weapon >= 0 && f.ik[fh]) {
+                        if (slot == 0 && (g_free.serial != f.grab_serial || g_free.weapon != f.weapon || g_free.hand != fh)) {
+                            float Tc[3], Mc[9];
+                            to_set(f.ik_t[fh], Tc, true);
+                            hand_turn(fh, f.ik_r[fh], Mc);
+                            FreeHold nf;
+                            nf.serial = f.grab_serial;
+                            nf.weapon = f.weapon;
+                            nf.hand = fh;
+                            const float dv[3] = {Tc[0] - gd_o[0], Tc[1] - gd_o[1], Tc[2] - gd_o[2]};
+                            for (int i = 0; i < 3; ++i) nf.p[i] = Gd[0 * 3 + i] * dv[0] + Gd[1 * 3 + i] * dv[1] + Gd[2 * 3 + i] * dv[2];
+                            for (int i = 0; i < 3; ++i)
+                                for (int j = 0; j < 3; ++j)
+                                    nf.O[i * 3 + j] = Gd[0 * 3 + i] * Mc[0 * 3 + j] + Gd[1 * 3 + i] * Mc[1 * 3 + j] + Gd[2 * 3 + i] * Mc[2 * 3 + j];
+                            nf.ok = std::isfinite(nf.p[0] + nf.p[1] + nf.p[2]) && std::fabs(nf.p[2]) < 1.5f;
+                            nf.made_ms = log::now_ms();
+                            const float took[3] = {nf.p[0], nf.p[1], nf.p[2]};
+                            float zc = 0.0f, Bf[9];
+                            bind_axes(fh, Bf);
+                            float palm_y = 0.0f;
+                            for (int j = 0; j < 3; ++j) palm_y += Mc[3 + j] * Bf[j * 3 + 1];
+                            const float tilt = std::asin(std::clamp(-palm_y, -1.0f, 1.0f)) * 57.29578f;
+                            nf.top = nf.ok && g_top_free.load(std::memory_order_relaxed) && tilt > g_top_down_deg.load(std::memory_order_relaxed);
+                            const bool under = nf.ok && !nf.top && f.long_gun && g_glue_under.load(std::memory_order_relaxed) &&
+                                               glue_under(fh, f.weapon, mir, Bf, nf.p, nf.O, &zc);
+                            g_free = nf;
+                            g_free_caps.fetch_add(1, std::memory_order_relaxed);
+                            g_cap_top.store(nf.top, std::memory_order_relaxed);
+                            g_cap_hand.store(fh, std::memory_order_relaxed);
+                            g_cap_serial.store(nf.serial, std::memory_order_release);
+                            log::info("[two] the front (%s) hand glued on the %s where it took hold: (%.3f %.3f %.3f) in the gun's frame, the palm "
+                                      "facing %+.0f deg below level%s",
+                                      fh ? "right" : "left", holster::weapon_token(f.weapon), took[0], took[1], took[2], tilt,
+                                      nf.ok ? "" : " (refused: out of reach)");
+                            if (nf.top) {
+                                g_top_grabs.fetch_add(1, std::memory_order_relaxed);
+                                log::info("[two] ... taken from the top, the palm down (%.0f deg below level, over TopGrabPalmDown %.0f): held where it "
+                                          "was taken, the fingers and thumb wrapped as they close (over the sights or not)", tilt, g_top_down_deg.load());
+                            }
+                            if (under) {
+                                g_glue_unders.fetch_add(1, std::memory_order_relaxed);
+                                log::info("[two] ... and moved under the gun (GlueUnder, yaw %.0f, roll %.0f, side %.3f): the palm under its belly %.3f m "
+                                          "ahead of the grip, beside its near edge; the wrist at (%.3f %.3f %.3f), %.0f mm from where it took hold",
+                                          g_glue_yaw.load(), g_glue_roll.load(), g_glue_side.load(), -zc, nf.p[0], nf.p[1], nf.p[2],
+                                          1000.0f * std::sqrt((nf.p[0] - took[0]) * (nf.p[0] - took[0]) + (nf.p[1] - took[1]) * (nf.p[1] - took[1]) +
+                                                              (nf.p[2] - took[2]) * (nf.p[2] - took[2])));
+                            }
+                        }
+                        free_now = g_free.ok && g_free.serial == f.grab_serial && g_free.weapon == f.weapon && g_free.hand == fh;
+                    }
+                    if (free_now) {
+                        float pf[3];
+                        free_seat(pf, slot == 0);
+                        if (f.weapon == 17 && g_free.p[2] < -0.20f) pf[2] += kPumpSlide * f.pump;
+                        for (int k = 0; k < 3; ++k) fore_p[k] = gd_o[k] + Gd[k * 3] * pf[0] + Gd[k * 3 + 1] * pf[1] + Gd[k * 3 + 2] * pf[2];
+                        mul3(Gd, g_free.O, fore_O);
+                    } else {
                     if (mir) p[0] = 2.0f * (hs->mo_ok ? hs->mo[0] : 0.0f) - p[0];  // across the gun's middle plane
                     for (int k = 0; k < 3; ++k) fore_p[k] = gd_o[k] + Gd[k * 3] * p[0] + Gd[k * 3 + 1] * p[1] + Gd[k * 3 + 2] * p[2];
                     mul3(Gd, use->O, fore_O);
@@ -7516,8 +9557,9 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
                         for (int k = 0; k < 3; ++k)
                             for (int j = 0; j < 3; ++j) fore_O[k * 3 + j] = fs[k] * B1[j * 3] + ps[k] * B1[j * 3 + 1] + ts[k] * B1[j * 3 + 2];
                     }
+                    }
                     fore_ok = true;
-                    snap_ok = f.snap && f.two_blend > 0.0f;
+                    snap_ok = (f.snap || free_now) && f.two_blend > 0.0f;
                     // [Reload] BarrelHandSnap: the grip point and the hand's turn carried through the barrels' turn as
                     // drawn (open_gun's Q_p: kBreakOpenDeg down about x at the hinge, by the drawn opening)
                     if (!mir && f.barrel_blend > 0.0f && (f.weapon == 15 || f.weapon == 16)) {
@@ -7606,6 +9648,18 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
             // [Hands] CarryByForegrip: the carrying hand at its learned hold, before and instead of the snap (the review:
             // in the put-away's first second the game's gun is still in hand and two-handed, its foregrip placed from this
             // very hand; snapped to it the hand would chase itself)
+            if (slot == 0) {
+                static uint64_t s_rh = 0;
+                int from = -1, to = -1;
+                const uint64_t rh = dual::carry_rehands(&from, &to);
+                if (rh != s_rh) {
+                    s_rh = rh;
+                    if (to >= 0 && to <= 1 && to != from && g_carry_rel_ok[to]) {
+                        g_carry_rel_ok[to] = false;
+                        ++g_carry_clears;
+                    }
+                }
+            }
             const bool carrying = h == f.carry_j && g_carry_rel_ok[h];
             if (h == fh && snap_ok && !carrying)  // the front hand onto the gun's grip, by the two-handed weight
                 for (int k = 0; k < 3; ++k) T[k] += (fore_p[k] - T[k]) * f.two_blend;
@@ -8121,7 +10175,22 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
         for (int i = 0; i < body::kHolsterBones; ++i) {
             const int hb = g_rig.holster[i];
             holster_ok[i] = hb >= 0 && hb < n;
-            if (!holster_ok[i]) continue;
+            if (!holster_ok[i]) {
+                static const int kHolsterPiece[body::kHolsterBones] = {0, 4, 2, 1, -1, -1, 3};
+                const int pc = kHolsterPiece[i], pv = g_rig.pelvis;
+                if (pc >= 0 && pv > 0 && pv < n) {
+                    const float* m = s + pv * 12;
+                    const float* dj = kDefPieceJoint[pc];
+                    float p[3];
+                    for (int r = 0; r < 3; ++r) p[r] = m[r * 4] * dj[0] + m[r * 4 + 1] * dj[1] + m[r * 4 + 2] * dj[2] + m[r * 4 + 3];
+                    corr_point(g_corr[pv], p, holster_pt[i]);
+                    holster_ok[i] = true;
+                    if (g_holster_synth.fetch_add(1, std::memory_order_relaxed) == 0)
+                        log::info("[body] this outfit lacks holster bone %d (holster %d, set of %d bones): its zone at the default "
+                                  "rig's joint on the pelvis, as the belt props (Legend of the West's knife, satchel, lasso)", hb, i, n);
+                }
+                continue;
+            }
             float j[3];
             jdrawn(hb, j);
             corr_point(g_corr[hb], j, holster_pt[i]);
@@ -8197,7 +10266,7 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
         float nm[9];
         mul3(c.A, mb, nm);
         const float* target = phc;
-        bool collapse = f.hide && g_rig.in_head[b];
+        bool collapse = f.hide && g_rig.in_head[b] && head_cut_here();
         // (the root, there for ClothFollows: collapsed only with CollapseRoot, as before; the review of 2a100d1)
         if (show && (b != 0 || f.collapse_root) && !(show == 1 ? g_rig.in_elbow[b] : g_rig.in_wrist[b])) {
             collapse = true;
@@ -8210,6 +10279,47 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
             m[k * 4 + 1] = nm[k * 3 + 1] * sc;
             m[k * 4 + 2] = nm[k * 3 + 2] * sc;
             m[k * 4 + 3] = collapse ? target[k] : c.A[k * 3] * t[0] + c.A[k * 3 + 1] * t[1] + c.A[k * 3 + 2] * t[2] + c.a[k];
+        }
+    }
+    if (g_vrik_anim.load(std::memory_order_relaxed) && !show) {
+        if (slot == 0) va::update(s, n, log::now_ms());
+        va::apply(s, n);
+    }
+    if (sg != 1.0f && !show) {
+        const float lg = 1.0f + 0.5f * (sg - 1.0f);
+        for (int h = 0; h < 2; ++h) {
+            const int hj = g_rig.hipj[h], kj = g_rig.knee[h], fj = g_rig.foot[h];
+            if (hj <= 0 || kj <= 0 || fj <= 0 || hj >= n || kj >= n || fj >= n) continue;
+            float H[3], Kn[3], F[3], K[2][9];
+            jdrawn(hj, H);
+            jdrawn(kj, Kn);
+            jdrawn(fj, F);
+            for (int g = 0; g < 2; ++g) {
+                float u[3];
+                for (int k = 0; k < 3; ++k) u[k] = g ? F[k] - Kn[k] : Kn[k] - H[k];
+                norm(u);
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c) K[g][r * 3 + c] = (r == c ? lg : 0.0f) + (1.0f - lg) * u[r] * u[c];
+            }
+            g_size_lower.assign(n, 0);
+            for (int b : g_rig.leg_set[h][1])
+                if (b < n) g_size_lower[b] = 1;
+            for (int b : g_rig.leg_set[h][2])
+                if (b < n) g_size_lower[b] = 2;
+            for (int b : g_rig.attach)
+                if (b < n) g_size_lower[b] = 2;
+            for (int b : g_rig.leg_set[h][0]) {
+                if (b <= 0 || b >= n || g_size_lower[b] == 2) continue;
+                const float* Kb = K[g_size_lower[b]];
+                const float* pv = g_size_lower[b] ? Kn : H;
+                float* m = s + b * 12;
+                float o[12];
+                for (int r = 0; r < 3; ++r) {
+                    for (int c = 0; c < 3; ++c) o[r * 4 + c] = Kb[r * 3] * m[c] + Kb[r * 3 + 1] * m[4 + c] + Kb[r * 3 + 2] * m[8 + c];
+                    o[r * 4 + 3] = pv[r] + Kb[r * 3] * (m[3] - pv[0]) + Kb[r * 3 + 1] * (m[7] - pv[1]) + Kb[r * 3 + 2] * (m[11] - pv[2]);
+                }
+                std::memcpy(m, o, sizeof(o));
+            }
         }
     }
     // the fingers while transplanting: the gun hand takes the gripping hand's curl, the other the game's empty hand's
@@ -8407,6 +10517,74 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
         }
         return live.valid;
     };
+    const bool touch_forced = g_touch_force[0].load(std::memory_order_relaxed) >= 0.0f || g_touch_force[1].load(std::memory_order_relaxed) >= 0.0f;
+    if (g_touch_on.load(std::memory_order_relaxed) && (pose::anchor_active() || touch_forced)) {
+        const int item_hand = f.held_any && f.item_side >= 0 ? (f.xfer ? 1 - f.item_side : f.item_side) : -1;
+        for (int h = 0; h < 2; ++h) {
+            const bool busy = h == item_hand || (f.weapon >= 0 && h == f.gun_j) || h == f.carry_j || h == f.carry2_j || h == f.sec_j || h == f.round_hand ||
+                              h == f.watch_hand ||
+                              (f.long_gun && h == 1 - f.gun_j && (f.two_blend > 0.0f || (f.part_bolt && f.part_blend > 0.0f)));
+            if (busy) continue;
+            if (climb_wrap(s, n, h, f.ctrl[h], off)) {
+                if (slot == 0) g_climb_wrap_frames.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            float trig = 0.0f, sq = 0.0f, tt = -1.0f, th = -1.0f;
+            const float ft = g_touch_force[0].load(std::memory_order_relaxed), fs = g_touch_force[1].load(std::memory_order_relaxed);
+            if (ft >= 0.0f || fs >= 0.0f) {
+                trig = std::fmax(0.0f, ft);
+                sq = std::fmax(0.0f, fs);
+                tt = g_touch_force[2].load(std::memory_order_relaxed);
+                th = g_touch_force[3].load(std::memory_order_relaxed);
+            } else {
+                const hands::Hand hc = hands::get(f.ctrl[h]);
+                trig = hc.trigger;
+                sq = hc.grip;
+                if (hc.has_touch) tt = hc.trig_touch, th = hc.thumb_touch;
+            }
+            const float chop = ft < 0.0f && fs < 0.0f ? strike::chop_level(f.ctrl[h], log::now_ms()) : 0.0f;
+            if (chop > 0.001f) {
+                if (va::chop_fingers(s, n, h, trig, sq, chop) && slot == 0) va::g_touch_frames.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            if (g_finger_contact.load(std::memory_order_relaxed) && ft < 0.0f && fs < 0.0f) {
+                const float* cG = nullptr;
+                const float* co = nullptr;
+                int cw = -1;
+                float cR[9], cO[3];
+                if (slot == 0 && f.weapon >= 0 && f.long_gun && h == 1 - f.gun_j && pub_gun) {
+                    cG = pub_gun_R;
+                    co = pub_gun_o;
+                    cw = f.weapon;
+                } else if (slot == 0 && f.carry_j >= 0 && f.carry_j <= 1 && h != f.carry_j) {
+                    float M[16];
+                    double ms = 0.0;
+                    if (carried_gun_pose(M, &ms) && log::now_ms() - ms < 150.0) {
+                        for (int i = 0; i < 3; ++i)
+                            for (int k = 0; k < 3; ++k) cR[i * 3 + k] = M[k * 4 + i];
+                        for (int k = 0; k < 3; ++k) cO[k] = M[12 + k];
+                        cG = cR;
+                        co = cO;
+                        cw = dual::state().carry_weapon;
+                    }
+                }
+                const JohnHand::Side sd = h ? JohnHand::kRight : JohnHand::kLeft;
+                JohnHand::HandDeg tgt{};
+                if (tt >= 0.0f) {
+                    JohnHand::Inputs in;
+                    in.squeeze = sq;
+                    in.trigger = trig;
+                    in.trigNear = in.trigTouch = tt;
+                    in.thumbNear = in.thumbTouch = std::fmax(0.0f, th);
+                    tgt = JohnHand::HandFromInputs(sd, in);
+                } else {
+                    tgt = JohnHand::HandFromTriggerGrip(sd, trig, sq);
+                }
+                if (contact_fingers(s, n, h, cw, cG, co, off, tgt, slot == 0)) continue;
+            }
+            if (va::touch_fingers(s, n, h, trig, sq, tt, th) && slot == 0) va::g_touch_frames.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     {  // [Weapon.<Gun>] FrontHandPose: a fixed hold's own fingers on the front hand (John's left; not with the gun in his
        // left, the transplant), blended from the game's by the two-handed hold
         const bool mir_now = f.mirror && f.xfer && f.gun_j == 0 && f.item_side == 1;
@@ -8424,9 +10602,28 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
             // (GOAL-offhand-changes C16) John's right carrying (a gun drawn into his left): those fingers mirrored
             const FingerRel cmr = mirrored_rel(g_carry_fingers);
             if (put_fingers(1, &cmr, 1.0f) && slot == 0) g_carry_finger_frames.fetch_add(1, std::memory_order_relaxed);
+        } else if (g_wrap_grips.load(std::memory_order_relaxed) && f.grab_any && f.long_gun && b >= 0.5f &&
+                   ((mir_now ? pub_mgun : pub_gun && !f.xfer) || slot != 0) && g_rig.wrist[1 - f.gun_j] >= 0 && g_rig.wrist[1 - f.gun_j] < n &&
+                   free_wrap(s, n, 1 - f.gun_j, f.weapon, slot != 0 ? nullptr : mir_now ? pub_mgun_R : pub_gun_R,
+                             slot != 0 ? nullptr : mir_now ? pub_mgun_o : pub_gun_o, off, f.two_blend >= 0.999f && f.pump < 0.02f)) {
+            if (slot == 0) g_wrap_frames.fetch_add(1, std::memory_order_relaxed);
+        } else if (g_wrap_grips.load(std::memory_order_relaxed) && f.grab_any && f.long_gun) {
+        } else if (g_wrap_grips.load(std::memory_order_relaxed) && (pub_gun || slot != 0) && f.long_gun && !mir_now && !f.xfer && f.gun_j == 1 &&
+                   b >= 0.5f && wb >= 0 && wb < n &&
+                   wrap_front(s, n, f.weapon, slot != 0 ? nullptr : pub_gun_R, slot != 0 ? nullptr : pub_gun_o, off,
+                              f.two_blend >= 0.999f && f.pump < 0.02f)) {
+            if (slot == 0) g_wrap_frames.fetch_add(1, std::memory_order_relaxed);
         } else if (fr && fr->valid && f.long_gun && !mir_now && !f.xfer && f.gun_j == 1 && b > 0.0f && wb >= 0 && wb < n) {
             // the hold's fingers (fr) on John's left hand's, from the live ones by b (1: the hold's exactly)
             if (put_fingers(0, fr, b) && slot == 0) g_front_finger_frames.fetch_add(1, std::memory_order_relaxed);
+        }
+        if (f.carry2_j >= 0 && f.carry2_j <= 1 && f.carry2_j != f.carry_j && g_carry_fingers.valid) {
+            if (f.carry2_j == 0 && wb >= 0 && wb < n) {
+                put_fingers(0, &g_carry_fingers, 1.0f);
+            } else if (f.carry2_j == 1 && wb1 >= 0 && wb1 < n && g_rig.mirror_ok) {
+                const FingerRel cmr2 = mirrored_rel(g_carry_fingers);
+                put_fingers(1, &cmr2, 1.0f);
+            }
         }
         // the fingers as drawn on the foregrip, fully two-handed (the hold's or the game's own), for a hand-over
         if (wb >= 0 && wb < n && f.carry_j < 0 && f.long_gun && !mir_now && !f.xfer && f.gun_j == 1 && f.two_blend >= 0.999f && slot == 0) {
@@ -8440,9 +10637,13 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
             if (now.valid) g_carry_fingers = mirrored_rel(now);
         }
     }
+    if (f.watch_hand >= 0 && f.watch_hand < 2 && f.watch_hand != f.round_hand && f.watch_hand != f.carry_j && f.watch_hand != f.sec_j)
+        watch_hand_pose(s, n, f.watch_hand, off, slot == 0);
     {  // (cycle r171) the round's pinch on the free hand of a long gun (g_round_fingers)
         const int fh = 1 - f.gun_j, rh = f.round_hand;  // (the review: once a draw, so slot 0 and slot 1 agree)
         if (slot == 0) g_round_flat[0] = g_round_flat[1] = g_round_pinch_put[0] = g_round_pinch_put[1] = false;
+        const bool marble_done = rh >= 0 && rh < 2 && rh != f.gun_j && f.carry_j != rh && f.sec_j != rh &&
+                                 !(f.long_gun && rh == 1 - f.gun_j && f.two_blend >= 0.5f) && marble_hand(s, n, rh, off, slot == 0);
         if (fh >= 0 && fh < 2) {
             // a sidearm in hand: its free hand's pinch learned (2026-10-27: not while that hand holds a second gun, its
             // grip's tips no pinch; round 55: not transplanting, learned above then)
@@ -8468,7 +10669,7 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
                 pinch = &mir_pinch;
             }
             // (the review: transplanting, only once a pinch is known: else the transplanted tips as before, never the flat path)
-            if (rh == fh && ((f.long_gun && (!f.xfer || xfer_ok)) || (xfer_ok && pinch)) && f.carry_j != fh && f.sec_j != fh && f.two_blend < 0.5f) {
+            if (!marble_done && rh == fh && ((f.long_gun && (!f.xfer || xfer_ok)) || (xfer_ok && pinch)) && f.carry_j != fh && f.sec_j != fh && f.two_blend < 0.5f) {
                 bool put_ok = false;
                 if (pinch && pinch->valid && wbh >= 0 && wbh < n) {  // the pinch's fingers, F = W rel (as put_fingers)
                     const FingerRel& fr = *pinch;
@@ -8865,6 +11066,11 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
             // blend again (C3b reverted)
             if (sr && put_fingers(sj, sr, std::fmin(1.0f, f.sthumb_wt)) && slot == 0) g_sthumb_frames.fetch_add(1, std::memory_order_relaxed);
         }
+    }
+    for (int j = 0; j < 2; ++j) {
+        JohnHand::Quat fq[JohnHand::kJointCount];
+        uint32_t skip = 0;
+        if (flywheel::hand_pose(j, fq, &skip)) va::apply_finger_quats(s, n, j, fq, skip);
     }
     if (slot == 0) {  // "skel fingers": each hand's fingers' mean turn from its wrist (degrees), as drawn this frame
         for (int h = 0; h < 2; ++h) {
@@ -9507,6 +11713,28 @@ bool hand_correction_d(int h, float A[9], float a[3], bool* ik, double* ad, doub
     return true;
 }
 
+bool drawn_wrist_world(int j, float D[16]) {
+    if (j < 0 || j > 1) return false;
+    const uintptr_t skel = game_skel();
+    const int wi = g_rig.wrist[j];
+    uintptr_t mtx = 0;
+    alignas(16) float Wr[16];
+    if (wi < 0 || !skel || !raw(skel + 0x28, &mtx, sizeof(mtx)) || !mtx || !raw(mtx + static_cast<uintptr_t>(wi) * 0x40, Wr, sizeof(Wr)))
+        return false;
+    float A[9], a[3];
+    double ad[3] = {};
+    bool ik = false;
+    if (!hand_correction_d(j, A, a, &ik, ad) || !ik) return false;
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) D[i * 4 + k] = A[k * 3] * Wr[i * 4] + A[k * 3 + 1] * Wr[i * 4 + 1] + A[k * 3 + 2] * Wr[i * 4 + 2];
+        D[i * 4 + 3] = 0.0f;
+    }
+    for (int k = 0; k < 3; ++k)
+        D[12 + k] = static_cast<float>(static_cast<double>(A[k * 3]) * Wr[12] + static_cast<double>(A[k * 3 + 1]) * Wr[13] +
+                                       static_cast<double>(A[k * 3 + 2]) * Wr[14] + ad[k]);
+    D[15] = 1.0f;
+    return true;
+}
 
 // (round 97) John's hand j's attachment matrix for a second gun or the copy: its parent's live matrix times its default
 // local one (g_att_bind), else the live attachment `live` as read. The game thread (SEH-guarded reads)
@@ -9588,6 +11816,10 @@ bool place_secondary(uintptr_t W, float* m, int j) {
         out[12 + k] = static_cast<float>(static_cast<double>(A[k * 3]) * src[12] + static_cast<double>(A[k * 3 + 1]) * src[13] +
                                          static_cast<double>(A[k * 3 + 2]) * src[14] + ad[k]);
     out[15] = src[15];
+    {
+        alignas(16) float D[16];
+        if (flywheel::john_of(2) == j && drawn_wrist_world(j, D)) flywheel::place(2, D, out);
+    }
     if (!wraw(reinterpret_cast<uintptr_t>(m), out, sizeof(out))) return refuse(5);
     // its shot direction too: FUN_1402fe6d0 set W +0x920 = -W +0xa0 (normalised) from the holster's matrix before this
     // call, and the shot takes it (the simulator: 131 degrees off the drawn barrel without this)
@@ -10098,6 +12330,75 @@ std::atomic<float> g_carry_ease_ms{150.0f};
 std::atomic<uint64_t> g_carry_eased{0};
 std::atomic<float> g_carry_ease_d{-1.0f};  // the first eased placement's distance from its target (m, "skel carry")
 std::atomic<double> g_carry_ease_end{-1e12};  // the ease's end (log::now_ms), for actions' carried bolt frame
+constexpr double kTwoEaseMs = 150.0, kTwoMinLever = 0.06;
+std::atomic<uint64_t> g_two_turns{0};
+std::atomic<float> g_two_turn_deg{0.0f};
+bool carry_two_turn(float* out, int j) {
+    dual::CarryTwo ct;
+    if (!dual::carry_two(&ct) || ct.john < 0 || ct.john > 1 || ct.john == j) return false;
+    BodyPoints bp;
+    if (!body_points(&bp) || !bp.hand_ok[ct.john]) return false;
+    float g[3];
+    holster::grab_point(bp, ct.john, g);
+    double ax[3][3], o[3];
+    for (int i = 0; i < 3; ++i) {
+        const double l = std::sqrt(static_cast<double>(out[i * 4]) * out[i * 4] + static_cast<double>(out[i * 4 + 1]) * out[i * 4 + 1] +
+                                   static_cast<double>(out[i * 4 + 2]) * out[i * 4 + 2]);
+        if (!(l > 1e-6) || !std::isfinite(l)) return false;
+        for (int k = 0; k < 3; ++k) ax[i][k] = out[i * 4 + k] / l;
+        o[i] = out[12 + i];
+    }
+    double pv[3], u0[3], u1[3], l0 = 0.0, l1 = 0.0;
+    for (int k = 0; k < 3; ++k) {
+        pv[k] = o[k] + ct.piv[0] * ax[0][k] + ct.piv[1] * ax[1][k] + ct.piv[2] * ax[2][k];
+        const double at = o[k] + ct.at[0] * ax[0][k] + ct.at[1] * ax[1][k] + ct.at[2] * ax[2][k];
+        u0[k] = at - pv[k];
+        u1[k] = g[k] - pv[k];
+        l0 += u0[k] * u0[k];
+        l1 += u1[k] * u1[k];
+    }
+    l0 = std::sqrt(l0);
+    l1 = std::sqrt(l1);
+    if (!(l0 >= kTwoMinLever) || !(l1 >= kTwoMinLever)) return false;
+    for (int k = 0; k < 3; ++k) u0[k] /= l0, u1[k] /= l1;
+    const double c = u0[0] * u1[0] + u0[1] * u1[1] + u0[2] * u1[2];
+    double kx[3] = {u0[1] * u1[2] - u0[2] * u1[1], u0[2] * u1[0] - u0[0] * u1[2], u0[0] * u1[1] - u0[1] * u1[0]};
+    const double s = std::sqrt(kx[0] * kx[0] + kx[1] * kx[1] + kx[2] * kx[2]);
+    double e = (log::now_ms() - ct.ms) / kTwoEaseMs;
+    e = e < 0.0 ? 0.0 : e > 1.0 ? 1.0 : e;
+    e = e * e * (3.0 - 2.0 * e);  // (smoothstep)
+    const double ang = std::atan2(s, c) * e;
+    g_two_turn_deg.store(static_cast<float>(ang * 57.29578), std::memory_order_relaxed);
+    if (ang < 1e-6) return true;
+    if (s < 1e-9) return false;
+    for (double& v : kx) v /= s;
+    const double ca = std::cos(ang), sa = std::sin(ang);
+    auto turn = [&](const double v[3], double r[3]) {
+        const double kv = kx[0] * v[0] + kx[1] * v[1] + kx[2] * v[2];
+        const double cr[3] = {kx[1] * v[2] - kx[2] * v[1], kx[2] * v[0] - kx[0] * v[2], kx[0] * v[1] - kx[1] * v[0]};
+        for (int k = 0; k < 3; ++k) r[k] = v[k] * ca + cr[k] * sa + kx[k] * kv * (1.0 - ca);
+    };
+    alignas(16) float res[16];
+    std::memcpy(res, out, sizeof(res));
+    for (int i = 0; i < 3; ++i) {
+        const double v[3] = {out[i * 4], out[i * 4 + 1], out[i * 4 + 2]};
+        double r[3];
+        turn(v, r);
+        for (int k = 0; k < 3; ++k) res[i * 4 + k] = static_cast<float>(r[k]);
+    }
+    {
+        const double v[3] = {o[0] - pv[0], o[1] - pv[1], o[2] - pv[2]};
+        double r[3];
+        turn(v, r);
+        for (int k = 0; k < 3; ++k) res[12 + k] = static_cast<float>(pv[k] + r[k]);
+    }
+    for (int r = 0; r < 4; ++r)
+        for (int k = 0; k < 3; ++k)
+            if (!std::isfinite(res[r * 4 + k])) return false;
+    std::memcpy(out, res, sizeof(res));
+    g_two_turns.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 bool place_carry(uintptr_t W, float* m, int j, const float* T, const FrontPair* rig = nullptr, bool put = false, float* prop = nullptr) {
     auto refuse = [](int why) {
         g_carry_refused.fetch_add(1, std::memory_order_relaxed);
@@ -10178,6 +12479,7 @@ bool place_carry(uintptr_t W, float* m, int j, const float* T, const FrontPair* 
             }
         }
     }
+    if (!put && !prop) carry_two_turn(out, j);
     if (prop) {
         std::memcpy(prop, out, sizeof(out));
     } else {
@@ -10393,6 +12695,10 @@ bool place_copy(uintptr_t W, const float* P, int j) {
         C[12 + k] = static_cast<float>(static_cast<double>(A[k * 3]) * src[12] + static_cast<double>(A[k * 3 + 1]) * src[13] +
                                        static_cast<double>(A[k * 3 + 2]) * src[14] + ad[k]);
     C[15] = src[15];
+    {
+        alignas(16) float D[16];
+        if (flywheel::john_of(2) == j && drawn_wrist_world(j, D)) flywheel::place(2, D, C);
+    }
     if (!inv44(P, Pinv)) return refuse(5);
     mul44r(Pinv, C, T);
     // [Hands] DualWieldOwnModel (run 5 item 2): the other sidearm's model held at C (held_prop slot 1, its draw moved onto
@@ -10860,6 +13166,7 @@ bool hk_rope_leaving(uintptr_t lod, uint64_t cam, uintptr_t model, uintptr_t pts
 
 // The rope's points draw (render thread): inside the lasso's draw, a corrected copy of its points
 void hk_rope_points(uintptr_t lod, uint64_t cam, uintptr_t model, uintptr_t pts, uintptr_t ld, uint32_t p6, uint32_t p7) {
+    if (reins::rope_points(o_rope_points, lod, cam, model, pts, ld, p6, p7, t_lasso_draw != 0)) return;
     if (hk_rope_leaving(lod, cam, model, pts, ld, p6, p7)) return;  // (round 78) a leaving lasso's rope, and the coil kept
     // only on the render thread (the corrections and the frame are its own)
     // and only with the lasso in hand (eWeapon 21): the coil at the belt is drawn here too, near the game's hands at the hip
@@ -11436,6 +13743,20 @@ uint64_t hk_obj_set_matrix(uintptr_t obj, const float* m) {
                     g_carry_puts.fetch_add(1, std::memory_order_relaxed);
                     put_placed = true;
                 }
+                if (mode == 2 && !put_free) {
+                    alignas(16) float cm[16];
+                    if (raw(reinterpret_cast<uintptr_t>(m), cm, sizeof(cm))) {
+                        {
+                            std::lock_guard lk(g_cpose_mu);
+                            std::memcpy(g_cpose, cm, sizeof(cm));
+                            g_cpose_ms = log::now_ms();
+                        }
+                        int rc = -1, rj = -1;
+                        BodyPoints bpr;
+                        if (dual::carry_rehand_pending(&rc, &rj) && rj >= 0 && rj <= 1 && body_points(&bpr) && bpr.hand_ok[rj])
+                            dual::carry_rehand_apply(cm, bpr.hand[rj], bpr.target_rot[rj]);
+                    }
+                }
             }
             if (put_placed) return o_obj_set_matrix(obj, pbuf);
             // (a carried gun still in hand, its put-away not done or taken back: placed as the item in hand, below)
@@ -11543,6 +13864,13 @@ uint64_t hk_obj_set_matrix(uintptr_t obj, const float* m) {
             }
         }
     }
+    alignas(16) float ready[16];
+    std::memcpy(ready, g_place_buf, sizeof(ready));
+    {
+        const int fj = flywheel::john_of(1);
+        alignas(16) float D[16];
+        if (fj >= 0 && drawn_wrist_world(fj, D)) flywheel::place(1, D, g_place_buf);
+    }
     // [Hands] CarryByForegrip: a long gun held two-handed (fully), in the game's right hand: its place in the front hand's
     // corrected bone's frame, for a hand-over (2026-10-31, the off-hand build step 3: the Explosive Rifle and the Blunderbuss
     // too, r82 H2: "its two-handed place not known"). (2026-11-01, GOAL-offhand-changes C16) the front hand John's other
@@ -11573,7 +13901,7 @@ uint64_t hk_obj_set_matrix(uintptr_t obj, const float* m) {
     if (dual::copy_W() == W) {  // [Hands] DualWieldCopy: in the hand that took it (round 13: after a left-hand draw the gun is
         // drawn in John's left by the transplant while the game's item stays in its right: the "other hand" was the left)
         const int cj = dual::copy_john();
-        place_copy(W, g_place_buf, cj == 0 || cj == 1 ? cj : (lf ? 1 : 0));
+        place_copy(W, ready, cj == 0 || cj == 1 ? cj : (lf ? 1 : 0));
     }
     return o_obj_set_matrix(obj, g_place_buf);
 }
@@ -12642,6 +14970,8 @@ void corr_prerun() {
     g_prerun_n.fetch_add(1, std::memory_order_relaxed);
 }
 
+std::atomic<bool> g_small_shadow_off{false};
+std::atomic<uint64_t> g_small_shadow_n{0};
 void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uint64_t a5, uint64_t a6, uint64_t a7) {
     note_draw_thread();  // (item 4.2)
     // ([Stereo] RouteFCensus, GOAL-single-pass item 8h' step 1, test only; off: two relaxed loads) points E0/E1, before this
@@ -12797,16 +15127,28 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                     g_show_none_n.fetch_add(1, std::memory_order_relaxed);
                     skip_draw = true;
                 }
-                t_force_cut = g_frame.show && !set_layout_ok(mset, count);  // (item 4) whole only from a copy
+                if (!skip_draw && (pass & 7) == 0 && player_centred_light_here()) skip_draw = true;
+                if (!skip_draw && (pass & 7) == 0) {
+                    const uint32_t sv = g_show_skip_vp.load(std::memory_order_relaxed);
+                    uintptr_t cvp = 0;
+                    if (sv && rd(anchors::addr(anchors::Id::ViewportCurrent), &cvp) && (cvp & 0xffffff) == sv) {
+                        g_show_skip_vp_n.fetch_add(1, std::memory_order_relaxed);
+                        skip_draw = true;
+                    }
+                }
+                const bool head_whole_wanted = g_frame.hide && g_head_shadow.load(std::memory_order_relaxed) && light_view_here();
+                t_force_cut = (g_frame.show || head_whole_wanted) && !set_layout_ok(mset, count);  // (item 4) whole only from a copy
                 const bool show_cut = !g_frame.show || show_cut_here();  // (item 4) a shadow map's draw: John whole
-                if (!show_cut && !skip_draw) {
+                const bool head_whole = head_whole_wanted && !head_cut_here();
+                if (head_whole) g_head_whole_n.fetch_add(1, std::memory_order_relaxed);
+                if ((!show_cut || head_whole) && !skip_draw) {
                     whole_mset = mset;
                     whole_count = count;
                 }
                 if (g_frame.show && (pass & 7) == 0) (show_cut ? g_show_eye0_n : g_show_whole_n).fetch_add(1, std::memory_order_relaxed);
                 if (g_frame.show && o_draw_geom && g_geom_mode.load(std::memory_order_relaxed) != 0 && show_cut) cull_show = g_frame.show;
                 std::lock_guard lock(g_draw_mutex);
-                if (g_frame.show && (pass & 7) == 0 && g_show_vp_diag.load(std::memory_order_relaxed)) show_vp_note(show_cut);  // (item 4, test)
+                if ((pass & 7) == 0 && g_show_vp_diag.load(std::memory_order_relaxed)) show_vp_note(show_cut && g_frame.show);
                 if (g_pc_on.load(std::memory_order_relaxed))  // ("skel passcmp", item 8e: the set as the game left it)
                     pc_note(reinterpret_cast<uintptr_t>(rec[0x10]), pass, bucket, sm, static_cast<int>(count) * 12, reinterpret_cast<const float*>(mset + 0x10), 0);
                 save.assign(sm, sm + n);
@@ -13690,7 +16032,7 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                     const bool part_hidden = g_frame.show && show_cut_here() && !(g_frame.show == 1 ? g_rig.in_elbow[best] : g_rig.in_wrist[best]);  // (item 4)
                     if (belt_twin) g_belt_twins.fetch_add(1, std::memory_order_relaxed);
                     else if (pistol_shown) note_pistol_near(0, reinterpret_cast<uintptr_t>(rec[0x10]), rc + 12, static_cast<int>(t_draw_pass & 7));
-                    if ((g_frame.hide && g_rig.in_head[best]) || part_hidden || belt_twin || hp_hide) {
+                    if ((g_frame.hide && g_rig.in_head[best] && head_cut_here()) || part_hidden || belt_twin || hp_hide) {
                         if (hp_hide) g_hprop_hidden.fetch_add(1, std::memory_order_relaxed), g_bm_small_hidden.fetch_add(1, std::memory_order_relaxed);
                         for (size_t j = 0; j < static_cast<size_t>(count) * 2; ++j) shrink_axes(sm + j * 12);
                         shrink_axes(rc);
@@ -14140,6 +16482,8 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                         if (g_frame.kick_any && kick_r >= 0)  // ("skel recoil trace": as drawn, after both)
                             kick_note(kick_r, kick_side, sm, count, rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x10),
                                       rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x20), rec_matrix ? rc : nullptr);
+                        if (hi >= 0 && count == 6 && (t_draw_pass & 7) != 0)
+                            round_draw::note_cylinder(sm, count, rec_matrix ? rc : nullptr, rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x10));
                         if (hi >= 0 && !rec_matrix) {  // run 6 item 1, "skel follow": the gun in hand's root as drawn (world)
                             const float* po = reinterpret_cast<const float*>(mset + 0x10);
                             float m[12];
@@ -14166,6 +16510,7 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                                 copy_seen_drawn(d34, hp_pose, draw_instance(rec));
                             }
                         }
+                        if (hi >= 0 && count > 0) long_gun_scale(sm, count);
                         if (count > 0 && (hi >= 0 || (hp && hp_slot == 1))) {  // (round 127, "skel shown") the gun as this call edited it
                             up.role = hi >= 0 ? 0 : 1;
                             up.mset = mset;
@@ -14458,6 +16803,7 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                         kick_stale(hi_kl, rc, 0);
                     gun_prev_fix(held, reinterpret_cast<uintptr_t>(rec[0x10]), rc, rc + 16, 0, nullptr, nullptr);
                     if (g_frame.kick_any) kick_note(0, g_item_xfer ? 1 - held : held, rc, 0, nullptr, nullptr);
+                    long_gun_scale(rc, 0);
                 } else if (si >= 0) {  // [Hands] GunKick: the second gun's own
                     // (F10, F378: the second gun's early draws were rigid records, this branch: StaleGunFix and its cache as
                     // the gun in hand's here too, its own entries, key | 1)
@@ -14532,6 +16878,13 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
     if (early_kept) g_shown_early_kept.fetch_add(1, std::memory_order_relaxed);
     const bool sent_again = set_draw && !early_kept && shown_send_again(prop_mset, prop_count, stamps_was);
     if (up.role >= 0) shown_before(up, sent_again, early_kept);
+    if (!skip_draw && (pass & 7) == 0 && g_small_shadow_off.load(std::memory_order_relaxed) && rec && rec[0x12]) {
+        uint8_t c = 0;
+        if (raw(reinterpret_cast<uintptr_t>(rec[0x12]), &c, 1) && c >= 1 && c <= 8) {
+            skip_draw = true;
+            g_small_shadow_n.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     if (!skip_draw) o_DrawVisEntity(ctx, rec, pass, bucket, a5, a6, a7);
     if (up.role >= 0) shown_after(up);
     if (sent_again) shown_unmark(prop_mset, stamps_was);
@@ -14633,6 +16986,71 @@ void dump_bones(const std::string& file, std::string* out) {
     }
     std::fclose(f);
     *out = std::to_string(count) + " bones to " + file;
+}
+
+void dump_bones_json(const std::string& file, const std::string& label, std::string* out) {
+    uintptr_t skel = player_skeleton(), data = 0, bones = 0, locals = 0;
+    uint16_t count = 0;
+    if (!skel || !rd(skel + 8, &data) || !data || !rd(data, &bones) || !bones || !rd(data + 0x30, &count) || count == 0 || count > 512) {
+        *out = "ERROR no skeleton";
+        return;
+    }
+    const bool have_locals = rd(data + 0x20, &locals) && locals && readable(locals, static_cast<size_t>(count) * 0x40);
+    std::vector<float> L(static_cast<size_t>(count) * 16, 0.0f), grot(static_cast<size_t>(count) * 9, 0.0f), pos(static_cast<size_t>(count) * 3, 0.0f);
+    std::vector<int> parent(count, -1);
+    std::vector<std::string> names(count);
+    for (int i = 0; i < count; ++i) {
+        uintptr_t name = 0, par = 0;
+        char s[64] = {};
+        rd(bones + i * 0x110, &name);
+        for (int k = 0; k < 63 && name; ++k)
+            if (!rd(name + k, &s[k]) || !s[k]) break;
+        names[i] = s;
+        if (rd(bones + i * 0x110 + 0x20, &par) && par >= bones && (par - bones) % 0x110 == 0) parent[i] = static_cast<int>((par - bones) / 0x110);
+        if (have_locals) std::memcpy(&L[static_cast<size_t>(i) * 16], reinterpret_cast<const void*>(locals + i * 0x40), 0x40);
+        const float* l = &L[static_cast<size_t>(i) * 16];
+        float rl[9];
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c) rl[r * 3 + c] = l[c * 4 + r];
+        float* gr = &grot[static_cast<size_t>(i) * 9];
+        float* gt = &pos[static_cast<size_t>(i) * 3];
+        const int pi = parent[i];
+        if (pi < 0 || pi >= i) {
+            std::memcpy(gr, rl, sizeof(rl));
+            for (int k = 0; k < 3; ++k) gt[k] = l[12 + k];
+        } else {
+            const float* pr = &grot[static_cast<size_t>(pi) * 9];
+            const float* pt = &pos[static_cast<size_t>(pi) * 3];
+            mul3(pr, rl, gr);
+            for (int k = 0; k < 3; ++k) gt[k] = pr[k * 3] * l[12] + pr[k * 3 + 1] * l[13] + pr[k * 3 + 2] * l[14] + pt[k];
+        }
+    }
+    FILE* f = nullptr;
+    if (fopen_s(&f, file.c_str(), "w") != 0 || !f) {
+        *out = "ERROR cannot write " + file;
+        return;
+    }
+    std::fprintf(f, "{\n  \"format\": \"rdrvr-skeleton-dump/1\",\n  \"label\": \"%s\",\n  \"count\": %d,\n  \"locals_read\": %s,\n", label.c_str(), count,
+                 have_locals ? "true" : "false");
+    std::fprintf(f, "  \"note\": \"local = the 16 stored floats (rows 0-2 = x,y,z axes in the parent's frame, 12-14 = translation); bind_rot = 3x3 "
+                    "column form, row-major (columns = the bone's axes in model space); bind_pos = model space; world y is up; "
+                    "non-finite stored floats (the padding) as null\",\n  \"bones\": [\n");
+    for (int i = 0; i < count; ++i) {
+        const float* l = &L[static_cast<size_t>(i) * 16];
+        const float* gr = &grot[static_cast<size_t>(i) * 9];
+        const float* gt = &pos[static_cast<size_t>(i) * 3];
+        std::fprintf(f, "    {\"i\": %d, \"name\": \"%s\", \"parent\": %d, \"local\": [", i, names[i].c_str(), parent[i]);
+        for (int k = 0; k < 16; ++k) {
+            if (std::isfinite(l[k])) std::fprintf(f, "%s%.9g", k ? ", " : "", l[k]);
+            else std::fprintf(f, "%snull", k ? ", " : "");
+        }
+        std::fprintf(f, "], \"bind_rot\": [");
+        for (int k = 0; k < 9; ++k) std::fprintf(f, "%s%.9g", k ? ", " : "", gr[k]);
+        std::fprintf(f, "], \"bind_pos\": [%.9g, %.9g, %.9g]}%s\n", gt[0], gt[1], gt[2], i + 1 < count ? "," : "");
+    }
+    std::fprintf(f, "  ]\n}\n");
+    std::fclose(f);
+    *out = std::to_string(count) + " bones (locals " + (have_locals ? "read" : "MISSING") + ") to " + file;
 }
 
 // ---- [Body] ClothPins: the hook on the character cloth's display write (FUN_140a5b800(controller, matrix): the verlet
@@ -15763,6 +18181,7 @@ void set_gun_in_gun_hand(bool on) {
 }
 bool fixed_gun_grip() { return g_fixed_grip.load(std::memory_order_relaxed); }
 float gun_kick() { return g_recoil.load(std::memory_order_relaxed); }
+void kick_once() { g_kick_extra.fetch_add(1, std::memory_order_relaxed); }
 void set_gun_kick(float k, bool save) {
     k = std::isfinite(k) ? std::fmin(2.0f, std::fmax(0.0f, k)) : 0.0f;
     if (g_recoil.exchange(k) != k) log::info("[body] the guns' kick (GunKick): %.2f%s", k, save ? "" : " (the session)");
@@ -15771,6 +18190,42 @@ void set_gun_kick(float k, bool save) {
         std::snprintf(b, sizeof(b), "%.2f", k);
         config::set("Hands", "GunKick", b);
     }
+}
+float long_gun_size() { return g_long_size.load(std::memory_order_relaxed); }
+void set_long_gun_size(float s) { g_long_size.store(std::isfinite(s) ? std::clamp(s, 0.7f, 1.5f) : 1.0f, std::memory_order_relaxed); }
+void body_size(float out[3]) {
+    out[0] = g_size_body.load(std::memory_order_relaxed);
+    out[1] = g_size_arm.load(std::memory_order_relaxed);
+    out[2] = g_size_len.load(std::memory_order_relaxed);
+}
+void set_body_size(const float v[3]) {
+    g_size_body = clamp_size(v[0], 0.8f, 1.6f);
+    g_size_arm = clamp_size(v[1], 0.8f, 1.8f);
+    g_size_len = clamp_size(v[2], 0.9f, 1.4f);
+}
+bool lean_on() { return g_lean_on.load(std::memory_order_relaxed); }
+void set_lean_on(bool on, bool save) {
+    if (g_lean_on.exchange(on) != on) log::info("[body] [Body] Lean %s", on ? "on" : "off");
+    if (save) config::set("Body", "Lean", on ? "1" : "0");
+}
+float lean_forward() { return g_lean_fwd.load(std::memory_order_relaxed); }
+void set_lean_forward(float k) { g_lean_fwd = std::fmin(1.0f, std::fmax(0.0f, k)); }
+bool touch_fingers_on() { return g_touch_on.load(std::memory_order_relaxed); }
+void set_touch_fingers_on(bool on, bool save) {
+    if (g_touch_on.exchange(on) != on) log::info("[body] [Hands] TouchFingers %s", on ? "on" : "off");
+    if (save) config::set("Hands", "TouchFingers", on ? "1" : "0");
+}
+void kick_request(int kind) {
+    if (kind == 1 || kind == 2) va::g_kick_req.store(kind, std::memory_order_relaxed);
+}
+std::string kick_status() {
+    char b[240];
+    std::snprintf(b, sizeof(b), "kick/stomp: kicks %llu, stomps %llu, hits sent %llu (landed %llu, dry %llu), clips kick %d/%d stomp %d/%d, missing %llu, now %d",
+                  static_cast<unsigned long long>(va::g_kicks.load()), static_cast<unsigned long long>(va::g_stomps.load()),
+                  static_cast<unsigned long long>(va::g_kick_hits.load()), static_cast<unsigned long long>(va::g_kick_landed.load()),
+                  static_cast<unsigned long long>(va::g_kick_dry.load()), va::c_kick_g, va::c_kick_a, va::c_stomp_g, va::c_stomp_a,
+                  static_cast<unsigned long long>(va::g_kick_missing.load()), va::g_kick_kind);
+    return b;
 }
 bool gun_collision() { return g_coll_cfg.load(std::memory_order_relaxed); }
 void set_gun_collision(bool on, bool save) {
@@ -16022,6 +18477,18 @@ void carry_trace_tick() {
               dr.w_r[6], dr.w_r[7], dr.w_r[8], dr.w_miss, dr.w_s[0], dr.w_s[1], dr.w_s[2], dr.w_dl, dr.w_len, dr.w_d, dr.w_ks);
 }
 
+bool carried_gun_pose(float M[16], double* ms) {
+    std::lock_guard lk(g_cpose_mu);
+    if (g_cpose_ms < 0.0) return false;
+    std::memcpy(M, g_cpose, sizeof(g_cpose));
+    if (ms) *ms = g_cpose_ms;
+    return true;
+}
+bool top_grab_of(int john, uint64_t serial) {
+    return serial != 0 && g_cap_serial.load(std::memory_order_acquire) == serial && g_cap_hand.load(std::memory_order_relaxed) == john &&
+           g_cap_top.load(std::memory_order_relaxed);
+}
+
 bool body_points(BodyPoints* out) {
     BodyPoints p;
     if (!seq_copy(g_hand_seq, &p, &g_points, sizeof(p))) return false;
@@ -16070,6 +18537,16 @@ void set_hidden_body_shadow(bool on) {
 void set_auto_shows(bool on) {
     std::lock_guard lock(g_cfg_mutex);
     g_cfg_auto_show = on;
+    if (on) g_cfg_auto_crouch = false;
+}
+bool auto_crouch() {
+    std::lock_guard lock(g_cfg_mutex);
+    return g_cfg_auto_crouch;
+}
+void set_auto_crouch(bool on) {
+    std::lock_guard lock(g_cfg_mutex);
+    g_cfg_auto_crouch = on;
+    if (on) g_cfg_auto_show = false;
 }
 void set_body_with_camera(bool on, bool save) {
     if (g_body_with_cam.exchange(on) != on)
@@ -16230,11 +18707,37 @@ bool install() {
     {
         std::lock_guard lock(g_cfg_mutex);
         g_cfg_hide = config::get_bool("Body", "HideHead", true);
+        g_head_shadow = config::get_bool("Body", "HeadShadow", true);
+        g_pshadow_cut = config::get_bool("Body", "PlayerShadowViewCut", true);
+        g_game_body_shots = config::get_bool("Body", "GameBodyInScriptShots", true);
+        log::info("[body] [Body] GameBodyInScriptShots %d: a script's third-person shot shows John as the game animates him", g_game_body_shots.load() ? 1 : 0);
+        log::info("[body] [Body] HeadShadow %d: the hidden head and hat still in John's shadow (the eyes never see them)", g_head_shadow.load() ? 1 : 0);
         g_show_no_shadow = !config::get_bool("Body", "HiddenBodyShadow", false);  // (round 117)
         g_table_arms_cfg = config::get_bool("Body", "TableGameArms", false);  // (round 128: off by default)
         g_cfg_back = config::get_float("Body", "BodyBack", 0.04f);
+        g_vrik_anim = config::get_int("Body", "VrikAnim", 0) != 0;
         g_cfg_lock = config::get_bool("Body", "LockFacing", true);
         g_hand_cfg.ik = config::get_bool("Hands", "ArmIK", true);
+        g_touch_on = config::get_bool("Hands", "TouchFingers", true);
+        g_wrap_grips = config::get_bool("Hands", "WrapGrips", true);
+        g_wrap_climb = config::get_bool("Hands", "WrapClimb", true);
+        g_glue_under = config::get_bool("Hands", "GlueUnder", true);
+        g_glue_yaw = std::clamp(config::get_float("Hands", "GlueUnderYaw", 30.0f), -10.0f, 70.0f);
+        g_glue_roll = std::clamp(config::get_float("Hands", "GlueUnderRoll", 25.0f), 0.0f, 60.0f);
+        g_glue_side = std::clamp(config::get_float("Hands", "GlueUnderSide", 0.018f), -0.03f, 0.06f);
+        g_thumb_max_down = std::clamp(config::get_float("Hands", "WrapThumbMaxDown", 12.0f), 0.0f, 90.0f);
+        g_top_free = config::get_bool("Hands", "TopGrabFree", true);
+        g_top_down_deg = std::clamp(config::get_float("Hands", "TopGrabPalmDown", 35.0f), 0.0f, 89.0f);
+        log::info("[body] [Hands] TopGrabFree %d: a grab taken with the palm more than %.0f deg below level (from the top) stays where "
+                  "taken and wraps freely", g_top_free.load() ? 1 : 0, g_top_down_deg.load());
+        g_wrap_thumb_fwd = config::get_string("Hands", "WrapThumb", "forward") != "wrap";
+        log::info("[body] [Hands] GlueUnder %d (yaw %.0f, roll %.0f, the palm %.3f m outside the gun's near edge): a glued grab ahead of "
+                  "the grip goes under the gun; WrapThumb %s (at most %.0f deg down while one fits)",
+                  g_glue_under.load() ? 1 : 0, g_glue_yaw.load(), g_glue_roll.load(), g_glue_side.load(),
+                  g_wrap_thumb_fwd.load() ? "forward (along the barrel, the fingers under the gun's top)" : "wrap (the kit's)",
+                  g_thumb_max_down.load());
+        set_lean_forward(config::get_float("Body", "LeanForward", 0.2f));
+        g_lean_on = config::get_bool("Body", "Lean", false);
         g_hand_cfg.wrist_offset = config::get_float("Hands", "WristOffset", 0.065f);
         {
             std::string sh = config::get_string("Body", "Show", "full");
@@ -16298,6 +18801,25 @@ bool install() {
         }
         g_coll_cfg = config::get_bool("Hands", "GunCollision", false);  // (2026-10-29, GOAL-weapons-handling item 4)
         if (g_coll_cfg.load()) log::info("[body] the guns' collisions (GunCollision): on (the drawn guns only: the aim and the shots stay on the barrel as held)");
+        {
+            g_hand_stop = config::get_bool("Hands", "HandStopsOnGuns", true);
+            const float hl = config::get_float("Hands", "HandLeash", 0.15f);
+            g_hand_leash = !(hl >= 0.03f) ? 0.03f : hl > 0.4f ? 0.4f : hl;
+            g_finger_contact = config::get_bool("Hands", "FingerContact", true);
+            log::info("[body] hands on the guns: HandStopsOnGuns %d (with GunCollision %d; the leash %.2f m), FingerContact %d (its closing "
+                      "on a worker thread)",
+                      g_hand_stop.load() ? 1 : 0, g_coll_cfg.load() ? 1 : 0, g_hand_leash.load(), g_finger_contact.load() ? 1 : 0);
+        }
+        {
+            const float mm = config::get_float("Reload", "MarbleMotion", 0.5f);
+            g_marble_motion = !(mm >= 0.0f) ? 0.5f : mm > 1.0f ? 1.0f : mm;
+            log::info("[body] [Reload] MarbleMotion %.2f: the thumb's push and the pushed round's travel at that share of the kit's (1 = the "
+                      "kit's full %.0f mm)", g_marble_motion.load(), 46.0f);
+            const float fw = config::get_float("Reload", "MarbleForward", 0.0f);
+            g_marble_forward = !std::isfinite(fw) ? 0.0f : fw < -0.03f ? -0.03f : fw > 0.08f ? 0.08f : fw;
+            log::info("[body] [Reload] MarbleForward %.3f m: the held ammo stack slid that far toward the fingertips from the kit's place "
+                      "(AmmoHold v3: the middle of the palm)", g_marble_forward.load());
+        }
         g_arm_mv = config::get_bool("Body", "ArmMotionVectors", false);  // run 12 item 9
         g_body_with_cam = config::get_bool("Horse", "BodyWithCamera", true);  // run 12 item 8 (on: cycles GL2/GF1 and their captures)
         {  // run 12 item 7: run 11's props belt retired (its keys left in a user ini do nothing)
@@ -16353,9 +18875,17 @@ bool install() {
         }
         g_hand_cfg.stretch = config::get_bool("Hands", "ArmStretch", true);
         g_hand_cfg.stretch_max = clamp_stretch(config::get_float("Hands", "ArmStretchMax", 1.3f));
+        set_long_gun_size(config::get_float("Hands", "LongGunSize", 1.0f));
+        g_size_body = clamp_size(config::get_float("Body", "BodyGirth", 1.15f), 0.8f, 1.6f);
+        g_size_arm = clamp_size(config::get_float("Body", "ArmGirth", 1.2f), 0.8f, 1.8f);
+        g_size_len = clamp_size(config::get_float("Body", "ArmLength", 1.1f), 0.9f, 1.4f);
+        log::info("[body] John's size: body girth %.2f, arm girth %.2f, arm length %.2f (1 = the game's)", g_size_body.load(), g_size_arm.load(),
+                  g_size_len.load());
         g_cfg_pitch = config::get_float("Body", "TorsoPitch", 2.0f);
         g_cfg_lock_torso = config::get_bool("Body", "LockTorso", true);
-        g_cfg_auto_show = config::get_bool("Body", "AutoShow", true);
+        g_cfg_auto_crouch = config::get_string("Body", "AutoShow", "1") == "crouch" || config::get_bool("Body", "CrouchHandsOnly", false);
+        g_cfg_auto_show = !g_cfg_auto_crouch && config::get_bool("Body", "AutoShow", true);
+        if (g_cfg_auto_crouch) log::info("[body] [Body] AutoShow=crouch: crouched (not riding or driving), the hands only; elsewhere the whole body");
         std::string st = config::get_string("Body", "Stance", "upright");
         g_cfg_stance = st == "game" ? 0 : st == "lean" ? 2 : st == "still" ? 3 : 1;
         g_cfg_height_tau = config::get_float("Body", "HeightSmoothing", 0.35f);
@@ -16422,6 +18952,12 @@ bool install() {
     return ok;
 }
 
+std::atomic<int> g_script_shot_force{-1};
+std::atomic<bool> g_script_shot{false};
+std::atomic<uint64_t> g_script_shot_frames{0}, g_script_shots{0}, g_script_shot_near{0};
+std::atomic<float> g_script_shot_dist{0.0f};
+constexpr float kShotMinDist = 0.5f;
+
 void before_scene(const float* cam) {
     carry_trace_tick();  // ("skel carry trace": while asked for)
     {  // the filter's new entries, logged here (never in the draw hook), at most 4 a frame
@@ -16437,9 +18973,46 @@ void before_scene(const float* cam) {
     }
     int o = g_override.load(std::memory_order_relaxed);
     bool active = o == 1 || (o == 0 && pose::anchor_active());
+    bool shot = false;
+    {
+        const int sf = g_script_shot_force.load(std::memory_order_relaxed);
+        if (sf >= 0) {
+            shot = sf == 1;
+        } else if (active && o == 0 && cam && g_game_body_shots.load(std::memory_order_relaxed) && !camera_lever::eyes_at_head() &&
+                   !pose::table_game_view_active()) {
+            RdrvrActorState ss{};
+            if (api::actor_state(&ss) && (ss.flags & RDRVR_ACTOR_CAM_AWAY)) {
+                const float* hp = ss.head_valid ? ss.head_pos : ss.camera_pos;
+                const float dx = cam[12] - hp[0], dy = cam[13] - hp[1], dz = cam[14] - hp[2];
+                const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (std::isfinite(d) && d > kShotMinDist) {
+                    shot = true;
+                    g_script_shot_dist.store(d, std::memory_order_relaxed);
+                } else {
+                    g_script_shot_near.fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        }
+        if (shot != g_script_shot.load(std::memory_order_relaxed)) {
+            g_script_shot = shot;
+            if (shot) g_script_shots.fetch_add(1, std::memory_order_relaxed);
+            if (shot)
+                log::limited("body.scriptshot", 300, "[body] a script's third-person shot (its camera %.1f m from John's head): John drawn as the game animates him%s",
+                             static_cast<double>(g_script_shot_dist.load()), sf >= 0 ? " (forced: test)" : "");
+            else
+                log::limited("body.scriptshot", 300, "[body] the script's shot over: the first-person body back%s", sf >= 0 ? " (forced: test)" : "");
+        }
+        if (shot) {
+            active = false;
+            g_script_shot_frames.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     if (active != g_active.load(std::memory_order_relaxed)) {
         g_active = active;
-        log::info("[body] first-person body %s", active ? "on" : "off");
+        if (!shot && !g_script_shots.load(std::memory_order_relaxed))
+            log::info("[body] first-person body %s", active ? "on" : "off");
+        else
+            log::limited("body.active", 300, "[body] first-person body %s", active ? "on" : "off");
     }
     g_frame.valid = false;
     ++g_scene_calls;  // (item 4.1)
@@ -16521,12 +19094,13 @@ void before_scene(const float* cam) {
     }
     // the arms on the controllers
     HandCfg hc;
-    bool auto_show = false;
+    bool auto_show = false, auto_crouch = false;
     {
         std::lock_guard lock(g_cfg_mutex);
         hc = g_hand_cfg;
         f.lock_torso = g_cfg_lock_torso;
         auto_show = g_cfg_auto_show;
+        auto_crouch = g_cfg_auto_crouch;
     }
     uint32_t flags = 0;
     {
@@ -16794,6 +19368,7 @@ void before_scene(const float* cam) {
     f.user_show = hc.show;
     if (auto_show && (flags & (RDRVR_ACTOR_CROUCHING | RDRVR_ACTOR_IN_COVER | RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) && f.show < 1)
         f.show = 1;
+    if (auto_crouch && (flags & RDRVR_ACTOR_CROUCHING) && !(flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) && f.show < 2) f.show = 2;
     f.stretch_max = hc.stretch ? hc.stretch_max : 1.0f;
     // 2026-10-13 ([Hands] MountedGunFirstPerson): on a mounted gun the gun is the game's turret: no held item's place
     // in the hand, no second gun, and John's arms left on its handles (the IK below off)
@@ -16826,8 +19401,17 @@ void before_scene(const float* cam) {
         f.snap = holster::foregrip_snap();
         f.two_blend = holster::two_hand_blend();
         {
+            const holster::TwoGrab tg = holster::two_hand_grab();
+            f.grab_serial = tg.serial;
+            f.grab_any = tg.anywhere && f.long_gun && (tg.held || f.two_blend > 0.0f);
+        }
+        {
             const dual::State ds = dual::state();
             f.carry_j = ds.carry && ds.john >= 0 && ds.john <= 1 ? ds.john : -1;
+            {
+                dual::CarryTwo ct;
+                f.carry2_j = f.carry_j >= 0 && dual::carry_two(&ct) && ct.john >= 0 && ct.john <= 1 && ct.john != f.carry_j ? ct.john : -1;
+            }
             // (the newest held sample placed at the front hand: exactly what this frame draws, from the published
             // samples, no read of the game's memory here; the review: the game's item read here could disagree with the
             // drawn build for a frame at the put-away's ends)
@@ -16840,6 +19424,7 @@ void before_scene(const float* cam) {
             f.kick_j[1] = ds.on && !ds.carry && ds.john >= 0 && ds.john <= 1 ? ds.john : -1;
             f.kick_key[1] = f.kick_j[1] < 0 ? -1 : (ds.copy ? 100000 : 0) + (ds.slot + 1) * 100 + ds.weapon + 1;
             f.round_hand = round_draw::held_hand();
+            f.watch_hand = watch::holder_joint();
         }
         f.barrel_blend = actions::barrel_snap();
         f.part_blend = actions::part_snap(f.part_p, &f.part_turn, &f.part_bolt);
@@ -17002,16 +19587,32 @@ void before_scene(const float* cam) {
                 g_bt_jit_rebase = false;
             }
             const float* R = f.ik_r[gj];
+            constexpr float kGlueSteerSpan = 0.15f;
+            static uint64_t s_steer_serial = 0;
+            static float s_u0[3] = {};
+            static bool s_u0_ok = false;
+            const bool glued = f.grab_any && f.grab_serial != 0;
+            if (glued && s_steer_serial != f.grab_serial) {
+                s_steer_serial = f.grab_serial;
+                float d0[3];
+                for (int k = 0; k < 3; ++k) d0[k] = grip_wp[fj][k] - grip_wp[gj][k];
+                const float l0 = std::sqrt(d0[0] * d0[0] + d0[1] * d0[1] + d0[2] * d0[2]);
+                s_u0_ok = l0 > kGlueSteerSpan && std::isfinite(l0);
+                for (int c = 0; c < 3; ++c) s_u0[c] = s_u0_ok ? (R[0 * 3 + c] * d0[0] + R[1 * 3 + c] * d0[1] + R[2 * 3 + c] * d0[2]) / l0 : 0.0f;
+                log::info("[two] glued grab %llu: the gun turned by the front hand %s (the hands %.2f m apart)", static_cast<unsigned long long>(f.grab_serial),
+                          s_u0_ok ? "toward where it took hold" : "not at all (the hands together at the grip)", l0);
+            }
             float u[3], d[3];
             for (int k = 0; k < 3; ++k) {
-                u[k] = R[k * 3] * bt[0] + R[k * 3 + 1] * bt[1] + R[k * 3 + 2] * bt[2];
+                u[k] = glued && s_u0_ok ? R[k * 3] * s_u0[0] + R[k * 3 + 1] * s_u0[1] + R[k * 3 + 2] * s_u0[2]
+                                        : R[k * 3] * bt[0] + R[k * 3 + 1] * bt[1] + R[k * 3 + 2] * bt[2];
                 d[k] = grip_wp[fj][k] - grip_wp[gj][k];
             }
             const float dl = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
             float ax[3];
             cross(u, d, ax);
             const float sn = std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
-            if (dl > 0.05f && sn > 1e-6f) {
+            if (dl > 0.05f && sn > 1e-6f && !(glued && !s_u0_ok)) {
                 for (int k = 0; k < 3; ++k) ax[k] /= sn;
                 const float cs = (u[0] * d[0] + u[1] * d[1] + u[2] * d[2]) / dl;
                 float Rt[9], Rn[9];
@@ -17095,6 +19696,8 @@ void before_scene(const float* cam) {
         front_on = front_want;
         gun_front(f.ik[0] && f.ik[1], front_want, f.ik_r[fj], f.ik_t[fj], f.ik_r[gj], f.ik_t[gj]);
     }
+    for (int hh = 0; hh < 2; ++hh)
+        if (f.ik[hh]) world_coll::clamp_hand(hh, f.ctrl[hh], f.ik_t[hh], f.ik_r[hh], cam);
     f.pitch = pitch_deg * 0.0174532925f;
     // the facing lock: the angle about the world's up from the actor's forward (the root's -z) to the camera's
     // (heading h faces (-sin h, -cos h))
@@ -17552,6 +20155,13 @@ std::string command(const std::string& line) {
         dump_bones(file, &out);
         return out;
     }
+    if (sub == "bonesx") {
+        std::string file, label, out;
+        in >> file >> label;
+        if (file.empty()) return "ERROR usage: skel bonesx <file> <label>";
+        dump_bones_json(file, label.empty() ? "unlabelled" : label, &out);
+        return out;
+    }
     if (sub == "ik") {
         std::lock_guard lock(g_draw_mutex);
         std::string r;
@@ -17772,6 +20382,8 @@ std::string command(const std::string& line) {
         if (x == "measure" && (y == "on" || y == "off")) g_coll_measure = y == "on";
         if (x == "nosnap" && (y == "on" || y == "off")) g_coll_nosnap = y == "on";
         if (x == "handmove" && (y == "on" || y == "off")) g_coll_handmove = y == "on";  // (round 43's control: "off" slides the gun off the hand)
+        if (x == "handstop" && (y == "on" || y == "off")) g_hand_stop = y == "on";
+        if (x == "fingers" && (y == "on" || y == "off")) g_finger_contact = y == "on";
         if (x == "guns") {
             CollGuns cg;
             if (!collision_guns(&cg)) return "collide guns: none (the option off, or none within 250 ms)";
@@ -18612,6 +21224,78 @@ std::string command(const std::string& line) {
         std::lock_guard lock(g_draw_mutex);
         if (arg == "reset") g_copy_seen_all = CopySeen{};
         return std::string("copyseen ") + (g_copy_seen_on.load() ? "on" : "off") + ": " + copy_seen_text(g_copy_seen_all);
+    }
+    if (sub == "lean") {
+        std::string a, b2, c2;
+        in >> a >> b2 >> c2;
+        if (a == "on" || a == "off") g_lean_on = a == "on";
+        else if (a == "auto") g_lean_forced = 0;
+        else if (!a.empty()) {
+            g_lean_force[0] = std::strtof(a.c_str(), nullptr);
+            g_lean_force[1] = b2.empty() ? 0.0f : std::strtof(b2.c_str(), nullptr);
+            g_lean_force[2] = c2.empty() ? 0.0f : std::strtof(c2.c_str(), nullptr);
+            g_lean_forced = 1;
+        }
+        char lb[260];
+        std::snprintf(lb, sizeof(lb), "lean %d (forced %d: %.2f %.2f %.2f), frames %llu, the last lean part side %.3f fwd %.3f down %.3f, head error %.4f m",
+                      g_lean_on.load() ? 1 : 0, g_lean_forced.load(), g_lean_force[0].load(), g_lean_force[1].load(), g_lean_force[2].load(),
+                      static_cast<unsigned long long>(g_lean_frames.load()), g_lean_pub[0].load(), g_lean_pub[1].load(), g_lean_pub[2].load(),
+                      g_lean_pub[3].load());
+        return lb;
+    }
+    if (sub == "kick" || sub == "stomp") {
+        std::string a;
+        in >> a;
+        if (a != "status") kick_request(sub == "kick" ? 1 : 2);
+        return kick_status();
+    }
+    if (sub == "size") {
+        float v[3];
+        body_size(v);
+        for (float& x : v) {
+            std::string a;
+            if (in >> a) x = std::strtof(a.c_str(), nullptr);
+        }
+        set_body_size(v);
+        body_size(v);
+        char tb[200];
+        std::snprintf(tb, sizeof(tb), "body girth %.2f, arm girth %.2f, arm length %.2f, draws %llu", v[0], v[1], v[2],
+                      static_cast<unsigned long long>(g_size_draws.load()));
+        return tb;
+    }
+    if (sub == "wrap") {
+        std::string a;
+        in >> a;
+        if (a == "on" || a == "off") g_wrap_grips = a == "on";
+        else if (a == "climb") {
+            std::string b;
+            in >> b;
+            if (b == "on" || b == "off") g_wrap_climb = b == "on";
+        }
+        char wb[420];
+        std::snprintf(wb, sizeof(wb), "wrap grips %d, wrapped frames %llu, guns without prisms %llu, worker jobs %llu (failed %llu), last %.1f ms, max %.1f ms; climb wrap %d, wraps %llu (failed %llu), frames %llu",
+                      g_wrap_grips.load() ? 1 : 0, static_cast<unsigned long long>(g_wrap_frames.load()), static_cast<unsigned long long>(g_wrap_misses.load()),
+                      static_cast<unsigned long long>(g_wrap_jobs.load()), static_cast<unsigned long long>(g_wrap_fail.load()), g_wrap_ms_last.load(), g_wrap_ms_max.load(),
+                      g_wrap_climb.load() ? 1 : 0, static_cast<unsigned long long>(g_climb_wraps.load()), static_cast<unsigned long long>(g_climb_wrap_fails.load()),
+                      static_cast<unsigned long long>(g_climb_wrap_frames.load()));
+        return wb;
+    }
+    if (sub == "touch") {
+        std::string a, b2, c2, d2;
+        in >> a >> b2 >> c2 >> d2;
+        if (a == "off" || a == "on") g_touch_on = a == "on";
+        else if (a == "none") g_touch_force[0] = g_touch_force[1] = g_touch_force[2] = g_touch_force[3] = -1.0f;
+        else if (!a.empty()) {
+            g_touch_force[0] = std::strtof(a.c_str(), nullptr);
+            g_touch_force[1] = b2.empty() ? 0.0f : std::strtof(b2.c_str(), nullptr);
+            g_touch_force[2] = c2.empty() ? -1.0f : std::strtof(c2.c_str(), nullptr);
+            g_touch_force[3] = d2.empty() ? -1.0f : std::strtof(d2.c_str(), nullptr);
+        }
+        char tb[320];
+        std::snprintf(tb, sizeof(tb), "touch fingers %d, forced trigger %.2f squeeze %.2f (-1 = the controllers), touch %.2f %.2f (-1 = the no-sensor rule), frames %llu",
+                      g_touch_on.load() ? 1 : 0, g_touch_force[0].load(), g_touch_force[1].load(), g_touch_force[2].load(), g_touch_force[3].load(),
+                      static_cast<unsigned long long>(va::g_touch_frames.load()));
+        return tb;
     }
     if (sub == "parts") {  // skel parts arm: record the held gun's set; skel parts [ref]: each bone against bone ref (default 0)
         std::string arg;
@@ -19582,6 +22266,18 @@ std::string command(const std::string& line) {
         }
         return r;
     }
+    if (sub == "anim") {
+        std::string v;
+        in >> v;
+        if (v == "on" || v == "off") g_vrik_anim = v == "on";
+        if (v == "force") {
+            std::string a, b;
+            in >> a >> b;
+            if (a == "off") va::g_force = false;
+            else va::g_force_speed = std::strtof(a.c_str(), nullptr), va::g_force_dir = std::strtof(b.c_str(), nullptr), va::g_force = true;
+        }
+        return std::string(g_vrik_anim.load() ? "on: " : "off: ") + va::status();
+    }
     if (sub == "body" || sub == "hide") {
         // skel body on|off|auto: the first-person body forced on or off, or with the camera anchor (the default)
         std::string v;
@@ -19790,6 +22486,22 @@ std::string command(const std::string& line) {
             HandCfg hc = hand_cfg();
             hc.show = x == "arms" ? 1 : x == "hands" ? 2 : 0;
             set_hand_cfg(hc);
+        } else if (v == "scriptshot") {
+            std::string x, y;
+            in >> x >> y;
+            if (x == "on" || x == "off") g_game_body_shots = x == "on";
+            if (x == "force") g_script_shot_force = y == "on" ? 1 : y == "off" ? 0 : -1;
+            if (x == "auto") g_script_shot_force = -1;
+            char b[300];
+            RdrvrActorState ss{};
+            const bool have = api::actor_state(&ss);
+            std::snprintf(b, sizeof(b), "scriptshot %s%s | now %d (shots %llu, frames %llu, frames still at his head %llu, last camera %.2f m) | a script's camera %d, "
+                          "eyes at his head %d, table view %d",
+                          g_game_body_shots.load() ? "on" : "off", g_script_shot_force.load() == 1 ? " (forced on)" : g_script_shot_force.load() == 0 ? " (forced off)" : "",
+                          g_script_shot.load() ? 1 : 0, static_cast<unsigned long long>(g_script_shots.load()), static_cast<unsigned long long>(g_script_shot_frames.load()),
+                          static_cast<unsigned long long>(g_script_shot_near.load()), static_cast<double>(g_script_shot_dist.load()),
+                          have && (ss.flags & RDRVR_ACTOR_CAM_AWAY) ? 1 : 0, camera_lever::eyes_at_head() ? 1 : 0, pose::table_game_view_active() ? 1 : 0);
+            return b;
         } else if (v == "showshadow") {  // skel body showshadow [whole|cut]: (item 4) a show mode's shadow maps (the session)
             std::string x;
             in >> x;
@@ -19801,12 +22513,51 @@ std::string command(const std::string& line) {
                 in >> m;
                 g_show_shadow_shift = m;
             }
+            if (x == "small") {
+                std::string s2;
+                in >> s2;
+                g_small_shadow_off = s2 == "off";
+                char b2[120];
+                std::snprintf(b2, sizeof(b2), "the guns' shadows %s, left out so far: %llu", g_small_shadow_off.load() ? "off" : "on",
+                              static_cast<unsigned long long>(g_small_shadow_n.load()));
+                return b2;
+            }
+            if (x == "skipvp") {
+                std::string h;
+                in >> h;
+                g_show_skip_vp = static_cast<uint32_t>(std::strtoul(h.c_str(), nullptr, 16)) & 0xffffffu;
+                g_show_skip_vp_n = 0;
+            }
+            if (x == "pcut") {
+                std::string s2;
+                in >> s2;
+                if (s2 == "on" || s2 == "off") g_pshadow_cut = s2 == "on";
+            }
+            if (x == "reset") {
+                std::lock_guard lock(g_draw_mutex);
+                for (ShowVp& e : g_show_vp) e = ShowVp{};
+            }
             char b[240];
             std::snprintf(b, sizeof(b), "showshadow %s | left out: %llu in entity calls, %llu outside | pass 0 player draws: whole (a light's view) "
                           "%llu, cut (the eye's) %llu", g_show_no_shadow.load() ? "none" : g_show_whole_shadow.load() ? "whole" : "cut",
                           static_cast<unsigned long long>(g_show_none_n.load()), static_cast<unsigned long long>(g_show_none_out.load()),
                           static_cast<unsigned long long>(g_show_whole_n.load()), static_cast<unsigned long long>(g_show_eye0_n.load()));
             std::string o = b;
+            {
+                struct M16 {
+                    float v[16];
+                } sc{};
+                void* sv = camera_lever::scene_viewport();
+                const bool have = sv && rd(reinterpret_cast<uintptr_t>(sv) + 0x140, &sc);
+                std::snprintf(b, sizeof(b), " | player view cut %d: %llu", g_pshadow_cut.load() ? 1 : 0,
+                              static_cast<unsigned long long>(g_pshadow_cut_n.load()));
+                o += b;
+                std::snprintf(b, sizeof(b), " | scene vp %llx cam (%.2f %.2f %.2f) back (%.2f %.2f %.2f) | skipvp %x: %llu left out | eye-like caught %llu (%.3f m)",
+                              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(sv) & 0xffffff), have ? sc.v[12] : 0.0f, have ? sc.v[13] : 0.0f,
+                              have ? sc.v[14] : 0.0f, have ? sc.v[8] : 0.0f, have ? sc.v[9] : 0.0f, have ? sc.v[10] : 0.0f, g_show_skip_vp.load(),
+                              static_cast<unsigned long long>(g_show_skip_vp_n.load()), static_cast<unsigned long long>(g_eye_vp_caught.load()), g_eye_vp_dist.load());
+                o += b;
+            }
             std::lock_guard lock(g_draw_mutex);
             for (const ShowVp& e : g_show_vp) {  // (test) by viewport
                 if (!e.vp) break;

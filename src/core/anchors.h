@@ -1,6 +1,5 @@
 #pragma once
 // RDR.exe addresses. The only place an RVA lives (spec: anchors.txt; generated: anchors.inc).
-//
 // verify() compares each code anchor's bytes in the running image with the bytes tools/gen_anchors.py
 // read from research\RDR.exe. On a mismatch, or a different exe build, it looks for every anchor in this
 // build (the masked signatures of anchors_sig.inc): when each is found and checked, rva() and addr() give
@@ -30,7 +29,9 @@ bool verify();                    // run once after the game's code is final (af
 // (render_res hooks it before verify() runs, at the game's boot).
 bool precheck(Id id);
 bool stand_down();                // true if verify() failed (or has not run)
-bool exe_matches();               // TimeDateStamp and SizeOfImage match the analysed build
+bool exe_matches();
+bool is_v40();
+bool is_v42();
 void build_report();              // where this build keeps the anchors (verify() runs it on a mismatch; reads only)
 bool relocated();                 // another build, running on the addresses verify() found for it
 bool present(Id id);              // false: an optional anchor (anchors.cpp kOptional) this build lacks; its feature is off

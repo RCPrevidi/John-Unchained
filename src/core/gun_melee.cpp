@@ -13,6 +13,7 @@
 #include "core/config.h"
 #include "core/log.h"
 #include "core/offhand.h"
+#include "core/strike.h"
 
 namespace rdrvr::gun_melee {
 namespace {
@@ -190,10 +191,32 @@ int zone_of(const char* b) {
 // FUN_1402df1a0 with 0x1790 slots) +0 the slot count, +8 the slots (ObjectsPool's, checked); a slot in use has +0xa 0.
 // A handle is passed only as the natives check one (the slot's generation, an object) and more: the object's own
 // handle (+0x18, FUN_1402def90's) the one made, an actor (type 15 at +0x2c) whose actor-pool slot resolves.
-int actor_handles(uint32_t* out, int cap) {
+int object_handles(uint32_t* out, uint8_t* types, int cap) {
     uintptr_t alloc = 0, slots = 0, pool = 0;
     uint16_t count = 0;
-    if (!out || cap <= 0 || anchors::stand_down() || !api::in_script_tick() || !rd(anchors::addr(anchors::Id::ObjectsAlloc), &alloc) || !alloc ||
+    if (!out || !types || cap <= 0 || anchors::stand_down() || !rd(anchors::addr(anchors::Id::ObjectsAlloc), &alloc) || !alloc || !rd(alloc, &count) ||
+        !rd(alloc + 8, &slots) || !slots || !rd(anchors::addr(anchors::Id::ObjectsPool), &pool) || slots != pool)
+        return -1;
+    int n = 0;
+    for (uint32_t i = 0; i < count && n < cap; ++i) {
+        const uintptr_t slot = slots + static_cast<uintptr_t>(i) * 0x10;
+        uintptr_t obj = 0;
+        uint16_t gen = 0, free = 1;
+        uint32_t own = 0;
+        uint8_t type = 0;
+        if (!rd(slot + 0xa, &free) || free || !rd(slot, &obj) || !obj || !rd(slot + 8, &gen)) continue;
+        const uint32_t h = i | static_cast<uint32_t>(gen) << 16;
+        if (!rd(obj + 0x18, &own) || own != h || !rd(obj + 0x2c, &type)) continue;
+        types[n] = type;
+        out[n++] = h;
+    }
+    return n;
+}
+
+int actor_handles(uint32_t* out, int cap, bool any_thread) {
+    uintptr_t alloc = 0, slots = 0, pool = 0;
+    uint16_t count = 0;
+    if (!out || cap <= 0 || anchors::stand_down() || (!any_thread && !api::in_script_tick()) || !rd(anchors::addr(anchors::Id::ObjectsAlloc), &alloc) || !alloc ||
         !rd(alloc, &count) || !rd(alloc + 8, &slots) || !slots || !rd(anchors::addr(anchors::Id::ObjectsPool), &pool) || slots != pool)
         return -1;
     int n = 0;
@@ -211,6 +234,19 @@ int actor_handles(uint32_t* out, int cap) {
     return n;
 }
 
+uintptr_t actor_ptr(uint32_t h) { return actor_of(h); }
+
+bool actor_root(uint32_t h, float pos[3], float* hp) {
+    const uintptr_t v = actor_of(h);
+    uintptr_t vphys = 0, vm = 0, H = 0;
+    if (!v || !rd(v + 0xb0, &vphys) || !vphys || !rd(vphys + 0x18, &vm) || !vm || !raw(vm + 0x30, pos, 12) || !finite3(pos)) return false;
+    if (hp) {
+        *hp = 0.0f;
+        if (rd(v + 0x60, &H) && H) rd(H + 0x20, hp);
+    }
+    return true;
+}
+
 int hit(const RdrvrMeleeHit* h) {
     g_calls.fetch_add(1, std::memory_order_relaxed);
     // only inside the plugin's tick (the game thread, as KILL_ACTOR_WITH_KILLER's handler calls the same hit), with
@@ -219,7 +255,9 @@ int hit(const RdrvrMeleeHit* h) {
     // (the review) an off-hand item's weapon (the knife, the torch) is never the gun melee's own (its swing sends the gun
     // in hand): such a hit is the off hand's or none (a scan still queued as the item went back, a test's injection)
     const bool off_kind = h && offhand::kind_of(h->weapon) != offhand::kNone;
-    if ((!g_on.load(std::memory_order_relaxed) && !off) || (off_kind && !off) || anchors::stand_down() || !api::in_script_tick() ||
+    const strike::Kind sk = h ? strike::kind_of_code(h->weapon) : strike::kNone;
+    const int game_weapon = sk != strike::kNone ? -1 : (h ? h->weapon : -1);
+    if ((!g_on.load(std::memory_order_relaxed) && !off && sk == strike::kNone) || (off_kind && !off) || anchors::stand_down() || !api::in_script_tick() ||
         !anchors::addr(anchors::Id::ActorHit))
         return answer(RDRVR_MELEE_HIT_NOT_NOW);
     if (!h || !finite3(h->pos) || !finite3(h->dir) || !std::isfinite(h->speed) || !(h->speed > 0.0f) || !h->bone[0])
@@ -278,11 +316,12 @@ int hit(const RdrvrMeleeHit* h) {
     const float span = c.heavy - c.speed > 0.1f ? c.heavy - c.speed : 0.1f;
     float k = (h->speed - c.speed) / span;
     k = k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
-    float damage = c.damage * (1.0f + k);
+    float damage = (sk != strike::kNone ? strike::damage(sk, c.damage) : c.damage) * (1.0f + k);
     float game_t = 0.0f;
     rd(anchors::addr(anchors::Id::GameTime), &game_t);
     const int zone = zone_of(bone);
     uint32_t flags = c.lethal ? 4u : 2u;
+    if (sk != strike::kNone) flags = 2u;
     bool dry = c.dry;
     if (off) offhand::hit_params(h->weapon, h->speed, &damage, &flags, &dry);  // the off hand's item: its own damage and flags
     const int away = vrow[0] * prow[0] + vrow[1] * prow[1] + vrow[2] * prow[2] >= 0.0f ? 1 : 0;
@@ -308,7 +347,7 @@ int hit(const RdrvrMeleeHit* h) {
     put<uintptr_t>(info, 0xb0, pm + 0x30);
     put<uintptr_t>(info, 0xb8, 0);
     put<int32_t>(info, 0xc0, 0);
-    put<int32_t>(info, 0xc4, h->weapon);
+    put<int32_t>(info, 0xc4, game_weapon);
     put<uint32_t>(info, 0xc8, flags);
     put<float>(info, 0xcc, damage);
     put<uint32_t>(info, 0xd4, ph);   // the attacker's actor-pool handle
@@ -329,11 +368,13 @@ int hit(const RdrvrMeleeHit* h) {
         if (off) offhand::on_hit(h->victim, h->weapon, false);
         return answer(RDRVR_MELEE_HIT_DRY);
     }
-    log::info("[gunmelee] hit 0x%x %s zone %d at %.1f m/s: damage %.1f, flags %u, faces away %d, force %.2f: the game's hit (ActorHit)", h->victim, bone,
-              zone, h->speed, damage, flags, away, c.force);
+    log::info("[gunmelee] hit 0x%x %s zone %d at %.1f m/s: damage %.1f, flags %u, faces away %d, force %.2f%s%s: the game's hit (ActorHit)", h->victim, bone,
+              zone, h->speed, damage, flags, away, c.force, sk != strike::kNone ? ", the strike: " : "", sk != strike::kNone ? strike::name(sk) : "");
     using ActorHit_t = void (*)(uintptr_t actor, void* info);
     // no __try: FUN_140ad1110 enters a critical section, and a swallowed fault could leave it held (validated above)
+    strike::set_current(sk);
     reinterpret_cast<ActorHit_t>(anchors::addr(anchors::Id::ActorHit))(v, info);
+    strike::set_current(strike::kNone);
     g_recent[g_recent_next++ % 8] = {h->victim, now};
     float hp2 = -1.0f, ko2 = -1.0f;
     rd(H + 0x20, &hp2);

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -165,6 +166,69 @@ void on_post_effects(uint64_t) {
     }
 }
 
+constexpr uintptr_t kPostFxDofBlock = 0x6c0, kDofFilter = 0x1f0, kDofStrength = 0x1f8, kDofFlags = 0x1fc;
+constexpr int kDofFilterNone = 3, kDofDefaultMask = 15;
+std::atomic<int> g_dof_mask{kDofDefaultMask};
+std::atomic<int> g_dof_off_mask{kDofDefaultMask};
+std::atomic<bool> g_dof_hooked{false};
+std::atomic<uint64_t> g_dof_calls{0}, g_dof_written{0}, g_dof_kept{0};
+std::atomic<int> g_dof_seen_filter{-1};
+std::atomic<float> g_dof_seen_strength{-1.0f};
+std::atomic<uint32_t> g_dof_seen_flags{0};
+using PostChain_t = uint64_t (*)(void*, uint64_t, uint64_t, uint64_t);
+PostChain_t o_PostChain = nullptr;
+uint64_t hk_PostChain(void* postfx, uint64_t a2, uint64_t a3, uint64_t a4) {
+    char* s = postfx ? *reinterpret_cast<char**>(static_cast<char*>(postfx) + kPostFxDofBlock) : nullptr;
+    if (!s) return o_PostChain(postfx, a2, a3, a4);
+    g_dof_calls.fetch_add(1, std::memory_order_relaxed);
+    int& filter = *reinterpret_cast<int*>(s + kDofFilter);
+    float& strength = *reinterpret_cast<float*>(s + kDofStrength);
+    uint8_t* fl = reinterpret_cast<uint8_t*>(s + kDofFlags);
+    const int game_filter = filter;
+    const float game_strength = strength;
+    uint8_t game_fl[4];
+    std::memcpy(game_fl, fl, 4);
+    {
+        uint32_t packed = 0;
+        std::memcpy(&packed, game_fl, 4);
+        static std::atomic<int> logged{0};
+        if ((game_filter != g_dof_seen_filter.load(std::memory_order_relaxed) || packed != g_dof_seen_flags.load(std::memory_order_relaxed) ||
+             std::fabs(game_strength - g_dof_seen_strength.load(std::memory_order_relaxed)) > 0.05f) &&
+            logged.fetch_add(1, std::memory_order_relaxed) < 60)
+            log::info("[render] the game's DOF: filter %d, strength %.2f, soft %d, soft cinematic %d, +0x1fe %d, +0x1ff %d (ours: mask %d)", game_filter,
+                      game_strength, game_fl[0], game_fl[1], game_fl[2], game_fl[3], g_dof_mask.load(std::memory_order_relaxed));
+        g_dof_seen_filter.store(game_filter, std::memory_order_relaxed);
+        g_dof_seen_strength.store(game_strength, std::memory_order_relaxed);
+        g_dof_seen_flags.store(packed, std::memory_order_relaxed);
+    }
+    const int mask = g_dof_mask.load(std::memory_order_relaxed);
+    if (mask == 0) return o_PostChain(postfx, a2, a3, a4);
+    int w_filter = game_filter;
+    float w_strength = game_strength;
+    uint8_t w_fl[4];
+    std::memcpy(w_fl, game_fl, 4);
+    if (mask & 1) w_fl[0] = w_fl[1] = 0;
+    if (mask & 2) w_strength = 0.0f;
+    if (mask & 4) w_filter = kDofFilterNone;
+    if ((mask & 8) && w_fl[3] == 3) w_fl[3] = 0;
+    filter = w_filter;
+    strength = w_strength;
+    std::memcpy(fl, w_fl, 4);
+    g_dof_written.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t r = o_PostChain(postfx, a2, a3, a4);
+    bool kept = false;
+    if (filter == w_filter) filter = game_filter;
+    else kept = true;
+    if (strength == w_strength) strength = game_strength;
+    else kept = true;
+    for (int i = 0; i < 4; ++i) {
+        if (fl[i] == w_fl[i]) fl[i] = game_fl[i];
+        else kept = true;
+    }
+    if (kept) g_dof_kept.fetch_add(1, std::memory_order_relaxed);
+    return r;
+}
+
 void on_frame_end(uint64_t) {
     if (anchors::stand_down()) return;
     char* postfx = pointer_at(anchors::Id::PostFxSingleton);
@@ -200,6 +264,17 @@ bool install() {
         }
         log::info("[render] motion blur %s; the heat haze %s", g_blur_off.load() ? "forced off (in memory)" : "the game's setting",
                   g_haze_on.load() ? "the game's" : "off");
+    }
+    {
+        const bool off = config::get_string("Render", "DepthOfField", "off") != "game";
+        int m = config::get_int("Render", "DepthOfFieldMask", kDofDefaultMask);
+        if (m < 1 || m > 15) m = kDofDefaultMask;
+        g_dof_mask = off ? m : 0;
+        g_dof_off_mask = m;
+        if (!anchors::stand_down() && anchors::present(anchors::Id::PostChain))
+            g_dof_hooked = hooks::install("RDR post chain (depth of field)", reinterpret_cast<void*>(anchors::addr(anchors::Id::PostChain)),
+                                          hk_PostChain, &o_PostChain);
+        log::info("[render] depth of field %s (mask %d), hook %s", off ? "off" : "the game's", m, g_dof_hooked.load() ? "on" : "not installed");
     }
     g_full_jitter = config::get_bool("Render", "DlssFullJitter", true);
     if (!anchors::stand_down()) d3d::add_frame_end_listener(on_jitter_frame_end);  // DLSS from the game's menu too
@@ -255,6 +330,29 @@ bool heat_haze_on() { return g_haze_on.load(); }
 void set_heat_haze(bool on, bool save) {
     if (g_haze_on.exchange(on) != on) log::info("[render] the heat haze %s", on ? "the game's" : "off");
     if (save) config::set("Render", "HeatHaze", on ? "1" : "0");
+}
+bool dof_off() { return g_dof_mask.load() != 0; }
+bool dof_available() { return g_dof_hooked.load(); }
+void set_dof_off(bool off, bool save) {
+    const int m = off ? g_dof_off_mask.load() : 0;
+    if (g_dof_mask.exchange(m) != m) log::info("[render] depth of field %s (mask %d)", off ? "off" : "the game's", m);
+    if (save) config::set("Render", "DepthOfField", off ? "off" : "game");
+}
+void set_dof_mask(int m) {
+    if (m < 0 || m > 15) return;
+    if (m) g_dof_off_mask = m;
+    g_dof_mask = m;
+    log::info("[render] test: depth of field mask %d", m);
+}
+void dof_text(char* out, size_t len) {
+    const uint32_t f = g_dof_seen_flags.load();
+    std::snprintf(out, len,
+                  "dof: %s (mask %d, hook %d) | the game's last: filter %d, strength %.2f, soft %u, soft cinematic %u, +0x1fe %u, +0x1ff %u | "
+                  "chain calls %llu, written %llu, a game write kept %llu",
+                  g_dof_mask.load() ? "off" : "the game's", g_dof_mask.load(), g_dof_hooked.load() ? 1 : 0, g_dof_seen_filter.load(),
+                  g_dof_seen_strength.load(), f & 0xff, (f >> 8) & 0xff, (f >> 16) & 0xff, (f >> 24) & 0xff,
+                  static_cast<unsigned long long>(g_dof_calls.load()), static_cast<unsigned long long>(g_dof_written.load()),
+                  static_cast<unsigned long long>(g_dof_kept.load()));
 }
 void post_text(char* out, size_t len) {
     char* postfx = anchors::stand_down() ? nullptr : pointer_at(anchors::Id::PostFxSingleton);

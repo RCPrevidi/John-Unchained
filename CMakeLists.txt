@@ -86,6 +86,17 @@ add_library(rdrvr_core SHARED
     src/core/held_prop.cpp
     src/core/aim.cpp
     src/core/scope.cpp
+    src/core/move_probe.cpp
+    src/core/fps_move.cpp
+    src/core/climb.cpp
+    src/core/kit/john_hand.cpp
+    src/core/kit/john_contact.cpp
+    src/core/kit/john_grab.cpp
+    src/core/kit/john_lean.cpp
+    src/core/npc_grab.cpp
+    src/core/reins.cpp
+    src/core/road.cpp
+    src/core/world_coll.cpp
     src/core/reload.cpp
     src/core/gestures.cpp
     src/core/whistle.cpp
@@ -93,7 +104,12 @@ add_library(rdrvr_core SHARED
     src/core/bgfocus.cpp
     src/core/wheel.cpp
     src/core/gun_melee.cpp
+    src/core/strike.cpp
     src/core/offhand.cpp
+    src/core/watch.cpp
+    src/core/flywheel.cpp
+    src/core/casings.cpp
+    src/core/spurs.cpp
     src/core/horseshoe.cpp
     src/core/pgo.cpp
     src/core/probe.cpp

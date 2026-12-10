@@ -45,8 +45,6 @@ uint32_t last_fault_hash();  // the latest one's hash (0 for a plugin op)
 bool faulted(uint64_t id);   // request `id` faulted (one of the latest 16 that did): its 0 is no answer of the game's
 // A function the core runs at the start of each script tick, on the game thread, before the tick's requests (slot 0: the
 // reticle's barrel probe, aim.cpp; slot 1, 2026-10-29: [Hands] OffHandItems' throw, offhand.cpp; slot 2, 2026-10-31: the
-// test-only probe commands, probe.cpp, set only once a probe command is sent). It may queue natives;
-// their results come in the same tick.
 void set_tick_hook(void (*hook)(), int slot = 0);
 // (round 130) `f` run once on the next script tick, on its thread (one at a time: a later call before the tick replaces it)
 void run_on_tick(void (*f)());

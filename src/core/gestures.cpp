@@ -28,6 +28,7 @@
 #include "core/offhand.h"
 #include "core/pose.h"
 #include "core/reload.h"
+#include "core/strike.h"
 #include "core/whistle.h"
 #include "core/xr.h"
 
@@ -998,6 +999,42 @@ void frame() {
             if (g_count[h] < kSamples) ++g_count[h];
         }
     }
+    for (int h = 0; h < 2; ++h) {
+        const int jh = bp.ctrl[0] == h ? 0 : 1;
+        strike::HandIn hi;
+        hi.ok = bp.hand_ok[jh] && (st.weapon < 0 || controls::one_hand_fist() == h);
+        std::memcpy(hi.wrist, bp.hand[jh], sizeof(hi.wrist));
+        std::memcpy(hi.wrist_rot, bp.wrist_drawn[jh], sizeof(hi.wrist_rot));
+        hi.tip_ok = bp.tips_ok[jh];
+        std::memcpy(hi.tip, bp.index_tip[jh], sizeof(hi.tip));
+        hi.grip = hands::get(h).grip;
+        strike::hand_frame(h, jh, hi, now);
+    }
+    {
+        strike::ClubIn ci;
+        const int cmode = strike::club_mode();
+        if (cmode != 0) {
+            const dual::State ds = dual::state();
+            double pms = -1.0;
+            static uint64_t s_club_line = 0;
+            const bool top_now = ds.carry && ds.john >= 0 && ds.john <= 1 && body::top_grab_of(ds.john, holster::two_hand_grab().serial);
+            if (top_now) s_club_line = ds.carry_line;
+            const bool top = top_now || (ds.carry && ds.carry_line != 0 && ds.carry_line == s_club_line);
+            const bool placed = ds.carry_T_ok || (ds.carry && ds.carry_line != dual::carry_serial());
+            if (ds.carry && placed && ds.john >= 0 && ds.john <= 1 && reload::is_long_gun(ds.carry_weapon) &&
+                (cmode == 2 || top) && body::carried_gun_pose(ci.M, &pms) && now - pms < 100.0) {
+                ci.ok = true;
+                ci.pose_ms = pms;
+                ci.weapon = ds.carry_weapon;
+                ci.john = ds.john;
+                std::memcpy(ci.root, bp.root, sizeof(ci.root));
+                std::memcpy(ci.hand, bp.hand[ds.john], sizeof(ci.hand));
+                dual::CarryTwo ct;
+                ci.two = dual::carry_two(&ct) && ct.on;
+            }
+        }
+        strike::club_frame(ci, now);
+    }
     gm::frame(now, &bp, &st);  // [Gestures] GunMelee (off: one flag check)
     ohs::frame(now, &bp, &st);  // [Hands] OffHandItems: the off hand's knife (none held: one check)
     dgs::frame(now, &bp, &st);  // the second gun's own swing (none out: one check)
@@ -1227,7 +1264,8 @@ void frame() {
         g_last_speed[h] = s;
         if (s > g_peak_speed[h]) g_peak_speed[h] = s;
         const bool stance = st.weapon < 0 && controls::fist_stance();  // [Gestures] FistsBothTriggers: both held
-        if (!melee && !lasso && !stance) continue;
+        const bool ohf = controls::one_hand_fist() == h;
+        if (!melee && !lasso && !stance && !ohf) continue;
         const float along = v[0] * point[0] + v[1] * point[1] + v[2] * point[2];
         // a punch or a stab: fists (nothing in hand), the knife or the torch; either hand, past the threshold and
         // forward (pulling the hand back after a punch is not another)
@@ -1236,7 +1274,7 @@ void frame() {
         // without it as Melee says. The knife and the torch: Melee.
         const bool fists_ok = st.weapon < 0 && (controls::fists_both_triggers() ? stance : melee);
         // (step 5, O4) not the hand holding an off-hand item: its own stab (offhand's) strikes, not the game's attack
-        if ((fists_ok || (melee && ((st.weapon == kKnife || st.weapon == kTorch) && h != torch_sec && !offhand::held(h)))) &&
+        if ((fists_ok || ohf || (melee && ((st.weapon == kKnife || st.weapon == kTorch) && h != torch_sec && !offhand::held(h)))) &&
             s > g_swing_speed.load(std::memory_order_relaxed) && !(holster::game_gate() & 3) &&  // (round 125: no attack at a table game)
             fwd_speed > 0.4f * s && now >= next_ok[h] && !whistle::at_mouth(h)) {  // run 8: a hand to the mouth is no punch
             next_ok[h] = now + 400.0;
@@ -1251,10 +1289,17 @@ void frame() {
                 }
                 continue;
             }
-            if (st.weapon < 0)
-                controls::inject(0, 255, 0, 120, 255, g_fist_lead_ms.load(std::memory_order_relaxed));  // the fists: the stance first
-            else
+            if (ohf) {
+                const bool by_mod = strike::hand_swing(h, s, now, true);
+                if (!by_mod) log::info("[gestures] %s hand's one-hand fist swing %.1f m/s: [Strike] declined it (FistStrike=game, or Strike off)",
+                                       h ? "right" : "left", s);
+            } else if (st.weapon < 0) {
+                const bool by_mod = fists_ok && strike::hand_swing(h, s, now);
+                if (!by_mod || strike::fists_by_game())
+                    controls::inject(0, 255, 0, 120, 255, g_fist_lead_ms.load(std::memory_order_relaxed));  // the fists: the stance first
+            } else {
                 controls::inject(0, 255, 0, 120);
+            }
             g_punches.fetch_add(1, std::memory_order_relaxed);
             g_last_swing_ms = now;
             log::info("[gestures] %s hand swing %.1f m/s: the attack (weapon %d)", h ? "right" : "left", s, st.weapon);

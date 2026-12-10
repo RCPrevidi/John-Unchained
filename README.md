@@ -1,3 +1,61 @@
+# John Unchained: Red Dead Redemption in VR, with John's whole body in your hands
+
+John Unchained is a fork of **[RDRVR](https://github.com/Disonomouss/RDRVR)** by Disonomouss, the native-stereo VR mod
+for the PC port of Red Dead Redemption. All of RDRVR is here; John Unchained adds a first-person body you play with your
+hands. Version 0.6, tested with a Meta Quest 3 on Virtual Desktop.
+
+> Unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. It contains no game
+> files: the pocket watch's dial is made from your own game files when you install.
+
+## What it adds
+
+**Body and movement**
+- FPS-style movement with strafing, the stick's walk-to-sprint gait, sprint with A that follows the game's stamina.
+- Climbing with your hands, hands that stop on surfaces and guns, grabbing people.
+- Room-scale walking that rides moving platforms (rafts, trains), a hybrid snap/smooth turn.
+
+**Fighting with your body**
+- Kicks, stomps, punches, a karate chop and a flying kick that homes in, with knockdowns that never kill.
+- "Caveman John": a long gun carried from the top is a club.
+
+**Guns by hand**
+- Work the lever, the pump, the bolt and the revolver's cylinder yourself; take rounds into your palm and thumb them in.
+- Rounds drawn in the chambers, spent cases dropping as the action opens.
+- Spin a revolver on your trigger finger and catch it by the grip.
+- Holsters on your own belt and saddle scabbards, placed by hand; aiming a mounted gun.
+
+**Riding**
+- Steer with the reins, raise the pace with a flick or A, brake with the trigger; road follow, wagons.
+
+**The pocket watch**
+- The in-game time and your money on the game's own dial, summoned with an open palm, back on its chain when you let go.
+- A or X opens the map, B or Y the satchel.
+
+**Dead Eye**
+- Paint the marks with a tap or a hold, duel styles.
+
+**Sounds**
+- Spurs, the reins' snap, punches, kicks, the watch's tick, spent cases (made from Pixabay sounds: [CREDITS.md](CREDITS.md)).
+
+## Game versions
+
+- **v1.0.40:** played and tested in a headset.
+- **v1.0.42** (current Steam / Rockstar Games Launcher / Epic): the dll carries the original RDRVR's addresses for this
+  version (`src/core/anchors_v42.inc`, made by `tools/make_v42_table.py`). Not tested by us: please report how it runs.
+- Any other version: the mod stands down and the game shows on a flat screen, as RDRVR does.
+
+## Install
+
+Download the release zip, install RedHook v0.8 first, then run `Install.cmd` (the zip's README.txt has the details).
+It uses RDRVR's file names: install it in place of RDRVR, not beside it.
+
+## Building
+
+As RDRVR (below), plus `tools/watch_dial/build_watch_dial.ps1` (needs `vcpkg install zstd:x64-windows-static`) for the
+pocket watch's dial tool. `tools/package.ps1` makes the release zip.
+
+---
+
 # RDRVR: Red Dead Redemption in VR
 
 A native-stereo VR mod for the PC port of **Red Dead Redemption** (2024). The game draws the scene once per eye from

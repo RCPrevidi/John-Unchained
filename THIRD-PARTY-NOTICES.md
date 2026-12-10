@@ -27,5 +27,12 @@ the DXC DLL beside it):
   (c) Microsoft Corporation. When the DLL is distributed, its LICENSE-LLVM.txt and LICENCE-MIT.txt go with it, as
   their terms require. Its dxil.dll (Microsoft's own licence) is not used.
 
-Red Dead Redemption is a trademark of Take-Two Interactive Software. RDRVR is an unofficial fan project, not affiliated
-with or endorsed by Rockstar Games or Take-Two Interactive. It contains no game files.
+The pocket watch's dial tool (tools/watch_dial, RDRVR_Converter\rdrvr_watch_dial.exe) is linked statically with
+Zstandard (https://github.com/facebook/zstd), BSD-3-Clause License, Copyright (c) Meta Platforms, Inc. and affiliates.
+It reads the player's own game files on the player's PC; nothing of the game's is included.
+
+The sound effects (RDRVR_fx_*.wav) are made from sounds on Pixabay, under the Pixabay Content License: CREDITS.md
+names each one and its maker.
+
+Red Dead Redemption is a trademark of Take-Two Interactive Software. RDRVR and John Unchained are unofficial fan
+projects, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. They contain no game files.

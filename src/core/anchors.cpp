@@ -25,12 +25,28 @@ struct Entry {
     const char* bytes;
 };
 
-constexpr Entry kEntries[] = {
+constexpr Entry kEntries40[] = {
 #define ANCHOR(name, kind, rva, n, bytes) {#name, Kind::kind, rva, n, bytes},
 #include "core/anchors.inc"
 #undef ANCHOR
 };
-constexpr int kEntryCount = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));
+constexpr Entry kEntries42[] = {
+#define ANCHOR(name, kind, rva, n, bytes) {#name, Kind::kind, rva, n, bytes},
+#include "core/anchors_v42.inc"
+#undef ANCHOR
+};
+static_assert(sizeof(kEntries40) == sizeof(kEntries42), "anchors_v42.inc must hold anchors.inc's rows: tools/make_v42_table.py");
+constexpr int kEntryCount = static_cast<int>(sizeof(kEntries40) / sizeof(kEntries40[0]));
+
+bool running_exe_is(uint32_t stamp, uint32_t size) {
+    const auto b = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    if (!b) return false;
+    auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(b);
+    auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(b + dos->e_lfanew);
+    return nt->FileHeader.TimeDateStamp == stamp && nt->OptionalHeader.SizeOfImage == size;
+}
+const bool g_is42 = running_exe_is(RDRVR_EXE42_TIMESTAMP, RDRVR_EXE42_SIZEOFIMAGE);
+const Entry* const kEntries = g_is42 ? kEntries42 : kEntries40;
 
 std::atomic<bool> g_verified{false};
 std::atomic<bool> g_ok{false};
@@ -41,9 +57,10 @@ uint32_t g_rva[kEntryCount];
 bool g_absent[kEntryCount];  // an optional anchor this build lacks (relocated only): addr() is 0 for it
 bool g_prechecked[kEntryCount];  // precheck(): matched before verify() (the bootstrap thread, before verify())
 const bool g_rva_init = [] {
-    for (int i = 0; i < kEntryCount; ++i) g_rva[i] = kEntries[i].rva;
+    for (int i = 0; i < kEntryCount; ++i) g_rva[i] = kEntries[i].rva, g_absent[i] = kEntries[i].rva == 0;
     return true;
 }();
+constexpr bool kPortedBuild = true;
 
 // ---- the build report (another build of RDR.exe): what tools/gen_buildsig.py took from the analysed one
 struct Sig {
@@ -189,6 +206,7 @@ constexpr Optional kOptional[] = {
     {"LetterboxClear", "the pre-pass arrays ([Stereo] PrepassArrays, test only) are off on this build"},
     {"MotionBlurSetter", "motion blur is not forced off on this build ([Render] MotionBlur: the game's setting)"},
     {"MiragerDownsample", "the heat haze toggle ([Render] HeatHaze) is off on this build"},
+    {"PostChain", "the depth of field switch ([Render] DepthOfField) is off on this build: the game's DOF stays"},
     {"PrepassLetterboxCall", "the pre-pass arrays ([Stereo] PrepassArrays, test only) are off on this build"},
     {"PrepassPreWalk", "the pre-pass union cull ([Stereo] PrepassUnionCull, test only) is off on this build"},
     {"PrepassPreWalkCall", "the pre-pass union cull ([Stereo] PrepassUnionCull, test only) is off on this build"},
@@ -611,25 +629,39 @@ bool precheck(Id id) {
 bool exe_matches() {
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base());
     auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base() + dos->e_lfanew);
+    if (g_is42) return true;
     return nt->FileHeader.TimeDateStamp == RDRVR_EXE_TIMESTAMP && nt->OptionalHeader.SizeOfImage == RDRVR_EXE_SIZEOFIMAGE;
 }
 
-bool relocated() { return g_relocated.load(); }
+bool is_v42() { return g_is42; }
+bool is_v40() { return !g_is42 && exe_matches(); }
+
+bool relocated() { return (kPortedBuild && !g_is42) || g_relocated.load(); }
 
 bool verify() {
     auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base());
     auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base() + dos->e_lfanew);
     log::info("[anchors] RDR.exe base %p, TimeDateStamp %#lx, SizeOfImage %#lx (expected %#x / %#x)",
               reinterpret_cast<void*>(base()), nt->FileHeader.TimeDateStamp, nt->OptionalHeader.SizeOfImage,
-              RDRVR_EXE_TIMESTAMP, RDRVR_EXE_SIZEOFIMAGE);
+              g_is42 ? RDRVR_EXE42_TIMESTAMP : RDRVR_EXE_TIMESTAMP, g_is42 ? RDRVR_EXE42_SIZEOFIMAGE : RDRVR_EXE_SIZEOFIMAGE);
     bool ok = exe_matches();
-    if (!ok) log::error("[anchors] this RDR.exe is not the analysed build (v42_PC-49788435): looking for its anchors");
+    if (ok && kPortedBuild) {
+        int absent = 0;
+        for (int i = 0; i < kEntryCount; ++i) absent += g_absent[i];
+        log::info("[anchors] the %s table: %d anchors, %d absent on this build",
+                  g_is42 ? "v1.0.42 (the original RDRVR's)" : "v1.0.40", kEntryCount, absent);
+        for (int i = 0; i < kEntryCount; ++i)
+            if (g_absent[i]) log::warn("[anchors] %s is absent on this build", kEntries[i].name);
+    }
+    if (!ok) log::error("[anchors] this RDR.exe is neither v1.0.40 nor v1.0.42: looking for its anchors");
 
     int bad = 0, checked = 0;
-    for (const Entry& e : kEntries) {
+    for (int ei = 0; ei < kEntryCount; ++ei) {
+        const Entry& e = kEntries[ei];
         if (e.kind == Kind::Global) continue;
+        if (!e.rva) continue;
         ++checked;
-        if (g_prechecked[&e - kEntries]) continue;  // checked before it was hooked (precheck)
+        if (g_prechecked[ei]) continue;  // checked before it was hooked (precheck)
         const auto* p = reinterpret_cast<const unsigned char*>(base() + e.rva);
         if (std::memcmp(p, e.bytes, e.n) != 0) {
             char got[64] = {};
