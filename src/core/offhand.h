@@ -78,6 +78,11 @@ bool strike_hand(int* h, int* jh, int* weapon);
 // and that hit's damage, flags and dry run
 bool strike_weapon(int weapon);
 void hit_params(int weapon, float speed, float* damage, uint32_t* flags, bool* dry);
+bool bayonet_points(int* h, float hilt[3], float tip[3]);
+bool bayonet_fixed();
+void set_main_knife(bool on);
+const char* john_knife_model();
+float knife_blade();
 // gun_melee::hit, the plugin's tick, after the game's hit was made (code RDRVR_MELEE_HIT_OK, or a dry one): the torch's
 // fire on the person struck (a made hit only)
 void on_hit(uint32_t victim, int weapon, bool made);

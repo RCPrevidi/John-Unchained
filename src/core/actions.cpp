@@ -270,6 +270,21 @@ std::atomic<float> g_rev_hammer{1.0f};  // the single action's drawn hammer, 0 d
 std::atomic<int> g_rev_weapon{-1};      // that revolver in hand with RevolverControl=cock, else -1
 std::atomic<uint64_t> g_cocked_n{0};
 bool single_action(int w) { return w == 4 || w == 5 || w == 7; }
+constexpr int kDaWeapon = 6;
+constexpr float kDaReset = 0.30f;
+constexpr double kDaFireWindowMs = 600.0;
+std::atomic<bool> g_da_on{true};
+std::atomic<float> g_da_fire_at{0.95f}, g_da_slack{0.08f};
+bool g_da_was = false;
+bool g_da_cocked = false;
+bool g_da_fell = false;
+bool g_da_tprev = false;
+double g_da_fire_until = 0.0;
+float g_da_frac = 0.0f;
+std::atomic<bool> g_da_hold{false}, g_da_pulling{false};
+std::atomic<bool> g_da_act{false};
+std::atomic<double> g_da_seen_ms{0.0};
+std::atomic<uint64_t> g_da_falls{0}, g_da_pull_shots{0}, g_da_cocked_shots{0}, g_da_cocks{0}, g_da_dry{0};
 // (2026-11-01, GOAL-offhand-fixes F3; round 63 check 3: "the Volcanic does not cock") the Volcanic as the second gun with
 // VolcanicControl=stick: its lever worked by its stick's flick after each shot, as a single action's cock (its hammer
 // drawn down until then, the pull held); it never opens
@@ -698,6 +713,89 @@ constexpr float kKnob13a[3] = {0.022f, 0.047f, 0.002f};   // the Bolt Action's (
 constexpr float kKnob20[3] = {0.0313f, 0.0794f, -0.0765f};  // the Carcano's (far (0.0405 0.1006 -0.0249))
 float g_bolt_z0_gun[3] = {};  // (r88 K2) the in-hand zone shut, in the drawn gun's frame (the status), under g_mutex
 bool g_bolt_z0_gun_ok = false;
+constexpr int kEnfieldW = 13;
+std::atomic<bool> g_enfield_model{false};
+bool is_enfield(int w) { return w == kEnfieldW && g_enfield_model.load(std::memory_order_relaxed); }
+std::atomic<bool> g_python_model{false};
+struct BoltGeo {
+    float rise = kBoltRise, stroke = kBoltStroke;
+};
+const BoltGeo& bolt_geo(int w) {
+    static const BoltGeo kOld{}, kEnf{kBoltRise, kEnfieldStroke};
+    return is_enfield(w) ? kEnf : kOld;
+}
+std::atomic<bool> g_bcock_on{true};
+std::atomic<float> g_bcock{1.0f};
+std::atomic<float> g_bcock_drop_ms{35.0f};
+std::atomic<float> g_bcock_travel{kEnfieldCock};
+bool g_bcock_fired = false;
+double g_bcock_ms = -1e12;
+std::atomic<uint64_t> g_bcock_drops{0}, g_bcock_cocks{0};
+std::atomic<bool> g_bround_on{true};
+std::atomic<int> g_bround{0};
+std::atomic<double> g_bround_t0{0.0};
+std::atomic<float> g_bround_at{0.97f};
+std::atomic<float> g_bround_rise_ms{110.0f};
+std::atomic<int> g_bround_hand{-1};
+std::atomic<uint64_t> g_bround_rises{0}, g_bround_hides{0};
+float g_enf_clip = -1.0f;
+float bolt_travel(int w) {
+    if (!is_enfield(w) || !g_bround_on.load(std::memory_order_relaxed)) return g_bolt_travel;
+    return std::fmax(g_bolt_travel, g_bround_at.load(std::memory_order_relaxed) * bolt_geo(w).stroke);
+}
+void enfield_cock_step(float blift, double now) {
+    if (!g_bcock_on.load(std::memory_order_relaxed)) {
+        g_bcock.store(1.0f, std::memory_order_relaxed);
+        return;
+    }
+    if (g_bcock_fired && blift >= 0.95f) {
+        g_bcock_fired = false;
+        g_bcock_cocks.fetch_add(1, std::memory_order_relaxed);
+        log::info("[actions] Enfield: the cocking piece cocked by the handle's lift");
+    }
+    float v = 1.0f;
+    if (g_bcock_fired) {
+        const float len = g_bcock_drop_ms.load(std::memory_order_relaxed);
+        const float t = len > 0.0f ? static_cast<float>((now - g_bcock_ms) / len) : 1.0f;
+        v = t >= 1.0f ? 0.0f : t <= 0.0f ? 1.0f : 1.0f - t * t;
+        if (blift > v) v = blift;
+    }
+    g_bcock.store(v, std::memory_order_relaxed);
+}
+void enfield_round_step(float clip, float bslide, bool needs, double now) {
+    if (!g_bround_on.load(std::memory_order_relaxed)) {
+        g_bround.store(0, std::memory_order_relaxed);
+        return;
+    }
+    int s = g_bround.load(std::memory_order_relaxed);
+    const int was = s;
+    if (clip < 0.5f) {
+        s = 0;
+    } else if (s == 0) {
+        if (bslide >= g_bround_at.load(std::memory_order_relaxed)) {
+            s = 2;
+            g_bround_t0.store(now, std::memory_order_relaxed);
+            g_bround_rises.fetch_add(1, std::memory_order_relaxed);
+        } else if (!needs && bslide <= 0.0f) {
+            s = 1;
+        }
+    } else if (s == 2 && now - g_bround_t0.load(std::memory_order_relaxed) >= g_bround_rise_ms.load(std::memory_order_relaxed)) {
+        s = 1;
+    }
+    if (s != was) {
+        g_bround.store(s, std::memory_order_relaxed);
+        if (s == 2) log::info("[actions] Enfield: the bolt past the magazine (%.2f of its travel): a round rises (clip %.0f)", bslide, clip);
+        else if (s == 0) log::info("[actions] Enfield: no round on the bolt (clip %.0f)", clip);
+    }
+}
+void enfield_shot(double now) {
+    if (g_bround.exchange(0, std::memory_order_relaxed) != 0) g_bround_hides.fetch_add(1, std::memory_order_relaxed);
+    if (g_bcock_on.load(std::memory_order_relaxed)) {
+        g_bcock_fired = true;
+        g_bcock_ms = now;
+        g_bcock_drops.fetch_add(1, std::memory_order_relaxed);
+    }
+}
 // [Reload] CarriedBolt (2026-10-28, off; GOAL-weapons-handling.md item 1, the user: "When holding bolt action with
 // foregrip only, should be able to work bolt with gun hand"): a bolt gun carried by its foregrip ([Hands]
 // CarryByForegrip) has its bolt worked by the free gun hand by the same strokes as the other hand's in hand (BoltParts:
@@ -1088,8 +1186,10 @@ uint64_t g_trace_n = 0;
 void bolt_step(int w, const char* tag, bool bparts, int bh, int holder, const float* oh, float gripv, const float* ref, const float* u,
                const float* up, const float* zone0, float take_d, float& blift, float& bslide) {
     // the zone: the bolt's handle, with BoltParts where it is drawn (up with its turn, back with the bolt)
+    const BoltGeo& geo = bolt_geo(w);
+    const float travel = bolt_travel(w);
     for (int i = 0; i < 3; ++i)
-        g_bolt_zone[i] = zone0[i] + (bparts ? up[i] * blift * kBoltRise - u[i] * bslide * kBoltStroke : 0.0f);
+        g_bolt_zone[i] = zone0[i] + (bparts ? up[i] * blift * geo.rise - u[i] * bslide * geo.stroke : 0.0f);
     const float dx = oh[0] - g_bolt_zone[0], dy = oh[1] - g_bolt_zone[1], dz = oh[2] - g_bolt_zone[2];
     g_bolt_d = std::sqrt(dx * dx + dy * dy + dz * dz);
     const bool in = g_bolt_d < g_bolt_r && g_bolt_d < take_d;  // (CarriedBolt: nearer the bolt than the take-back)
@@ -1109,8 +1209,8 @@ void bolt_step(int w, const char* tag, bool bparts, int bh, int holder, const fl
         g_bolt_grip = true;
         g_bolt_ctrl = bh;
         // a bolt already back stays back (BoltParts: where it is drawn, its handle as turned)
-        g_bolt_s0 = bparts ? s - bslide * kBoltStroke : g_bolt_back ? s - g_bolt_travel : s;
-        g_bolt_h0 = hgt - blift * kBoltRise;
+        g_bolt_s0 = bparts ? s - bslide * geo.stroke : g_bolt_back ? s - travel : s;
+        g_bolt_h0 = hgt - blift * geo.rise;
         g_ooo = false;
         controllers::pulse(bh, 0.35f, 30);
         log::info("[actions] bolt (%d%s): gripped (%.3f m from its zone)%s", w, tag, g_bolt_d, g_needs ? "" : ", the action already worked");
@@ -1120,7 +1220,7 @@ void bolt_step(int w, const char* tag, bool bparts, int bh, int holder, const fl
         g_bolt_s = s - g_bolt_s0;
         const GunSounds* gs = gun_sounds(w);
         if (bslide <= 0.0f) {  // the bolt forward: the handle turns with the hand's rise
-            const float l = (hgt - g_bolt_h0) / kBoltRise;
+            const float l = (hgt - g_bolt_h0) / geo.rise;
             blift = l < 0.0f ? 0.0f : l > 1.0f ? 1.0f : l;
             if (!g_bolt_up && blift >= 0.95f) {
                 g_bolt_up = true;
@@ -1145,10 +1245,10 @@ void bolt_step(int w, const char* tag, bool bparts, int bh, int holder, const fl
             }
         }
         if (g_bolt_up) {  // the handle up: the bolt drawn back by the pull, 1:1 to its stop
-            const float b = g_bolt_s / kBoltStroke;
+            const float b = g_bolt_s / geo.stroke;
             bslide = g_bolt_s <= 0.015f ? 0.0f : b > 1.0f ? 1.0f : b;  // within 1.5 cm of shut: shut
             if (bslide > 0.0f) blift = 1.0f;  // out of its lock the handle is all the way up
-            if (!g_bolt_back && g_bolt_s >= g_bolt_travel) {
+            if (!g_bolt_back && g_bolt_s >= travel) {
                 if (g_needs) {
                     g_bolt_back = true;
                     g_action_opens.fetch_add(1, std::memory_order_relaxed);
@@ -1173,7 +1273,7 @@ void bolt_step(int w, const char* tag, bool bparts, int bh, int holder, const fl
         }
     } else if (g_bolt_grip && grip) {
         g_bolt_s = s - g_bolt_s0;
-        if (!g_bolt_back && g_bolt_s >= g_bolt_travel) {
+        if (!g_bolt_back && g_bolt_s >= travel) {
             if (g_needs) {
                 g_bolt_back = true;
                 g_action_opens.fetch_add(1, std::memory_order_relaxed);
@@ -1718,6 +1818,10 @@ void carried_frame(double now, bool on) {
                 bolt_step(g_cb_weapon, ", carried", bparts, gun_h, ds.ctrl, oh, press(), o, u, upv, z0, by_trig ? 1e9f : g_cb_take, lift, slide);
                 if (by_trig) g_bolt_want[gun_h] = false;
                 g_cbs = bolt_get();
+                if (is_enfield(g_cb_weapon)) {
+                    enfield_cock_step(bparts ? lift : 0.0f, now);
+                    if (g_enf_clip >= 0.0f) enfield_round_step(g_enf_clip, bparts ? slide : 0.0f, g_cbs.needs, now);
+                }
                 // (the review) and while the hand is at the bolt: the pull's own ramp to the grip never the game's either
                 if (by_trig && (g_cbs.grip || g_bolt_d < g_bolt_r) && gun_h >= 0 && gun_h < 2) g_cb_trig_latch[gun_h].store(true, std::memory_order_relaxed);
                 std::memcpy(g_cb_zone, g_bolt_zone, sizeof(g_cb_zone));
@@ -2376,6 +2480,78 @@ void second_frame(double now, bool deadeye) {
     }
 }
 
+bool da_frame(Kind k, int w, bool deadeye, const hands::Hand& gh, int gun_h, const RdrvrActorState& st, double now, float* ham) {
+    *ham = -1.0f;
+    const bool act = g_da_on.load(std::memory_order_relaxed) && k == kRevolver && w == kDaWeapon && !deadeye && gh.valid;
+    const float t = gh.valid && !menu::visible() && !whistle::suppressed(gun_h) ? gh.trigger : 0.0f;
+    g_da_act.store(act, std::memory_order_relaxed);
+    g_da_seen_ms.store(now, std::memory_order_relaxed);
+    if (!act) {
+        g_da_was = g_da_cocked = false;
+        g_da_frac = 0.0f;
+        g_da_hold.store(false, std::memory_order_relaxed);
+        g_da_pulling.store(false, std::memory_order_relaxed);
+        return false;
+    }
+    if (!g_da_was) {
+        g_da_was = true;
+        g_da_cocked = false;
+        g_da_fell = t >= kDaReset;
+        g_da_fire_until = 0.0;
+        g_da_frac = 0.0f;
+    }
+    if (g_da_fell && now >= g_da_fire_until && t < kDaReset) g_da_fell = false;
+    bool hold = false, pulling = false;
+    if (g_open) {
+        g_da_frac = 0.0f;
+        *ham = 0.0f;
+    } else if (g_da_cocked) {
+        hold = g_da_fell;
+        if (!hold && t > 0.6f && !g_da_tprev && st.clip < 0.5f) {
+            g_da_cocked = false;
+            g_da_fell = true;
+            g_da_fire_until = now + kDaFireWindowMs;
+            *ham = 0.0f;
+            g_da_falls.fetch_add(1, std::memory_order_relaxed);
+            g_da_dry.fetch_add(1, std::memory_order_relaxed);
+            audio::empty_click(gun_h, w);
+            log::info("[actions] Double-action (%d): cocked, a pull with it empty: the hammer falls, the click", w);
+        }
+    } else if (g_da_fell) {
+        *ham = 0.0f;
+        hold = now >= g_da_fire_until;
+    } else {
+        const float s0 = g_da_slack.load(std::memory_order_relaxed), f1 = g_da_fire_at.load(std::memory_order_relaxed);
+        if (t >= f1) {
+            g_da_fell = true;
+            g_da_fire_until = now + kDaFireWindowMs;
+            g_da_frac = 0.0f;
+            g_cyl_rounds[w].fetch_add(1, std::memory_order_relaxed);
+            *ham = 0.0f;
+            dual::quick_shot(w);
+            g_da_falls.fetch_add(1, std::memory_order_relaxed);
+            controllers::pulse(gun_h, 0.35f, 12);
+            if (st.clip < 0.5f) {
+                g_da_dry.fetch_add(1, std::memory_order_relaxed);
+                audio::empty_click(gun_h, w);
+            }
+            const uint64_t n = g_da_falls.load(std::memory_order_relaxed);
+            if (n <= 30 || n % 50 == 0)
+                log::info("[actions] Double-action (%d): the pull reached %.2f: the hammer falls (clip %.0f/%.0f)%s", w, t, st.clip, st.clip_max,
+                          st.clip < 0.5f ? ", empty: the click" : "");
+        } else {
+            g_da_frac = t <= s0 ? 0.0f : (t - s0) / (f1 - s0);
+            *ham = g_da_frac;
+            hold = true;
+            pulling = t > 0.15f;
+        }
+    }
+    g_da_tprev = t > 0.6f;
+    g_da_hold.store(hold, std::memory_order_relaxed);
+    g_da_pulling.store(pulling, std::memory_order_relaxed);
+    return true;
+}
+
 void frame() {
     const double now = log::now_ms();
     {  // [Hands] GunCollision (2026-10-29): two guns met at speed: the game's handling foley (its reloads' metal knock) at the contact
@@ -2412,6 +2588,7 @@ void frame() {
         g_bolt_weapon.store(-1, std::memory_order_relaxed);
         g_bolt_lift.store(0.0f, std::memory_order_relaxed);
         g_bolt_slide.store(0.0f, std::memory_order_relaxed);
+        g_bround_hand.store(-1, std::memory_order_relaxed);
         g_breech_weapon.store(-1, std::memory_order_relaxed);
         g_breech_want[0] = g_breech_want[1] = false;
         g_semi_weapon.store(-1, std::memory_order_relaxed);
@@ -2432,6 +2609,10 @@ void frame() {
         g_rev_weapon.store(-1, std::memory_order_relaxed);
         g_rev_hammer.store(1.0f, std::memory_order_relaxed);
         g_thumb_weapon.store(-1, std::memory_order_relaxed);
+        g_da_was = g_da_cocked = false;
+        g_da_act.store(false, std::memory_order_relaxed);
+        g_da_hold.store(false, std::memory_order_relaxed);
+        g_da_pulling.store(false, std::memory_order_relaxed);
         g_part_snap.store(0.0f, std::memory_order_relaxed);  // (no gun in hand: no part of it in the off hand)
         g_fan_pending = false;
         g_fan_low = 0;
@@ -2528,12 +2709,19 @@ void frame() {
         g_fan_pending = false;  // the fanned shot taken (aim's count says so first, as a rule)
         g_last_shot_ms.store(now, std::memory_order_relaxed);
         g_hammer_down = true;
+        if (is_enfield(w) && k == kBolt && !deadeye) enfield_shot(now);
         if ((k == kBolt || k == kLever || k == kPump) && st.clip >= 0.5f && !deadeye) {
             g_needs = true;
             log::info("[actions] %s (%d): shot, the %s needs working (clip %.0f/%.0f)", kind_name(k), w,
                       k == kBolt ? "bolt" : k == kLever ? "lever" : "pump", st.clip, st.clip_max);
         }
         if (now < g_thumb_ret.load(std::memory_order_relaxed)) g_thumb_ret.store(now, std::memory_order_relaxed);  // ThumbCock: off the hammer
+        if (w == kDaWeapon && g_da_was && !deadeye) {
+            (g_da_cocked ? g_da_cocked_shots : g_da_pull_shots).fetch_add(1, std::memory_order_relaxed);
+            g_da_cocked = false;
+            g_da_fell = true;
+            g_da_fire_until = 0.0;
+        }
         if (opens(k) && k != kBreak && g_rev_mode.load(std::memory_order_relaxed) == 1 && single_action(w) && !deadeye) {
             g_needs = true;  // RevolverControl=cock: the hammer down, even with the cylinder empty
             log::info("[actions] %s (%d): shot, the hammer down: a flick of the stick cocks it (clip %.0f/%.0f)", kind_name(k), w, st.clip, st.clip_max);
@@ -2613,6 +2801,7 @@ void frame() {
         g_needs = false;
         g_open = false;
         g_lever_open = g_hammer_down = false;
+        g_bcock_fired = false;
         if (pk) {  // (a pistol: chambered on whatever it holds, the slide forward; the Mauser's clip gone with its bolt shut)
             g_chambered = st.clip >= 0.5f;
             g_locked = false;
@@ -2647,7 +2836,33 @@ void frame() {
         }
         // [Reload] RevolverControl=cock: the stick's flick cocks a single action's hammer after its shot: the cylinder
         // turned a chamber (drawn), the game's own cocking sound at the hand. Shut only (open, the flick does nothing)
-        if (g_cock_req.exchange(false) && k != kBreak && g_rev_mode.load(std::memory_order_relaxed) == 1 && single_action(w) && g_needs && !g_open &&
+        const bool cock_req = g_cock_req.exchange(false);
+        if (cock_req && k == kRevolver && w == kDaWeapon && g_da_was && !g_da_cocked && g_rev_mode.load(std::memory_order_relaxed) == 1 && !g_open &&
+            !menu::visible()) {
+            g_da_cocked = true;
+            if (gh.valid && gh.trigger >= kDaReset) {
+                g_da_fell = true;
+                g_da_fire_until = 0.0;
+            }
+            g_da_frac = 0.0f;
+            g_cyl_rounds[w].fetch_add(1, std::memory_order_relaxed);
+            g_cocked_n.fetch_add(1, std::memory_order_relaxed);
+            g_da_cocks.fetch_add(1, std::memory_order_relaxed);
+            dual::quick_shot(w);
+            controllers::pulse(gun_h, 0.5f, 15);
+            if (gh.valid) {
+                float at[3];
+                if (body_hand(gun_h, at)) play_at("REVOLVER_COCK_FIRE_MASTER", at);
+            }
+            if (g_thumb_cfg.load(std::memory_order_relaxed)) {  // [Reload] ThumbCock: John's thumb draws the hammer back
+                g_thumb_t0.store(now, std::memory_order_relaxed);
+                g_thumb_ret.store(now + kThumbReachMs + kThumbSettleMs + kThumbRideMs, std::memory_order_relaxed);
+                g_thumb_weapon.store(w, std::memory_order_relaxed);
+            }
+            log::info("[actions] Double-action (%d): cocked by the stick's flick, clip %.0f/%.0f: a light pull fires%s", w, st.clip, st.clip_max,
+                      g_thumb_cfg.load(std::memory_order_relaxed) ? " (the thumb on the hammer)" : "");
+        }
+        if (cock_req && k != kBreak && g_rev_mode.load(std::memory_order_relaxed) == 1 && single_action(w) && g_needs && !g_open &&
             !menu::visible()) {
             g_needs = false;
             if (w >= 0 && w < 40) g_cyl_rounds[w].fetch_add(1, std::memory_order_relaxed);
@@ -2692,17 +2907,24 @@ void frame() {
        // (ThumbCock: cocked by the stick, held down until the thumb is on its spur, then back with the thumb)
         static double last = 0;
         const bool cocks = (k == kRevolver || k == kTopBreak) && g_rev_mode.load(std::memory_order_relaxed) == 1 && single_action(w) && !deadeye;
+        float dham = -1.0f;
+        const bool da = da_frame(k, w, deadeye, gh, gun_h, st, now, &dham);
         const double tt = now - g_thumb_t0.load(std::memory_order_relaxed);
-        const bool thumb = cocks && g_thumb_weapon.load(std::memory_order_relaxed) == w && tt >= 0.0 && tt < kThumbReachMs + kThumbSettleMs + kThumbRideMs &&
-                           now < g_thumb_ret.load(std::memory_order_relaxed);
+        const bool thumb = (cocks || da) && g_thumb_weapon.load(std::memory_order_relaxed) == w && tt >= 0.0 &&
+                           tt < kThumbReachMs + kThumbSettleMs + kThumbRideMs && now < g_thumb_ret.load(std::memory_order_relaxed);
         // (with the thumb: back 15 ms before the ride ends, so the thumb holds it cocked a moment)
         const float step = last > 0 ? static_cast<float>((now - last) / (thumb ? kThumbRideMs - 15.0 : 80.0)) : 1.0f;
         last = now;
-        const float target = cocks && (g_needs || (thumb && tt < kThumbReachMs + kThumbSettleMs)) ? 0.0f : 1.0f;
         float a = g_rev_hammer.load(std::memory_order_relaxed);
-        a = a < target ? (a + step > target ? target : a + step) : (a - step < target ? target : a - step);
+        if (da && dham >= 0.0f) {
+            a = dham;
+        } else {
+            const bool wait_thumb = thumb && tt < kThumbReachMs + kThumbSettleMs;
+            const float target = da ? (wait_thumb ? a : 1.0f) : cocks && (g_needs || wait_thumb) ? 0.0f : 1.0f;
+            a = a < target ? (a + step > target ? target : a + step) : (a - step < target ? target : a - step);
+        }
         g_rev_hammer.store(a, std::memory_order_relaxed);
-        g_rev_weapon.store(cocks ? w : -1, std::memory_order_relaxed);
+        g_rev_weapon.store(cocks || da ? w : -1, std::memory_order_relaxed);
     }
     {  // [Reload] OpenCylinder: the drawn opening eased toward the state (a quarter second either way)
         static double last = 0;
@@ -2716,9 +2938,10 @@ void frame() {
         g_open_amt.store(a, std::memory_order_relaxed);
         g_open_weapon.store(w, std::memory_order_relaxed);
         // the cylinder's index toward the rounds put in (a chamber in 0.15 s; another gun: at once)
-        const float want = w >= 0 && w < 40 ? static_cast<float>(g_cyl_rounds[w].load(std::memory_order_relaxed)) : 0.0f;
+        const bool da_pull = w == kDaWeapon && g_da_was && !g_da_cocked && g_da_frac > 0.0f;
+        const float want = (w >= 0 && w < 40 ? static_cast<float>(g_cyl_rounds[w].load(std::memory_order_relaxed)) : 0.0f) + (da_pull ? g_da_frac : 0.0f);
         float ci = g_cyl_drawn.load(std::memory_order_relaxed);
-        if (g_cyl_weapon.exchange(w, std::memory_order_relaxed) != w) ci = want;
+        if (g_cyl_weapon.exchange(w, std::memory_order_relaxed) != w || (da_pull && std::fabs(want - ci) <= 1.0f)) ci = want;
         const float cs = step * (0.25f / 0.15f);  // step is a quarter second's fraction: a chamber in 0.15 s
         ci = ci < want ? (ci + cs > want ? want : ci + cs) : (ci - cs < want ? want : ci - cs);
         g_cyl_drawn.store(ci, std::memory_order_relaxed);
@@ -3018,6 +3241,14 @@ void frame() {
     g_bolt_slide.store(bparts ? bslide : 0.0f, std::memory_order_relaxed);
     g_bolt_weapon.store(bparts ? w : -1, std::memory_order_relaxed);
     if (!bparts) g_bolt_up = g_bolt_cycled = false;
+    if (is_enfield(w) && k == kBolt) {
+        g_enf_clip = st.clip;
+        enfield_cock_step(bparts ? blift : 0.0f, now);
+        enfield_round_step(st.clip, bparts ? bslide : 0.0f, g_needs, now);
+        g_bround_hand.store(kEnfieldW, std::memory_order_relaxed);
+    } else {
+        g_bround_hand.store(-1, std::memory_order_relaxed);
+    }
     // [Reload] BreechParts: the single-shot breeches
     const Breech* brz = k == kBreech ? breech_of(w) : nullptr;
     float bdrawn = brz ? g_breech_amt.load(std::memory_order_relaxed) : 0.0f;  // as left
@@ -4007,6 +4238,14 @@ void init() {
     g_volc_stick = config::get_string("Reload", "VolcanicControl", "lever") == "stick";
     g_rev_mode = config::get_string("Reload", "RevolverControl", "open") == "cock" ? 1 : 0;
     {
+        g_da_on = config::get_bool("Reload", "DoubleActionTrigger", true);
+        const float fa = config::get_float("Reload", "DoubleActionFireAt", 0.95f), sl = config::get_float("Reload", "DoubleActionSlack", 0.08f);
+        g_da_fire_at = std::isfinite(fa) ? std::fmin(std::fmax(fa, 0.5f), 1.0f) : 0.95f;
+        g_da_slack = std::isfinite(sl) ? std::fmin(std::fmax(sl, 0.0f), g_da_fire_at.load() - 0.2f) : 0.08f;
+        log::info("[actions] the Double-action's long pull: %s (its hammer up from %.2f of the trigger, falls and fires at %.2f; cocked by the "
+                  "stick, any pull fires)", g_da_on.load() ? "on" : "off", g_da_slack.load(), g_da_fire_at.load());
+    }
+    {
         const float h = config::get_float("Reload", "RevolverHoldOpenMs", 400.0f);
         g_rev_hold_open_ms = std::isfinite(h) && h > 0.0f ? std::fmin(h, 3000.0f) : 0.0f;
         log::info("[actions] revolver: held down %.0f ms opens it (RevolverHoldOpenMs; 0 = the click only)", g_rev_hold_open_ms.load());
@@ -4056,6 +4295,25 @@ void init() {
     g_close_min_ms = config::get_float("Reload", "CloseFlickMinOpenMs", 300.0f);
     g_bolt_r = config::get_float("Reload", "BoltZoneRadius", 0.07f);
     g_bolt_travel = config::get_float("Reload", "BoltTravel", 0.06f);
+    {
+        auto lim = [](float v, float lo, float hi) { return std::fmin(hi, std::fmax(lo, v)); };
+        g_enfield_model = config::get_bool("Reload", "EnfieldModel", false);
+        g_python_model = config::get_bool("Reload", "PythonModel", false);
+        log::info("[actions] Double-action (6): PythonModel %d (the Colt Python's rows, spur, muzzle, chambers and .357 rounds)",
+                  g_python_model.load() ? 1 : 0);
+        g_bcock_on = config::get_bool("Reload", "BoltCock", true);
+        g_bcock_drop_ms = lim(config::get_float("Reload", "BoltCockDropMs", 35.0f), 0.0f, 500.0f);
+        g_bcock_travel = lim(config::get_float("Reload", "BoltCockTravel", kEnfieldCock), 0.0f, 0.2f);
+        g_bround_on = config::get_bool("Reload", "BoltRound", true);
+        g_bround_at = lim(config::get_float("Reload", "BoltRoundAt", 0.97f), 0.3f, 1.0f);
+        g_bround_rise_ms = lim(config::get_float("Reload", "BoltRoundRiseMs", 110.0f), 0.0f, 1000.0f);
+        const BoltGeo& eg = bolt_geo(kEnfieldW);
+        log::info("[actions] Enfield (13): EnfieldModel %d; bolt axis y %.4f, stroke %.4f m (the hand's rise %.4f for %.1f deg); "
+                  "cocking piece %d (%.3f m, drop %.0f ms); the round on the bolt %d (rises past %.2f of the travel over %.0f ms: the bolt "
+                  "back from %.3f m)",
+                  g_enfield_model.load() ? 1 : 0, kEnfieldAxisY, eg.stroke, eg.rise, kBoltTurnDeg, g_bcock_on.load() ? 1 : 0, g_bcock_travel.load(), g_bcock_drop_ms.load(),
+                  g_bround_on.load() ? 1 : 0, g_bround_at.load(), g_bround_rise_ms.load(), bolt_travel(kEnfieldW));
+    }
     g_lever_speed = config::get_float("Reload", "LeverFlickSpeed", 5.0f);
     g_lever_window_ms = config::get_float("Reload", "LeverFlickWindowMs", 400.0f);
     g_pump_travel = config::get_float("Reload", "PumpTravel", 0.06f);
@@ -4871,6 +5129,10 @@ unsigned gun_drivers(int* weapon, float* d) {
         d[kDrvBoltLift] = g_bolt_lift.load(std::memory_order_relaxed);
         d[kDrvBoltSlide] = g_bolt_slide.load(std::memory_order_relaxed);
         mask |= 1u << kDrvBoltLift | 1u << kDrvBoltSlide;
+        if (is_enfield(bw)) {
+            d[kDrvHammer] = g_bcock.load(std::memory_order_relaxed) * g_bcock_travel.load(std::memory_order_relaxed);
+            mask |= 1u << kDrvHammer;
+        }
         *weapon = bw;
     }
     const int rw = g_breech_weapon.load(std::memory_order_relaxed);
@@ -5178,8 +5440,27 @@ unsigned carry_drivers(int* weapon, float* d) {
     *weapon = w;
     d[kDrvBoltLift] = g_cb_lift.load(std::memory_order_relaxed);
     d[kDrvBoltSlide] = g_cb_slide.load(std::memory_order_relaxed);
+    if (is_enfield(w)) {
+        d[kDrvHammer] = g_bcock.load(std::memory_order_relaxed) * g_bcock_travel.load(std::memory_order_relaxed);
+        return 1u << kDrvBoltLift | 1u << kDrvBoltSlide | 1u << kDrvHammer;
+    }
     return 1u << kDrvBoltLift | 1u << kDrvBoltSlide;
 }
+bool bolt_round(bool carried, float* rise) {
+    if (!g_on.load(std::memory_order_relaxed) || !g_bround_on.load(std::memory_order_relaxed)) return false;
+    const int w = carried ? g_cb_pub.load(std::memory_order_relaxed) : g_bround_hand.load(std::memory_order_relaxed);
+    const int s = g_bround.load(std::memory_order_relaxed);
+    if (!is_enfield(w) || s == 0) return false;
+    if (rise) {
+        const float len = g_bround_rise_ms.load(std::memory_order_relaxed);
+        const float t = s == 2 && len > 0.0f ? static_cast<float>((log::now_ms() - g_bround_t0.load(std::memory_order_relaxed)) / len) : 1.0f;
+        *rise = t <= 0.0f ? 0.0f : t >= 1.0f ? 1.0f : t * (2.0f - t);
+    }
+    return true;
+}
+float bolt_cock() { return g_bcock.load(std::memory_order_relaxed); }
+bool enfield_model() { return g_enfield_model.load(std::memory_order_relaxed); }
+bool python_model() { return g_python_model.load(std::memory_order_relaxed); }
 bool pump_parts() { return g_pump_parts.load(std::memory_order_relaxed); }
 void set_pump_parts(bool on) {
     if (g_pump_parts.exchange(on) != on) log::info("[actions] the pump worked by hand, drawn: %s", on ? "on" : "off");
@@ -5277,6 +5558,17 @@ int hammer_weapon(float* hammer) {
     if (hammer) *hammer = w >= 0 ? g_rev_hammer.load(std::memory_order_relaxed) : 1.0f;
     return w;
 }
+bool double_action_trigger() { return g_da_on.load(std::memory_order_relaxed); }
+void set_double_action_trigger(bool on) {
+    if (g_da_on.exchange(on) != on) log::info("[actions] the Double-action's long pull draws its hammer: %s", on ? "on" : "off");
+    config::set("Reload", "DoubleActionTrigger", on ? "1" : "0");
+}
+namespace {
+bool da_fresh() { return g_on.load(std::memory_order_relaxed) && log::now_ms() - g_da_seen_ms.load(std::memory_order_relaxed) < 100.0; }
+}  // namespace
+bool da_holds_fire() { return da_fresh() && g_da_hold.load(std::memory_order_relaxed); }
+bool da_pulling() { return da_fresh() && g_da_pulling.load(std::memory_order_relaxed); }
+bool da_own_click() { return da_fresh() && g_da_act.load(std::memory_order_relaxed); }
 bool thumb_cock() { return g_thumb_cfg.load(std::memory_order_relaxed); }
 void set_thumb_cock(bool on) {
     if (g_thumb_cfg.exchange(on) != on) log::info("[actions] the stick's cock drawn by John's thumb: %s", on ? "on" : "off");
@@ -5683,6 +5975,11 @@ std::string command(const std::string& line) {
                       g_bolt_zone[1], g_bolt_zone[2], g_bolt_d, g_bolt_grip ? 1 : 0, g_bolt_back ? 1 : 0, g_bolt_s, g_bolt_parts.load() ? 1 : 0, g_bolt_up ? 1 : 0,
                       g_bolt_lift.load(), g_bolt_slide.load());
         o += b;
+        std::snprintf(b, sizeof(b), " | enfield cock %d %.2f fired %d (drops %llu cocks %llu) round %d %d (rises %llu hides %llu, clip %.0f)",
+                      g_bcock_on.load() ? 1 : 0, g_bcock.load(), g_bcock_fired ? 1 : 0, static_cast<unsigned long long>(g_bcock_drops.load()),
+                      static_cast<unsigned long long>(g_bcock_cocks.load()), g_bround_on.load() ? 1 : 0, g_bround.load(),
+                      static_cast<unsigned long long>(g_bround_rises.load()), static_cast<unsigned long long>(g_bround_hides.load()), g_enf_clip);
+        o += b;
         std::snprintf(b, sizeof(b), " | bolt zone in the gun %d (%.4f %.4f %.4f)", g_bolt_z0_gun_ok ? 1 : 0, g_bolt_z0_gun[0], g_bolt_z0_gun[1], g_bolt_z0_gun[2]);
         o += b;
     }
@@ -5752,6 +6049,12 @@ std::string command(const std::string& line) {
     if (all || gk == kRevolver || gk == kTopBreak) {
         std::snprintf(b, sizeof(b), " | revolver control %s hammer weapon %d drawn %.2f cocks %llu stick held %d", g_rev_mode.load() ? "cock" : "open",
                       g_rev_weapon.load(), g_rev_hammer.load(), static_cast<unsigned long long>(g_cocked_n.load()), g_rev_hold.load() ? 1 : 0);
+        o += b;
+        std::snprintf(b, sizeof(b), " | double-action pull %d (fire at %.2f) in mode %d cocked %d fell %d hold %d pull %.2f | falls %llu shots by the pull %llu "
+                      "cocked %llu, stick cocks %llu, dry %llu", g_da_on.load() ? 1 : 0, g_da_fire_at.load(), g_da_was ? 1 : 0, g_da_cocked ? 1 : 0,
+                      g_da_fell ? 1 : 0, g_da_hold.load() ? 1 : 0, g_da_frac, static_cast<unsigned long long>(g_da_falls.load()),
+                      static_cast<unsigned long long>(g_da_pull_shots.load()), static_cast<unsigned long long>(g_da_cocked_shots.load()),
+                      static_cast<unsigned long long>(g_da_cocks.load()), static_cast<unsigned long long>(g_da_dry.load()));
         o += b;
         {  // ThumbCock (thumb_on_hammer takes no lock)
             float tw = 0.0f, th = 1.0f;

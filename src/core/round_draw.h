@@ -82,6 +82,8 @@ enum Kind {
     kK38Lc,
     kKBall,
     kKCap,
+    kK303,
+    kK357,
     kKinds
 };
 int kind_of(int weapon);
@@ -97,6 +99,7 @@ void note_pass(int eye, const float* cam, float l, float r, float u, float d);
 void set_held(int john_hand, int weapon, int count = 1, const float* fwd = nullptr);
 void set_cylinder(int weapon, float clip);
 void note_cylinder(const float* sm, int count, const float* rec, const float* off);
+void note_bolt(const float* sm, int count, const float* rec, const float* off, bool carried);
 void gate_round(int weapon, int n);
 // John's hand holding a round now (set_held within 250 ms), -1 none: body.cpp gives it the pinch's fingers with a long
 // gun (cycle r171). Any thread.

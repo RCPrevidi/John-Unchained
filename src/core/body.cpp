@@ -957,8 +957,8 @@ const GunModel kGunModels[] = {
                      {4, 2, kDrvIndex, kOwn, -60.0f, {0.0f, 0.04120f, -0.02906f}, {}, {}}, {2, 0, kDrvHammer, kRef, 40.0f, {0.0f, 0.02664f, 0.01354f}, {}, {}}}},
     // the Double-action: its cylinder (bone 2) swung out to the left on a crane beside it (the mod's own, approved by the
     // own reload swings the cylinder out 60 degrees (round 13: turned about it, the cylinder went round the gun)
-    {6, 6, 0, 0, 3, {{2, 2, kDrvOpen, kOwn, 80.0f, {0.0056f, 0.0101f, -0.0478f}, {}, {}}, {2, 2, kDrvIndex, kOwn, -60.0f, {0.0f, 0.0461f, 0.0f}, {}, {}},
-                     {4, 2, kDrvOpen, kOwn, 80.0f, {0.0056f, 0.0101f, -0.0478f}, {}, {}}}},
+    {6, 6, 0, 0, 4, {{2, 2, kDrvOpen, kOwn, 80.0f, {0.0056f, 0.0101f, -0.0478f}, {}, {}}, {2, 2, kDrvIndex, kOwn, -60.0f, {0.0f, 0.0461f, 0.0f}, {}, {}},
+                     {4, 2, kDrvOpen, kOwn, 80.0f, {0.0056f, 0.0101f, -0.0478f}, {}, {}}, {3, 0, kDrvHammer, kRef, 40.0f, {0.0f, 0.03526f, 0.03656f}, {}, {}}}},
     // the Cattleman: its loading gate (bone 4) 50 degrees about the barrel's axis at (15.7, 35.3) mm (a hinge within
     // 0.04 mm in its own reload); its cylinder (bone 2, the Double-action's place in the same skeleton; it never turns in
     // the game's clips) a chamber a round
@@ -1060,7 +1060,19 @@ const GunModel kGunModels[] = {
       {2, 0, kDrvBreech, kOwn, actions::kToggleFrontDeg, {actions::kToggleKnee[0], actions::kToggleKnee[1], actions::kToggleKnee[2]}, {}, {}}}},
     {3, 4, 0, kStopFireClip, 1, {{1, 0, kDrvBoltSlide, kRef, 0.0f, {}, {0.0f, 0.0f, actions::kBoltTravelMauser}, {}}}},
 };
+const GunModel kEnfieldModel = {13, 5, 0, kStopFireClip | kSteady, 4,
+                                {{2, 2, kDrvBoltLift, kRef, actions::kBoltTurnDeg, {0.0f, actions::kEnfieldAxisY, 0.0f}, {}, {}},
+                                 {2, 2, kDrvBoltSlide, kOwn, 0.0f, {}, {0.0f, 0.0f, actions::kEnfieldStroke}, {}},
+                                 {4, 2, kDrvBoltSlide, kRef, 0.0f, {}, {0.0f, 0.0f, actions::kEnfieldStroke}, {}},
+                                 {4, 2, kDrvHammer, kOwn, 0.0f, {}, {0.0f, 0.0f, 1.0f}, {}}}};
+const GunModel kPythonModel = {6, 6, 0, 0, 4,
+                               {{2, 2, kDrvOpen, kOwn, 80.0f, {-0.00395f, 0.0145f, -0.0478f}, {}, {}},
+                                {2, 2, kDrvIndex, kOwn, -60.0f, {0.0f, 0.0412f, 0.0f}, {}, {}},
+                                {4, 2, kDrvOpen, kOwn, 80.0f, {-0.00395f, 0.0145f, -0.0478f}, {}, {}},
+                                {3, 0, kDrvHammer, kRef, 40.0f, {0.0f, 0.0300f, 0.0230f}, {}, {}}}};
 const GunModel* gun_model(int weapon, int count = -1) {
+    if (weapon == 13 && (count < 0 || count == kEnfieldModel.count) && actions::enfield_model()) return &kEnfieldModel;
+    if (weapon == 6 && (count < 0 || count == kPythonModel.count) && actions::python_model()) return &kPythonModel;
     for (const GunModel& g : kGunModels)
         if (g.weapon == weapon && (count < 0 || g.count == count)) return &g;
     return nullptr;
@@ -1725,9 +1737,10 @@ std::atomic<int> g_grasp_force{0};    // "skel grasp auto|open|pinch" (the sessi
 // thumb_03 (at 18 the drawn glove's end reached about a centimetre past it and lay over the hammer), each spur's point 6 mm
 // up and 4 mm back of the spur's top (the thumb's middle on it left half the thumb below the spur's top: cocked, the spur
 // stood above the thumb), and the gun's roll 8 degrees (15 before; with none the thumb, straight, fell 7-17 mm short)
-float g_spur[3][3] = {{0.0f, 0.0528f, 0.0192f}, {0.0f, 0.0375f, -0.0016f}, {0.0f, 0.0356f, 0.0330f}};  // the Cattleman, the Schofield, the LeMat
+float g_spur[5][3] = {{0.0f, 0.0528f, 0.0192f}, {0.0f, 0.0375f, -0.0016f}, {0.0f, 0.0356f, 0.0330f}, {0.0f, 0.0377f, 0.0094f},
+                      {0.0f, 0.0390f, 0.0257f}};
 float g_thumb_tip = 0.026f;
-int spur_slot(int w) { return w == 4 ? 0 : w == 5 ? 1 : w == 7 ? 2 : -1; }
+int spur_slot(int w) { return w == 4 ? 0 : w == 5 ? 1 : w == 7 ? 2 : w == 6 ? (actions::python_model() ? 4 : 3) : -1; }
 std::atomic<bool> g_thumb_hold{false};  // "skel thumb hold on": the thumb kept on the spur (tuning the offsets by eye)
 std::atomic<uint64_t> g_thumb_rest_frames{0};  // (round 55) the frames the thumb was kept at its rest after a shot
 // (2026-10-31, the off-hand build step 1, R8; round 55.3, the user: "gun pulls back with hammer, only hammer should
@@ -1736,10 +1749,9 @@ std::atomic<uint64_t> g_thumb_rest_frames{0};  // (round 55) the frames the thum
 std::atomic<float> g_thumb_roll{0.0f};  // (r230; 8 from round 40 to 2026-10-31) the gun's roll back in the hand at the thumb's full weight (deg; "skel thumb roll <deg>")
 // the gun's hammer row (kGunModels'), whose pivot and turn the spur rides
 const GunPart* hammer_part(int w) {
-    for (const GunModel& m : kGunModels)
-        if (m.weapon == w)
-            for (int i = 0; i < m.n; ++i)
-                if (m.part[i].drv == kDrvHammer) return &m.part[i];
+    if (const GunModel* m = gun_model(w))
+        for (int i = 0; i < m->n; ++i)
+            if (m->part[i].drv == kDrvHammer) return &m->part[i];
     return nullptr;
 }
 // "skel thumb": the last frame's thumb against the spur (world), and a trace of the frames ("skel thumb arm", written to
@@ -16484,6 +16496,8 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                                       rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x20), rec_matrix ? rc : nullptr);
                         if (hi >= 0 && count == 6 && (t_draw_pass & 7) != 0)
                             round_draw::note_cylinder(sm, count, rec_matrix ? rc : nullptr, rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x10));
+                        if (count == 5 && (t_draw_pass & 7) != 0 && (hi >= 0 || (si >= 0 && g_frame.carry_j >= 0)))
+                            round_draw::note_bolt(sm, count, rec_matrix ? rc : nullptr, rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x10), hi < 0);
                         if (hi >= 0 && !rec_matrix) {  // run 6 item 1, "skel follow": the gun in hand's root as drawn (world)
                             const float* po = reinterpret_cast<const float*>(mset + 0x10);
                             float m[12];
@@ -17511,14 +17525,20 @@ std::string glow_status() {
 }
 
 bool gun_part_point(int weapon, int driver, float out[3]) {
-    for (const GunModel& m : kGunModels) {
-        if (m.weapon != weapon) continue;
+    auto scan = [&](const GunModel& m) {
         for (int i = 0; i < m.n && i < 4; ++i) {
             const GunPart& gp = m.part[i];
             if (gp.drv != driver || gp.deg == 0.0f) continue;  // (a slide alone has no hinge point)
             for (int k = 0; k < 3; ++k) out[k] = gp.pivot[k] + gp.t0[k];
             return true;
         }
+        return false;
+    };
+    if (weapon == 13 && actions::enfield_model()) return scan(kEnfieldModel);
+    if (weapon == 6 && actions::python_model()) return scan(kPythonModel);
+    for (const GunModel& m : kGunModels) {
+        if (m.weapon != weapon) continue;
+        if (scan(m)) return true;
     }
     return false;
 }

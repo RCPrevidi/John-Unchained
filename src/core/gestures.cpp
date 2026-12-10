@@ -20,11 +20,13 @@
 #include "core/controls.h"
 #include "core/d3d_hooks.h"
 #include "core/dual.h"
+#include "core/fps_move.h"
 #include "core/gun_melee.h"
 #include "core/hands.h"
 #include "core/holster.h"
 #include "core/log.h"
 #include "core/menu.h"
+#include "core/npc_grab.h"
 #include "core/offhand.h"
 #include "core/pose.h"
 #include "core/reload.h"
@@ -36,6 +38,7 @@ namespace rdrvr::gestures {
 namespace {
 
 std::atomic<bool> g_throw{false}, g_melee{false}, g_lasso{false};
+std::atomic<bool> g_knife_blade_hits{true};
 std::atomic<float> g_swing_speed{2.5f};  // [Gestures] SwingSpeed: m/s for a punch, a stab or the lasso's throw
 std::atomic<float> g_throw_gain{2.0f};   // [Gestures] ThrowGain: the thrown weapon's speed over the hand's
 // [Gestures] FistLeadMs (run 3: with bare fists RT alone does not punch; the game wants its fighting stance, LT, first):
@@ -307,6 +310,8 @@ bool velocity(int h, double now, double window_ms, float v[3], float* speed, flo
 // away (the gun hand's grip at a holster, the gun at a zone with that hand's grip pressed; 0.7 s after the weapon in
 // hand changes, 0.25 s after the holster's grip), working the gun's action (open, a flick wanted, the off hand at a part; 0.4 s after), or in the
 // two-handed grip's take (0.3 s). Out of first person (a cutscene, the cinema: no camera anchor) the swing is forgotten.
+std::atomic<double> g_bay_thrust_ms{-1e12};
+constexpr double kBayThrustMs = 400.0;
 namespace gm {
 constexpr float kRearm = 0.8f;  // m/s: below it the swing is over (run 8: 1.0, above the slow end of a real swing)
 constexpr double kDrawMs = 700.0, kHolsterMs = 250.0, kActionMs = 400.0, kTakeMs = 300.0, kReqMs = 500.0;
@@ -604,6 +609,7 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
                   fam == 0 ? "a pistol" : fam == 1 ? "a long gun by its frame" : "a long gun by the hand's ray");
     }
     if (!armed || struck || req || anchors::stand_down()) return;  // (stood down: the guard's address is not this build's)
+    if (now - g_bay_thrust_ms.load(std::memory_order_relaxed) < kBayThrustMs) return;
     // a scan: each point's segment since the last scan (the first: from the frame before), its velocity in the world
     // (the local one through the game camera's level rows, as throw_launch takes it)
     float bx = 0.0f, bz = 1.0f;
@@ -655,6 +661,32 @@ uint64_t req = 0;
 double req_ms = 0.0;
 uint64_t n_armed = 0, n_scans = 0, n_hits = 0, n_dry = 0, n_refused = 0, n_none = 0, n_timeouts = 0, n_slow = 0;
 char last[200] = "none";
+constexpr float kThrustCos = 0.5f;
+bool req_thrust = false, req_bay = false;
+float thrust_now = 0.0f;
+uint64_t n_thrusts = 0, n_pierce_asks = 0;
+uint64_t n_knife_drawn = 0, n_knife_guess = 0;
+
+bool drawn_knife(float blade, float wp[2][3]) {
+    float m[16], A[9], a[3], gm[16];
+    bool left = false, ik = false;
+    uintptr_t W = 0, Wd = 0;
+    if (!aim::held_item_matrix(m, &left, &W) || !W) return false;
+    if (!body::item_gun(left ? 0 : 1, A, a, &ik, gm, &Wd) || Wd != W || !ik) return false;
+    float o[3], y[3];
+    for (int k = 0; k < 3; ++k) {
+        o[k] = A[k * 3] * gm[12] + A[k * 3 + 1] * gm[13] + A[k * 3 + 2] * gm[14] + a[k];
+        y[k] = A[k * 3] * gm[4] + A[k * 3 + 1] * gm[5] + A[k * 3 + 2] * gm[6];
+    }
+    const float yl = std::sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+    if (!(yl > 0.98f && yl < 1.02f)) return false;
+    for (int k = 0; k < 3; ++k) {
+        wp[0][k] = o[k];
+        wp[1][k] = o[k] + y[k] / yl * blade;
+        if (!std::isfinite(wp[0][k]) || !std::isfinite(wp[1][k])) return false;
+    }
+    return true;
+}
 
 void reset() {
     armed = struck = have_prev = false;
@@ -663,7 +695,27 @@ void reset() {
 }
 void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
     int h = -1, jh = -1, w = -1;
-    const bool on = offhand::strike_hand(&h, &jh, &w);
+    bool on = offhand::strike_hand(&h, &jh, &w);
+    float bay_hilt[3] = {}, bay_tip[3] = {};
+    bool bay = false;
+    if (!on && offhand::bayonet_points(&h, bay_hilt, bay_tip)) {
+        on = bay = true;
+        w = 22;
+        jh = -1;
+    }
+    bool main_knife = false;
+    if (!on && st && bp && st->weapon == 22 && g_knife_blade_hits.load(std::memory_order_relaxed) && g_melee.load(std::memory_order_relaxed)) {
+        const int gc = controls::gun_hand();
+        for (int j = 0; j < 2; ++j)
+            if (bp->ctrl[j] == gc && bp->hand_ok[j]) jh = j;
+        if (jh >= 0) {
+            on = main_knife = true;
+            h = gc;
+            w = 22;
+        }
+    }
+    offhand::set_main_knife(main_knife);
+    if (!on || w != 22) npc_grab::pierce_blade(nullptr, nullptr, 0.0f, 0.0f, -1, now);
     if (!on && !req && !armed && weapon < 0) return;  // off: this check only
     std::lock_guard lock(mu);
     if (req) {
@@ -679,9 +731,13 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
                     struck = true;
                     if (hand >= 0) controllers::pulse(hand, made ? 0.8f : 0.4f, 30);
                 }
-                std::snprintf(last, sizeof(last), "%s 0x%x at (%.2f %.2f %.2f), the core's answer %u", made ? "hit" : dry ? "dry hit" : "refused",
-                              static_cast<uint32_t>(r.value), r.vec[0], r.vec[1], r.vec[2], code);
-                log::info("[offhand] the stab's scan: %s", last);
+                std::snprintf(last, sizeof(last), "%s 0x%x at (%.2f %.2f %.2f), the core's answer %u%s", made ? "hit" : dry ? "dry hit" : "refused",
+                              static_cast<uint32_t>(r.value), r.vec[0], r.vec[1], r.vec[2], code, req_thrust ? " (a thrust)" : "");
+                log::info("[offhand] the %s's scan: %s", req_bay ? "bayonet" : "stab", last);
+                if (made && req_thrust && weapon == 22 && st && st->actor) {
+                    ++n_pierce_asks;
+                    npc_grab::pierce(static_cast<uint32_t>(r.value), static_cast<uint32_t>(st->actor), r.vec, hand, req_bay, now);
+                }
             } else if (outcome == RDRVR_GUN_MELEE_NONE) {
                 ++n_none;
             }
@@ -702,17 +758,28 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
         speed_now = 0.0f;
         if (!on || !bp || !st || !st->actor) return;
     }
-    if (jh < 0 || jh > 1 || !bp->hand_ok[jh] || !bp->cam_ok) {
+    if ((!bay && (jh < 0 || jh > 1 || !bp->hand_ok[jh])) || !bp->cam_ok) {
         reset();
         return;
     }
-    const float* R = bp->target_rot[jh];
-    const float bt[3] = {0.0f, 0.174f, -0.985f};
-    float u[3], wp[2][3];
-    for (int k = 0; k < 3; ++k) u[k] = R[k * 3] * bt[0] + R[k * 3 + 1] * bt[1] + R[k * 3 + 2] * bt[2];
-    for (int k = 0; k < 3; ++k) {
-        wp[0][k] = bp->hand[jh][k];
-        wp[1][k] = bp->hand[jh][k] + u[k] * (w == 33 ? kTorchHead : kBlade);
+    float wp[2][3];
+    if (bay) {
+        std::memcpy(wp[0], bay_hilt, sizeof(wp[0]));
+        std::memcpy(wp[1], bay_tip, sizeof(wp[1]));
+    } else {
+        const float blade = w == 33 ? kTorchHead : offhand::knife_blade();
+        const bool drawn = main_knife && drawn_knife(blade, wp);
+        if (main_knife) drawn ? ++n_knife_drawn : ++n_knife_guess;
+        if (!drawn) {
+            const float* R = bp->target_rot[jh];
+            const float bt[3] = {0.0f, 0.174f, -0.985f};
+            float u[3];
+            for (int k = 0; k < 3; ++k) u[k] = R[k * 3] * bt[0] + R[k * 3 + 1] * bt[1] + R[k * 3 + 2] * bt[2];
+            for (int k = 0; k < 3; ++k) {
+                wp[0][k] = bp->hand[jh][k];
+                wp[1][k] = bp->hand[jh][k] + u[k] * blade;
+            }
+        }
     }
     for (int k = 0; k < 2; ++k) {
         gm::Point& p = pt[k];
@@ -739,6 +806,34 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
         measured = true;
         if (sp[k] > speed) speed = sp[k];
     }
+    float bx = 0.0f, bz = 1.0f;
+    camera_lever::game_heading(&bx, &bz);
+    const float right[3] = {bz, 0.0f, -bx}, back[3] = {bx, 0.0f, bz};
+    float wx = 0.0f, wz = 0.0f;
+    if (!fps_move::move_velocity(&wx, &wz, now)) wx = wz = 0.0f;
+    const float walk[3] = {wx, 0.0f, wz};
+    float f[3] = {wp[1][0] - wp[0][0], wp[1][1] - wp[0][1], wp[1][2] - wp[0][2]};
+    const float fl = std::sqrt(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]);
+    float thrust = 0.0f, across = 0.0f, along_l = 0.0f;
+    if (fl > 1e-4f && pt[1].ok) {
+        for (float& c : f) c /= fl;
+        float vl[3], vw[3];
+        for (int i = 0; i < 3; ++i) {
+            vl[i] = right[i] * v[1][0] + (i == 1 ? v[1][1] : 0.0f) + back[i] * v[1][2];
+            vw[i] = vl[i] + walk[i];
+        }
+        const float along = vw[0] * f[0] + vw[1] * f[1] + vw[2] * f[2];
+        const float vwl = std::sqrt(vw[0] * vw[0] + vw[1] * vw[1] + vw[2] * vw[2]);
+        thrust = along > 0.0f && vwl > 1e-4f && along >= kThrustCos * vwl ? along : 0.0f;
+        const float la = vl[0] * f[0] + vl[1] * f[1] + vl[2] * f[2];
+        float ax = 0.0f;
+        for (int i = 0; i < 3; ++i) ax += (vl[i] - la * f[i]) * (vl[i] - la * f[i]);
+        across = std::sqrt(ax);
+        along_l = la;
+    }
+    thrust_now = thrust;
+    if (w == 22 && fl > 1e-4f) npc_grab::pierce_blade(wp[0], wp[1], across, along_l, hand, now);
+    if (bay) speed = thrust;
     speed_now = speed;
     const gun_melee::Config cfg = gun_melee::config();
     if (armed && speed > peak) peak = speed;
@@ -756,25 +851,27 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
         have_prev = false;
         peak = speed;
         ++n_armed;
-        log::info("[offhand] the %s armed at %.1f m/s (the %s hand)", w == 33 ? "torch" : "knife", speed, h ? "right" : "left");
+        if (thrust > cfg.arm) ++n_thrusts;
+        log::info("[offhand] the %s armed at %.1f m/s (the %s hand; thrust %.1f m/s, walk %.1f)", bay ? "bayonet" : w == 33 ? "torch" : "knife", speed,
+                  h ? "right" : "left", thrust, std::sqrt(wx * wx + wz * wz));
     }
+    if (bay && armed) g_bay_thrust_ms.store(now, std::memory_order_relaxed);
     if (!armed) {
         if (measured && speed > 0.3f && speed <= cfg.arm) ++n_slow;  // (a slow move: no scan; the status counts the frames)
         return;
     }
     if (struck || req || anchors::stand_down()) return;
-    float bx = 0.0f, bz = 1.0f;
-    camera_lever::game_heading(&bx, &bz);
-    const float right[3] = {bz, 0.0f, -bx}, back[3] = {bx, 0.0f, bz};
     RdrvrGunMeleeArgs a{};
     for (int k = 0; k < 2; ++k) {
         const float* from = have_prev ? prev[k] : pt[k].last_world;
         for (int i = 0; i < 3; ++i) {
             a.seg[k][0][i] = from[i];
             a.seg[k][1][i] = pt[k].world[i];
-            a.vel[k][i] = right[i] * v[k][0] + (i == 1 ? v[k][1] : 0.0f) + back[i] * v[k][2];
+            a.vel[k][i] = right[i] * v[k][0] + (i == 1 ? v[k][1] : 0.0f) + back[i] * v[k][2] + (bay ? walk[i] : 0.0f);
         }
     }
+    req_thrust = thrust > cfg.arm;
+    req_bay = bay;
     a.guard = static_cast<uint64_t>(anchors::addr(anchors::Id::ScriptThreadCurrent));
     a.actor = static_cast<uint32_t>(st->actor);
     a.weapon = w;
@@ -1274,7 +1371,8 @@ void frame() {
         // without it as Melee says. The knife and the torch: Melee.
         const bool fists_ok = st.weapon < 0 && (controls::fists_both_triggers() ? stance : melee);
         // (step 5, O4) not the hand holding an off-hand item: its own stab (offhand's) strikes, not the game's attack
-        if ((fists_ok || ohf || (melee && ((st.weapon == kKnife || st.weapon == kTorch) && h != torch_sec && !offhand::held(h)))) &&
+        const bool knife_game = st.weapon == kKnife && !g_knife_blade_hits.load(std::memory_order_relaxed);
+        if ((fists_ok || ohf || (melee && ((knife_game || st.weapon == kTorch) && h != torch_sec && !offhand::held(h)))) &&
             s > g_swing_speed.load(std::memory_order_relaxed) && !(holster::game_gate() & 3) &&  // (round 125: no attack at a table game)
             fwd_speed > 0.4f * s && now >= next_ok[h] && !whistle::at_mouth(h)) {  // run 8: a hand to the mouth is no punch
             next_ok[h] = now + 400.0;
@@ -1393,6 +1491,9 @@ void init() {
     d3d::add_frame_end_listener([](uint64_t) { frame(); });
     log::info("[gestures] throw by hand %d, melee by swing %d, lasso by hand %d (swing %.1f m/s, throw gain %.2f)", g_throw.load() ? 1 : 0,
               g_melee.load() ? 1 : 0, g_lasso.load() ? 1 : 0, g_swing_speed.load(), g_throw_gain.load());
+    g_knife_blade_hits = config::get_bool("Gestures", "KnifeBladeHits", true);
+    log::info("[gestures] KnifeBladeHits %d: the knife in John's hand hits where its blade goes (the mod's own scan, no game attack pressed)",
+              g_knife_blade_hits.load() ? 1 : 0);
 }
 
 bool throw_by_hand() { return g_throw.load(); }
@@ -1518,7 +1619,12 @@ std::string offhand_strike_status() {
                   static_cast<unsigned long long>(ohs::n_scans), static_cast<unsigned long long>(ohs::n_hits), static_cast<unsigned long long>(ohs::n_dry),
                   static_cast<unsigned long long>(ohs::n_refused), static_cast<unsigned long long>(ohs::n_none),
                   static_cast<unsigned long long>(ohs::n_timeouts), static_cast<unsigned long long>(ohs::n_slow), ohs::last);
-    return b;
+    std::string o = b;
+    std::snprintf(b, sizeof(b), " | thrust %.2f m/s, thrusts armed %llu, pierces asked %llu | the main hand's knife: frames on the drawn knife %llu, "
+                  "on the controller's guess %llu", ohs::thrust_now,
+                  static_cast<unsigned long long>(ohs::n_thrusts), static_cast<unsigned long long>(ohs::n_pierce_asks),
+                  static_cast<unsigned long long>(ohs::n_knife_drawn), static_cast<unsigned long long>(ohs::n_knife_guess));
+    return o + b;
 }
 
 std::string second_gun_strike_status() {

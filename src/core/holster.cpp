@@ -2490,7 +2490,8 @@ void holster_frame() {
         if (t && !trig_down && gun && st.clip < 0.5f && reload::hand_reload() && !menu::visible() &&
             // an open revolver or an unworked action: its own buzz, never the empty click (round 10); DualWieldCrossReload's
             // hold (the gun hand holding the second gun's rounds): its pull is held back, not empty
-            !actions::fire_blocked() && !g_cross_fire_hold[gun_h].load(std::memory_order_relaxed)) {
+            !actions::fire_blocked() && !g_cross_fire_hold[gun_h].load(std::memory_order_relaxed) &&
+            !actions::da_own_click()) {
             audio::empty_click(gun_h, st.weapon);  // the family's click (round 9: the user's sounds)
             g_clicks.fetch_add(1, std::memory_order_relaxed);
         }
@@ -4826,6 +4827,98 @@ void holster_frame() {
                     fly_trig[h] = false;
                     if (!grip_down[h]) up_since[h] = now_ms;
                 }
+                auto fly_load = [&](int n, float* was, float* of) -> int {
+                    const bool fly_busy = (st.weapon_flags & (RDRVR_WEAPON_DEADEYE | RDRVR_WEAPON_RELOADING)) != 0;
+                    int put = 0;
+                    *was = *of = 0.0f;
+                    if (keep[h] == 1) {
+                        *was = st.clip;
+                        *of = st.clip_max;
+                        const float room = std::fmin(std::fmin(st.clip_max - st.clip, st.spare), static_cast<float>(n));
+                        if (!fly_busy && gun && st.weapon == fw && room >= 0.5f) {
+                            const int want = static_cast<int>(room + 0.5f);
+                            put = n >= 99 ? (reload::fill_clip(st) ? want : 0) : reload::insert_rounds(st, want);
+                            if (put > 0 && fw >= 4 && fw <= 7 && bp.hand_ok[jh]) actions::round_in(fw, bp.hand[jh], put);
+                        }
+                    } else if (keep[h] == 2 && dn.on && !dn.carry && dn.weapon == fw && !fly_busy) {
+                        *was = dn.clip;
+                        *of = dn.clip_max;
+                        const int m = dn.copy ? dual::load_copy_rounds(n, st.actor) : dual::load_second(n, st.actor);
+                        if (m < 0) return -1;
+                        put = m;
+                        if (put > 0 && bp.hand_ok[jh]) actions::round_in(fw, bp.hand[jh], put, true);
+                    }
+                    if (put > 0) g_rounds_in.fetch_add(static_cast<uint64_t>(put), std::memory_order_relaxed);
+                    return put;
+                };
+                static int fly_ring_was[2] = {-1, -1};
+                static bool fly_ring_pend[2] = {false, false};
+                const bool ring_in = fh == flywheel::Hold::Spinning && in_z[h] >= 0;
+                if (ring_in && fly_ring_was[h] < 0 && flywheel::ring_reload()) fly_ring_pend[h] = true;
+                if (!ring_in) fly_ring_pend[h] = false;
+                fly_ring_was[h] = fh == flywheel::Hold::Spinning ? in_z[h] : -1;
+                if (fly_ring_pend[h]) {
+                    fly_ring_pend[h] = false;
+                    float was = 0.0f, of = 0.0f;
+                    const int m = fly_load(99, &was, &of);
+                    if (m < 0) {
+                        fly_ring_pend[h] = true;
+                    } else {
+                        flywheel::ring_reloaded(h, m);
+                        controllers::pulse(h, m > 0 ? 0.8f : 0.15f, m > 0 ? 60 : 10);
+                        log::info("[flywheel] the spinning %s through the %s ring: %s (clip %.0f -> %.0f of %.0f)", fw >= 0 ? kWeaponLabel[fw] : "?",
+                                  zones[in_z[h]].key, m > 0 ? "reloaded" : "nothing loaded (full, no spare rounds, Dead Eye or the game's reload)", was,
+                                  was + static_cast<float>(m), of);
+                    }
+                }
+                static bool hit_armed[2] = {true, true};
+                static double hit_ms[2] = {0.0, 0.0};
+                if (fh == flywheel::Hold::Spinning && flywheel::hit_boost()) {
+                    const int o = 1 - h;
+                    const int jo = bp.ctrl[0] == o ? 0 : 1;
+                    if (bp.hand_ok[jh] && bp.hand_ok[jo] && jo != jh) {
+                        float rel[3];
+                        for (int k = 0; k < 3; ++k) rel[k] = gb[jo][k] - gb[jh][k];
+                        const float d = std::sqrt(rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]);
+                        const float R = flywheel::hit_radius();
+                        if (d > R + 0.03f && now_ms - hit_ms[h] > 200.0) hit_armed[h] = true;
+                        float vo[3], vh[3];
+                        if (hit_armed[h] && d < R && gestures::hand_velocity(o, 60.0, vo) && gestures::hand_velocity(h, 60.0, vh)) {
+                            const float vr[3] = {vo[0] - vh[0], vo[1] - vh[1], vo[2] - vh[2]};
+                            const float sp = std::sqrt(vr[0] * vr[0] + vr[1] * vr[1] + vr[2] * vr[2]);
+                            if (sp >= actions::fan_speed()) {
+                                hit_armed[h] = false;
+                                hit_ms[h] = now_ms;
+                                const int held = round_held[o] ? (round_mag[o] ? 99 : round_n[o]) : 0;
+                                if (flywheel::hit(h, rel, vr, sp, held, now_ms)) {
+                                    controllers::pulse(o, 0.6f, 25);
+                                    controllers::pulse(h, 0.5f, 25);
+                                    if (held > 0) {
+                                        const bool mag = round_mag[o];
+                                        float was = 0.0f, of = 0.0f;
+                                        const int m = fly_load(held, &was, &of);
+                                        if (m > 0) {
+                                            flywheel::hit_loaded(m);
+                                            if (mag || m >= round_n[o]) {
+                                                round_held[o] = round_mag[o] = false;
+                                                round_n[o] = 0;
+                                            } else {
+                                                round_n[o] -= m;
+                                            }
+                                            controllers::pulse(h, 0.8f, 50);
+                                        }
+                                        log::info("[flywheel] the hit with %s in the %s hand: %s (clip %.0f -> %.0f of %.0f; %d left in the hand)",
+                                                  mag ? "a magazine" : "rounds", o ? "right" : "left",
+                                                  m > 0 ? "they went in" : m < 0 ? "not now (the copy's spare unsettled)" : "none went in (full, no spare, Dead Eye)",
+                                                  was, was + static_cast<float>(m > 0 ? m : 0), of, round_held[o] ? round_n[o] : 0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    hit_armed[h] = true;
+                }
                 if (fh == flywheel::Hold::Spinning) {
                     if (grip_down[h]) g_consumed[h] = true;
                     keep_why[h] = nullptr;
@@ -5372,7 +5465,8 @@ void holster_frame() {
                     if (!std::strcmp(zones[zi].key, "Knife")) kc = zones[zi].weapon;
                 if (st.owned_tick && (st.owned >> 33 & 1) && (kc == 33 || !(st.owned >> 22 & 1))) knife_w = 33;
             }
-            const bool knife_out = (in_hand && st.weapon == knife_w) || offhand::held_weapon(0) == knife_w || offhand::held_weapon(1) == knife_w;
+            const bool knife_out = (in_hand && st.weapon == knife_w) || offhand::held_weapon(0) == knife_w || offhand::held_weapon(1) == knife_w ||
+                                   (knife_w == 22 && offhand::bayonet_fixed());
             const bool lasso_out = in_hand && st.weapon == 21;
             {
                 std::lock_guard lock(g_bp_mutex);

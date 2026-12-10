@@ -4,8 +4,9 @@ John Unchained is a fork of **[RDRVR](https://github.com/Disonomouss/RDRVR)** by
 for the PC port of Red Dead Redemption. All of RDRVR is here; John Unchained adds a first-person body you play with your
 hands. Version 0.6, tested with a Meta Quest 3 on Virtual Desktop.
 
-> Unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. It contains no game
-> files: the pocket watch's dial is made from your own game files when you install.
+> Unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. The pocket watch's
+> dial is made from your own game files when you install; the remodelled guns, knives and watch are our own models
+> ([MODELS.md](MODELS.md)), built on the game's model structure so the game can animate them.
 
 ## What it adds
 
@@ -47,7 +48,8 @@ hands. Version 0.6, tested with a Meta Quest 3 on Virtual Desktop.
 ## Install
 
 Download the release zip, install RedHook v0.8 first, then run `Install.cmd` (the zip's README.txt has the details).
-It uses RDRVR's file names: install it in place of RDRVR, not beside it.
+It uses RDRVR's file names: install it in place of RDRVR, not beside it. Then put the models from the zip's `models`
+folder into the game's `update\game\fragments.rpf` with MagicRDR: [MODELS.md](MODELS.md).
 
 ## Building
 

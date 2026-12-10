@@ -343,6 +343,244 @@ void tick(int c, const float* palm, bool empty, bool grip, double now, const Rdr
     g_held[c] = held;
 }
 
+std::atomic<bool> g_pc_on{true};
+float g_pc_len = 0.04f, g_pc_at = 0.65f, g_pc_flick = 3.5f, g_pc_slide_deg = 35.0f, g_pc_slide = 0.5f, g_pc_slide_max = 0.8f, g_pc_getup = 4.0f;
+float g_pc_pull = 0.15f;
+constexpr float kPcPullDead = 0.3f;
+char g_pc_bone[24] = "spine02";
+constexpr double kPcMaxMs = 60000.0;
+constexpr double kPcFlickAfterMs = 250.0;
+constexpr double kPcBladeMs = 200.0;
+constexpr uintptr_t kHealth = 0x20, kKoTimeOff = 0x28;
+struct Pierce {
+    int stage = 0;
+    uint64_t create_id = 0;
+    uint32_t leash = 0, obj = 0, attacker = 0;
+    bool bay = false;
+    double t0 = 0.0, last_move = 0.0, knock_ms = -1e12, last_ms = 0.0;
+    int knocks = 0;
+    float len = 0.0f, len_set = 0.0f, end[3] = {};
+    float pulled = 0.0f;
+    bool ko_saved = false;
+    float ko_old = 0.0f;
+};
+struct Blade {
+    bool ok = false;
+    float hilt[3] = {}, tip[3] = {}, across = 0.0f, along = 0.0f;
+    int ctrl = -1;
+    double ms = -1e12;
+};
+struct KoRestore {
+    uint32_t obj = 0;
+    float value = 0.0f;
+    double at = 0.0;
+};
+std::mutex g_pc_mu;
+Pierce g_pc;
+Blade g_blade;
+constexpr int kRestores = 8;
+KoRestore g_restore[kRestores];
+uint64_t g_restore_early = 0;
+std::atomic<uint64_t> g_pc_asks{0}, g_pc_started{0}, g_pc_busy{0}, g_pc_no_rope{0}, g_pc_flicks{0}, g_pc_slides{0}, g_pc_lost{0}, g_pc_getups{0},
+    g_pc_pulls{0};
+char g_pc_last[160] = "none";
+
+bool wr_f(uintptr_t a, float v) {
+    __try {
+        *reinterpret_cast<float*>(a) = v;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+uintptr_t health_of(uint32_t obj) {
+    uintptr_t a = gun_melee::actor_ptr(obj), H = 0;
+    return a && rd(a + 0x60, &H) ? H : 0;
+}
+bool restore_pending(uint32_t obj, float* value) {
+    for (const KoRestore& r : g_restore)
+        if (r.obj == obj) return *value = r.value, true;
+    return false;
+}
+void restore_push(uint32_t obj, float value, double at) {
+    for (KoRestore& r : g_restore)
+        if (r.obj == obj) {
+            r.at = std::fmax(r.at, at);
+            return;
+        }
+    KoRestore* slot = nullptr;
+    for (KoRestore& r : g_restore)
+        if (!r.obj) {
+            slot = &r;
+            break;
+        }
+    if (!slot) {
+        slot = &g_restore[0];
+        for (KoRestore& r : g_restore)
+            if (r.at < slot->at) slot = &r;
+        if (const uintptr_t H = health_of(slot->obj)) wr_f(H + kKoTimeOff, slot->value);
+        ++g_restore_early;
+    }
+    *slot = KoRestore{obj, value, at};
+}
+void pierce_end(Pierce& p, const float e[3], double now) {
+    const uint64_t a[6] = {p.leash, pack2(e[0], e[1]), f32bits(e[2]), 0, 0, 1};
+    api::queue_native(kAttachWorld, a, 6, 0);
+    p.last_move = now;
+    g_moves.fetch_add(1, std::memory_order_relaxed);
+}
+void pierce_off(const char* why, double now) {
+    Pierce& p = g_pc;
+    if (p.stage == 2 && p.leash) {
+        const uint64_t a[1] = {p.leash};
+        api::queue_native(kReleaseConstraint, a, 1, 0);
+        api::queue_native(kDestroyObject, a, 1, 0);
+        float hp = 0.0f;
+        const uintptr_t H = health_of(p.obj);
+        const bool alive = H && rd(H + kHealth, &hp) && std::isfinite(hp) && hp > 0.0f;
+        if (alive && wr_f(H + kKoTimeOff, g_pc_getup)) {
+            strike::grab_knock_down(p.obj, p.attacker, p.end);
+            g_pc_getups.fetch_add(1, std::memory_order_relaxed);
+            if (p.ko_saved) restore_push(p.obj, p.ko_old, now + g_pc_getup * 1000.0 + 1000.0);
+        }
+        std::snprintf(g_pc_last, sizeof(g_pc_last), "%u off the blade (%s) after %.1f s, %s", p.obj, why, (now - p.t0) / 1000.0,
+                      alive ? "alive: down for the get-up time" : "dead (or unreadable)");
+        log::info("[pierce] %s (knocked down %d times; rope %.2f m)", g_pc_last, p.knocks, p.len);
+        p = Pierce{};
+    } else if (p.stage == 1) {
+        p.stage = -1;
+    } else {
+        p = Pierce{};
+    }
+}
+void pierce_step(double now) {
+    std::lock_guard lock(g_pc_mu);
+    for (KoRestore& r : g_restore)
+        if (r.obj && now >= r.at) {
+            if (const uintptr_t H = health_of(r.obj)) wr_f(H + kKoTimeOff, r.value);
+            r = KoRestore{};
+        }
+    Pierce& p = g_pc;
+    if (p.stage == 0) return;
+    const bool blade = g_blade.ok && now - g_blade.ms < kPcBladeMs;
+    float end[3] = {p.end[0], p.end[1], p.end[2]}, fdir[3] = {0.0f, 0.0f, 0.0f};
+    if (blade) {
+        float fl = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            fdir[k] = g_blade.tip[k] - g_blade.hilt[k];
+            end[k] = g_blade.hilt[k] + fdir[k] * g_pc_at;
+            fl += fdir[k] * fdir[k];
+        }
+        fl = std::sqrt(fl);
+        if (fl > 1e-4f)
+            for (float& c : fdir) c /= fl;
+        std::memcpy(p.end, end, sizeof(end));
+    }
+    if (p.stage == -1) {
+        RdrvrNativeResult r{};
+        if (result(p.create_id, &r)) {
+            const uint32_t leash = static_cast<uint32_t>(r.value);
+            if (leash) {
+                const uint64_t a[1] = {leash};
+                api::queue_native(kDestroyObject, a, 1, 0);
+            }
+            p = Pierce{};
+        } else if (now - p.t0 > 2000.0) {
+            p = Pierce{};
+        }
+        return;
+    }
+    if (p.stage == 1) {
+        RdrvrNativeResult r{};
+        if (result(p.create_id, &r)) {
+            p.leash = static_cast<uint32_t>(r.value);
+            if (!p.leash || !blade) {
+                g_pc_no_rope.fetch_add(1, std::memory_order_relaxed);
+                log::info("[pierce] no rope for %u (%s)", p.obj, !p.leash ? "the game refused" : "the blade gone meanwhile");
+                if (p.leash) {
+                    const uint64_t a[1] = {p.leash};
+                    api::queue_native(kDestroyObject, a, 1, 0);
+                }
+                p = Pierce{};
+                return;
+            }
+            const uint64_t ab[10] = {p.leash, p.obj, reinterpret_cast<uint64_t>(g_pc_bone), 0, 0, 0, 0, 0, 1, 1};
+            api::queue_native(kAttachBone, ab, 10, 0);
+            const uint64_t as[2] = {p.leash, 1};
+            api::queue_native(kStayConstrained, as, 2, 0);
+            pierce_end(p, end, now);
+            const uint64_t ac[1] = {p.leash};
+            api::queue_native(kConstrain, ac, 1, 0);
+            p.len = p.len_set = g_pc_len;
+            const uint64_t al[2] = {p.leash, f32bits(p.len)};
+            api::queue_native(kConstraintLength, al, 2, 0);
+            p.stage = 2;
+            p.last_ms = now;
+            g_pc_started.fetch_add(1, std::memory_order_relaxed);
+            std::snprintf(g_pc_last, sizeof(g_pc_last), "%u on the %s by the %s", p.obj, p.bay ? "bayonet" : "knife", g_pc_bone);
+            log::info("[pierce] %s (rope %.2f m, %.0f%% up the blade)", g_pc_last, p.len, 100.0f * g_pc_at);
+        } else if (now - p.t0 > kStageMs) {
+            pierce_off("no rope in time", now);
+            return;
+        }
+    }
+    if (p.stage == 2) {
+        const double dt = now - p.last_ms;
+        p.last_ms = now;
+        if (!blade) {
+            g_pc_lost.fetch_add(1, std::memory_order_relaxed);
+            pierce_off("the blade left", now);
+            return;
+        }
+        if (now - p.t0 > kPcMaxMs) {
+            pierce_off("held a minute", now);
+            return;
+        }
+        if (now - p.t0 > kPcFlickAfterMs && g_blade.across >= g_pc_flick) {
+            g_pc_flicks.fetch_add(1, std::memory_order_relaxed);
+            char why[48];
+            std::snprintf(why, sizeof(why), "flicked off at %.1f m/s", g_blade.across);
+            pierce_off(why, now);
+            return;
+        }
+        if (now - p.t0 > kPcFlickAfterMs && dt > 0.0 && dt < 200.0) {
+            const float a = g_blade.along, step = static_cast<float>(dt / 1000.0);
+            if (a < -kPcPullDead) p.pulled += -a * step;
+            else if (a > kPcPullDead) p.pulled = std::fmax(0.0f, p.pulled - a * step);
+            if (p.pulled >= g_pc_pull) {
+                g_pc_pulls.fetch_add(1, std::memory_order_relaxed);
+                char why[48];
+                std::snprintf(why, sizeof(why), "pulled straight out (%.2f m)", p.pulled);
+                pierce_off(why, now);
+                return;
+            }
+        }
+        if (-fdir[1] >= std::sin(g_pc_slide_deg * 0.0174532925f) && dt > 0.0 && dt < 200.0) {
+            p.len += g_pc_slide * static_cast<float>(dt / 1000.0);
+            if (p.len >= g_pc_slide_max) {
+                g_pc_slides.fetch_add(1, std::memory_order_relaxed);
+                pierce_off("slid off the point", now);
+                return;
+            }
+        }
+        if (now - p.last_move >= kMoveMs) {
+            pierce_end(p, end, now);
+            if (p.len != p.len_set) {
+                const uint64_t al[2] = {p.leash, f32bits(p.len)};
+                api::queue_native(kConstraintLength, al, 2, 0);
+                p.len_set = p.len;
+            }
+        }
+    }
+    if ((p.stage == 1 || p.stage == 2) && now - p.knock_ms >= kKnockEveryMs && p.knocks < 3 * kKnockMax) {
+        float ko = 0.0f;
+        if (ko_points(p.obj, &ko) && ko > 0.0f && strike::grab_knock_down(p.obj, p.attacker, end)) {
+            p.knock_ms = now;
+            ++p.knocks;
+        }
+    }
+}
+
 }
 
 void init() {
@@ -356,9 +594,71 @@ void init() {
               "leash, radius %.3f): a corpse by the neck, a wrist or an ankle, a living human by the neck (knocked down while held: "
               "GrabKnockDown %d, [Strike] On %d)",
               g_on.load() ? 1 : 0, g_living.load() ? 1 : 0, g_reach, g_len, g_radius, g_knock.load() ? 1 : 0, strike::enabled() ? 1 : 0);
+    {
+        auto lim = [](double v, double lo, double hi) { return static_cast<float>(std::fmin(hi, std::fmax(lo, v))); };
+        g_pc_on = config::get_bool("Hands", "Pierce", true);
+        const std::string bone = config::get_string("Hands", "PierceBone", "spine02");
+        if (!bone.empty() && bone.size() < sizeof(g_pc_bone)) std::snprintf(g_pc_bone, sizeof(g_pc_bone), "%s", bone.c_str());
+        g_pc_len = lim(config::get_float("Hands", "PierceRope", 0.04f), 0.01, 0.5);
+        g_pc_at = lim(config::get_float("Hands", "PierceAt", 0.65f), 0.0, 1.0);
+        g_pc_flick = lim(config::get_float("Hands", "PierceFlick", 3.5f), 0.5, 20.0);
+        g_pc_slide_deg = lim(config::get_float("Hands", "PierceSlideDeg", 35.0f), 0.0, 89.0);
+        g_pc_slide = lim(config::get_float("Hands", "PierceSlideSpeed", 0.5f), 0.01, 5.0);
+        g_pc_slide_max = lim(config::get_float("Hands", "PierceSlideMax", 0.8f), 0.05, 3.0);
+        g_pc_getup = lim(config::get_float("Hands", "PierceGetUpSecs", 4.0f), 0.1, 600.0);
+        g_pc_pull = lim(config::get_float("Hands", "PiercePullOut", 0.15f), 0.02, 1.0);
+        log::info("[pierce] [Hands] Pierce %d: a knife or bayonet hit made by a forward thrust holds the person on the blade (by the %s, rope %.2f m, "
+                  "%.0f%% up the blade, knocked down); off it by a flick (%.1f m/s across the blade), pulled straight out (%.2f m back along "
+                  "it), or slid off with the point %.0f deg down (%.2f m/s to %.2f m); alive, down %.1f s after",
+                  g_pc_on.load() ? 1 : 0, g_pc_bone, g_pc_len, 100.0f * g_pc_at, g_pc_flick, g_pc_pull, g_pc_slide_deg, g_pc_slide, g_pc_slide_max,
+                  g_pc_getup);
+    }
+}
+
+void pierce(uint32_t victim, uint32_t attacker, const float at[3], int ctrl, bool bay, double now) {
+    if (!g_pc_on.load(std::memory_order_relaxed) || !victim || !attacker || !at) return;
+    std::lock_guard lock(g_pc_mu);
+    g_pc_asks.fetch_add(1, std::memory_order_relaxed);
+    if (g_pc.stage != 0) {
+        g_pc_busy.fetch_add(1, std::memory_order_relaxed);
+        log::info("[pierce] %u not held: %u is on the blade already (one at a time)", victim, g_pc.obj);
+        return;
+    }
+    if (!g_blade.ok || now - g_blade.ms > kPcBladeMs) {
+        log::info("[pierce] %u not held: no blade seen in the last %.0f ms", victim, kPcBladeMs);
+        return;
+    }
+    Pierce& p = g_pc;
+    p = Pierce{};
+    p.obj = victim, p.attacker = attacker, p.bay = bay, p.t0 = p.last_ms = now;
+    std::memcpy(p.end, at, sizeof(p.end));
+    if (const uintptr_t H = health_of(victim)) {
+        float ko = 0.0f;
+        if (rd(H + kKoTimeOff, &ko) && std::isfinite(ko)) p.ko_saved = true, p.ko_old = ko;
+        float own = 0.0f;
+        if (restore_pending(victim, &own)) p.ko_saved = true, p.ko_old = own;
+    }
+    const uint64_t a[15] = {victim, reinterpret_cast<uint64_t>(kRopeName), f32bits(10.0f), 5, 1, f32bits(g_radius), f32bits(10.0f),
+                            f32bits(10000.0f), f32bits(200.0f), f32bits(8.0f), f32bits(100.0f), f32bits(1.0f), 1, 0, 0};
+    p.create_id = api::queue_native(kCreateLeash, a, 15, 0);
+    p.stage = p.create_id ? 1 : 0;
+    log::info("[pierce] the %s's thrust hit %u at (%.2f %.2f %.2f): on the blade (controller %d)%s", bay ? "bayonet" : "knife", victim, at[0], at[1], at[2], ctrl,
+              p.stage ? "" : " NOT: the rope's request refused");
+}
+void pierce_blade(const float hilt[3], const float tip[3], float across, float along, int ctrl, double now) {
+    if (!hilt || !tip) return;
+    std::lock_guard lock(g_pc_mu);
+    g_blade.ok = true;
+    std::memcpy(g_blade.hilt, hilt, sizeof(g_blade.hilt));
+    std::memcpy(g_blade.tip, tip, sizeof(g_blade.tip));
+    g_blade.across = across;
+    g_blade.along = along;
+    g_blade.ctrl = ctrl;
+    g_blade.ms = now;
 }
 
 void frame(double now) {
+    if (g_pc_on.load(std::memory_order_relaxed)) pierce_step(now);
     if (!g_on.load(std::memory_order_relaxed) || g_test.load(std::memory_order_relaxed)) return;
     std::lock_guard lock(g_mutex);
     RdrvrActorState st{};
@@ -389,7 +689,20 @@ std::string status() {
                   static_cast<unsigned long long>(g_scans.load()), static_cast<unsigned long long>(g_grabs.load()),
                   static_cast<unsigned long long>(g_fails.load()), static_cast<unsigned long long>(g_releases.load()),
                   static_cast<unsigned long long>(g_moves.load()), g_held[0].load() ? 1 : 0, g_held[1].load() ? 1 : 0);
-    return b;
+    std::string o = b;
+    {
+        std::lock_guard lock(g_pc_mu);
+        char c[520];
+        std::snprintf(c, sizeof(c), " | pierce %d: asked %llu, on the blade %llu (now stage %d, %u, rope %.2f, pulled %.2f), busy %llu, no rope %llu, "
+                      "flicked %llu, pulled out %llu, slid %llu, blade lost %llu, get-ups %llu | last: %s",
+                      g_pc_on.load() ? 1 : 0, static_cast<unsigned long long>(g_pc_asks.load()), static_cast<unsigned long long>(g_pc_started.load()), g_pc.stage,
+                      g_pc.obj, g_pc.len, g_pc.pulled, static_cast<unsigned long long>(g_pc_busy.load()), static_cast<unsigned long long>(g_pc_no_rope.load()),
+                      static_cast<unsigned long long>(g_pc_flicks.load()), static_cast<unsigned long long>(g_pc_pulls.load()),
+                      static_cast<unsigned long long>(g_pc_slides.load()),
+                      static_cast<unsigned long long>(g_pc_lost.load()), static_cast<unsigned long long>(g_pc_getups.load()), g_pc_last);
+        o += c;
+    }
+    return o;
 }
 
 std::string command(const std::vector<std::string>& t) {

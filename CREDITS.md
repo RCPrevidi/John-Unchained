@@ -26,8 +26,12 @@ License (https://pixabay.com/service/license-summary/). Thank you to their maker
 The click sounds (`RDRVR_click_*.wav`), the stomp, chop and fallback sounds come from RDRVR or are made by the mod's
 own code.
 
+## Models
+
+The remodelled guns, knives and pocket watch: their makers, sources and licences are in MODELS.md.
+
 ## Not included
 
-No file of Red Dead Redemption is included. The pocket watch's dial and hands are made on your PC from your own game
-files by `rdrvr_watch_dial.exe` when you install. Red Dead Redemption is a trademark of Take-Two Interactive Software;
+The pocket watch's dial and hands are made on your PC from your own game files by `rdrvr_watch_dial.exe` when you
+install. Red Dead Redemption is a trademark of Take-Two Interactive Software;
 John Unchained is an unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two.

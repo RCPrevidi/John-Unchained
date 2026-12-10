@@ -221,6 +221,22 @@ struct Hand {
     uint32_t actor = 0;
 };
 Hand g_hand[2];
+constexpr int kBayGun = 13;
+constexpr float kBayKnife[3] = {0.0f, 0.0360f, -0.6955f};
+constexpr float kBayTip[3] = {0.0005f, 0.0436f, -1.1732f};
+constexpr float kBayHilt[3] = {0.0f, 0.0362f, -0.7355f};
+char g_john_knife[64] = "melee_knife01x";
+std::atomic<float> g_knife_blade{0.22f};
+std::atomic<bool> g_bay_on{true};
+std::atomic<float> g_bay_snap{0.12f};
+constexpr double kBayHolsterMs = 250.0;
+double g_bay_away_ms = -1.0;
+bool g_bay = false;
+bool g_bay_stud_ok = false, g_bay_pts_ok = false;
+float g_bay_stud[3] = {}, g_bay_hilt[3] = {}, g_bay_tip[3] = {};
+int g_bay_gun_h = -1;
+uint64_t g_bay_mounts = 0, g_bay_offs = 0, g_bay_near = 0;
+float g_bay_last_d = -1.0f;
 // (stage B) the throw waiting for the plugin's tick: its weapon, type, clip, velocity and place (world), when
 struct Pending {
     bool on = false;
@@ -630,6 +646,18 @@ void init() {
               "22), a fast swing of the torch knocks and sets alight (weapon 33; lit %d: the game's flame asked for its own weapon object); a "
               "throwable let go in a throw leaves the hand with its velocity",
               g_on.load() ? 1 : 0, g_torch_lit.load() ? 1 : 0);
+    g_bay_on = config::get_bool("Hands", "Bayonet", true);
+    g_bay_snap = std::fmin(0.4f, std::fmax(0.02f, config::get_float("Hands", "BayonetSnap", 0.12f)));
+    {
+        const std::string km = config::get_string("Hands", "JohnKnifeModel", "melee_knife01x");
+        if (!km.empty() && km.size() < sizeof(g_john_knife)) std::snprintf(g_john_knife, sizeof(g_john_knife), "%s", km.c_str());
+    }
+    const bool our_knife = config::get_bool("Reload", "EnfieldModel", false);
+    g_knife_blade = std::fmin(0.8f, std::fmax(0.05f, config::get_float("Hands", "KnifeBlade", our_knife ? 0.4778f : 0.22f)));
+    log::info("[offhand] [Hands] Bayonet %d: the off hand's knife let go within %.2f m of the Bolt Action's stud is fixed there as its "
+              "bayonet (hits as the knife at its point, on a forward thrust); drawn from the sheath it comes off the gun, the rifle holstered "
+              "it goes back to the sheath. John's knife drawn as %s (JohnKnifeModel), its point %.2f m from the grip (KnifeBlade)",
+              g_bay_on.load() ? 1 : 0, g_bay_snap.load(), g_john_knife, g_knife_blade.load());
 }
 bool torch_lit_enabled() { return g_torch_lit.load(std::memory_order_relaxed); }
 uintptr_t info_of(int weapon) {
@@ -682,6 +710,12 @@ bool take(int h, int jh, int weapon, int zone, const char* zone_key, const Rdrvr
         ++g_refused;
         log::info("[offhand] %s hand at the %s: no off-hand item (%s)", h ? "right" : "left", zone_key ? zone_key : "?", why);
         return false;
+    }
+    if (g_bay && kind_of(weapon) == kKnife) {
+        g_bay = false;
+        g_bay_pts_ok = false;
+        ++g_bay_offs;
+        log::info("[offhand] the bayonet taken off the gun: the knife drawn into the %s hand at the %s", h ? "right" : "left", zone_key ? zone_key : "?");
     }
     Hand& s = g_hand[h];
     s = Hand{};
@@ -823,6 +857,23 @@ void release(int h, bool at_zone) {
             std::snprintf(g_last_throw, sizeof(g_last_throw), "weapon %d not thrown: let go at %.2f m/s (a throw needs %.2f)", s.w, got ? speed : -1.0f, need);
         }
     }
+    if (!at_zone && kind_of(s.w) == kKnife && g_bay_on.load(std::memory_order_relaxed) && !g_bay && g_bay_stud_ok && s.pose_ok) {
+        const float* p = s.pose + 9;
+        const float dx = p[0] - g_bay_stud[0], dy = p[1] - g_bay_stud[1], dz = p[2] - g_bay_stud[2];
+        const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        g_bay_last_d = d;
+        if (d <= g_bay_snap.load(std::memory_order_relaxed)) {
+            g_bay = true;
+            ++g_bay_mounts;
+            controllers::pulse(h, 0.7f, 35);
+            if (g_bay_gun_h >= 0 && g_bay_gun_h < 2) controllers::pulse(g_bay_gun_h, 0.5f, 25);
+            log::info("[offhand] %s hand let go of the knife %.3f m from the Bolt Action's stud: fixed as its bayonet (the hand free)", h ? "right" : "left", d);
+            std::snprintf(g_last, sizeof(g_last), "the knife fixed as the bayonet (%.3f m from the stud)", d);
+            s = Hand{};
+            return;
+        }
+        if (d <= 2.0f * g_bay_snap.load(std::memory_order_relaxed)) ++g_bay_near;
+    }
     ++g_backs;
     if (at_zone) ++g_backs_zone;
     std::snprintf(g_last, sizeof(g_last), "weapon %d back (%s)", s.w, at_zone ? "let go at its zone" : "let go elsewhere: back to its zone");
@@ -917,10 +968,11 @@ void frame(const body::BodyPoints* bp, const RdrvrActorState* st, const float (*
         Y[0] = Z[1] * X[2] - Z[2] * X[1];
         Y[1] = Z[2] * X[0] - Z[0] * X[2];
         Y[2] = Z[0] * X[1] - Z[1] * X[0];
+        const bool knife = kind_of(s.w) == kKnife;
         for (int k = 0; k < 3; ++k) {
             s.pose[k] = X[k];
-            s.pose[3 + k] = Y[k];
-            s.pose[6 + k] = Z[k];
+            s.pose[3 + k] = knife ? -Z[k] : Y[k];
+            s.pose[6 + k] = knife ? Y[k] : Z[k];
             s.pose[9 + k] = grab[jh][k];
             s.grab[k] = grab[jh][k];
         }
@@ -928,9 +980,55 @@ void frame(const body::BodyPoints* bp, const RdrvrActorState* st, const float (*
         if (shown < 0) shown = h;
     }
     // one slot: the off hand's item (both hands never hold one: take refuses the second)
-    const char* frag = shown >= 0 ? fragment_of(g_hand[shown].w) : nullptr;
+    const char* frag = shown >= 0 ? (g_hand[shown].w == kKnifeW ? g_john_knife : fragment_of(g_hand[shown].w)) : nullptr;
     held_prop::want(held_prop::kOffhandSlot, frag, frag ? g_hand[shown].pose : nullptr);
+    g_bay_stud_ok = g_bay_pts_ok = false;
+    g_bay_gun_h = gun_h;
+    float bpz[12];
+    bool bay_draw = false;
+    const bool in_hand13 = st && gun && st->weapon == kBayGun;
+    const dual::State ds = dual::state();
+    const bool carried13 = ds.carry && ds.carry_weapon == kBayGun;
+    if (g_bay && bp && st) {
+        if (in_hand13 || carried13) {
+            g_bay_away_ms = -1.0;
+        } else if (g_bay_away_ms < 0.0) {
+            g_bay_away_ms = log::now_ms();
+        } else if (log::now_ms() - g_bay_away_ms >= kBayHolsterMs) {
+            g_bay = false;
+            g_bay_away_ms = -1.0;
+            ++g_bay_offs;
+            log::info("[offhand] the Bolt Action holstered (weapon in hand %d): the bayonet back at the knife's sheath", st->weapon);
+        }
+    }
+    float cR[9], cO[3];
+    const bool frame_ok = in_hand13 ? bp && bp->gun_frame_ok : carried13 && body::carry_frame(cR, cO);
+    if (carried13 && !in_hand13 && ds.ctrl >= 0) g_bay_gun_h = ds.ctrl;
+    if (on && bp && st && frame_ok && (in_hand13 || carried13) && g_bay_on.load(std::memory_order_relaxed)) {
+        const float* R = in_hand13 ? bp->gun_frame_R : cR;
+        const float* O = in_hand13 ? bp->gun_frame_o : cO;
+        auto at = [&](const float* l, float* out) {
+            for (int k = 0; k < 3; ++k) out[k] = O[k] + R[k * 3] * l[0] + R[k * 3 + 1] * l[1] + R[k * 3 + 2] * l[2];
+        };
+        at(kBayKnife, g_bay_stud);
+        g_bay_stud_ok = true;
+        if (g_bay) {
+            at(kBayHilt, g_bay_hilt);
+            at(kBayTip, g_bay_tip);
+            g_bay_pts_ok = true;
+            for (int k = 0; k < 3; ++k) {
+                bpz[k] = R[k * 3];
+                bpz[3 + k] = -R[k * 3 + 2];
+                bpz[6 + k] = R[k * 3 + 1];
+            }
+            at(kBayKnife, bpz + 9);
+            bay_draw = true;
+        }
+    }
+    held_prop::want(held_prop::kBayonetSlot, bay_draw ? g_john_knife : nullptr, bay_draw ? bpz : nullptr);
 }
+const char* john_knife_model() { return g_john_knife; }
+float knife_blade() { return g_knife_blade.load(std::memory_order_relaxed); }
 
 bool strike_hand(int* h, int* jh, int* weapon) {
     if (!g_on.load(std::memory_order_relaxed)) return false;
@@ -946,10 +1044,27 @@ bool strike_hand(int* h, int* jh, int* weapon) {
     }
     return false;
 }
+std::atomic<bool> g_main_knife{false};
+void set_main_knife(bool on) { g_main_knife.store(on, std::memory_order_relaxed); }
 bool strike_weapon(int weapon) {
+    if (kind_of(weapon) == kKnife && g_main_knife.load(std::memory_order_relaxed)) return true;
     if (!g_on.load(std::memory_order_relaxed) || (kind_of(weapon) != kKnife && kind_of(weapon) != kTorch)) return false;
     std::lock_guard lock(g_mu);
-    return g_hand[0].w == weapon || g_hand[1].w == weapon;
+    return g_hand[0].w == weapon || g_hand[1].w == weapon || (kind_of(weapon) == kKnife && g_bay && g_bay_pts_ok);
+}
+bool bayonet_points(int* h, float hilt[3], float tip[3]) {
+    if (!g_on.load(std::memory_order_relaxed) || !g_bay_on.load(std::memory_order_relaxed)) return false;
+    std::lock_guard lock(g_mu);
+    if (!g_bay || !g_bay_pts_ok) return false;
+    if (h) *h = g_bay_gun_h;
+    std::memcpy(hilt, g_bay_hilt, sizeof(g_bay_hilt));
+    std::memcpy(tip, g_bay_tip, sizeof(g_bay_tip));
+    return true;
+}
+bool bayonet_fixed() {
+    if (!g_bay_on.load(std::memory_order_relaxed)) return false;
+    std::lock_guard lock(g_mu);
+    return g_bay;
 }
 void hit_params(int weapon, float speed, float* damage, uint32_t* flags, bool* dry) {
     const gun_melee::Config c = gun_melee::config();
@@ -1004,6 +1119,19 @@ std::string command(const std::string& line) {
     std::string c, w, v;
     in >> c;
     if (line.find(" stab") != std::string::npos) return gestures::offhand_strike_status();  // "offhand stab"
+    if (line.find(" bayonet") != std::string::npos) {
+        std::lock_guard lock(g_mu);
+        float dp[3] = {};
+        double dms = 0.0;
+        const bool drawn = held_prop::last_drawn(held_prop::kBayonetSlot, dp, &dms);
+        char b[400];
+        std::snprintf(b, sizeof(b), "bayonet %d snap %.2f m: fixed %d (points %d), stud seen %d (%.3f %.3f %.3f); fixed %llu, taken off %llu, near misses %llu, "
+                      "last let-go %.3f m from the stud; drawn %d (%.3f %.3f %.3f) %.0f ms ago; model %s",
+                      g_bay_on.load() ? 1 : 0, g_bay_snap.load(), g_bay ? 1 : 0, g_bay_pts_ok ? 1 : 0, g_bay_stud_ok ? 1 : 0, g_bay_stud[0], g_bay_stud[1],
+                      g_bay_stud[2], static_cast<unsigned long long>(g_bay_mounts), static_cast<unsigned long long>(g_bay_offs),
+                      static_cast<unsigned long long>(g_bay_near), g_bay_last_d, drawn ? 1 : 0, dp[0], dp[1], dp[2], drawn ? log::now_ms() - dms : -1.0, g_john_knife);
+        return b;
+    }
     if (line.find(" throwtest") != std::string::npos) {  // (F4's test) offhand throwtest <target m> <its own type 0|1>
         float d = 10.0f, ah = 0.0f;
         int t = 0, th = 0;

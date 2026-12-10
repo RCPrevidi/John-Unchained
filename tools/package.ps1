@@ -33,6 +33,12 @@ foreach ($f in 'install.ps1', 'uninstall.ps1', 'Install.cmd', 'Uninstall.cmd') {
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $root 'THIRD-PARTY-NOTICES.md') -Destination (Join-Path $stage 'THIRD-PARTY-NOTICES.txt')
 Copy-Item -LiteralPath (Join-Path $root 'CREDITS.md') -Destination (Join-Path $stage 'CREDITS.txt')
+$models = Join-Path $build 'models'
+if (Test-Path -LiteralPath $models) {
+    $md = New-Item -ItemType Directory -Force (Join-Path $stage 'models')
+    Get-ChildItem -LiteralPath $models -Filter '*.wft' | Sort-Object Name | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $md.FullName }
+    Copy-Item -LiteralPath (Join-Path $root 'MODELS.md') -Destination (Join-Path $stage 'MODELS.txt')
+}
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 Write-Host "zip: $zip"

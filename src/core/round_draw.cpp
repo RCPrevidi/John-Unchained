@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "common/rdrvr_api.h"
+#include "core/actions.h"
 #include "core/aim.h"
 #include "core/api.h"
 #include "core/audio.h"
@@ -168,6 +169,10 @@ const KPt kP38Lc[] = {{0, 0}, {5.5f, 0}, {5.5f, 1.35f}, {4.83f, 1.4f}, {4.8f, 25
                       {4.12f, 32.8f}, {2.48f, 33.9f}, {0, 34.0f}};
 const KPt kPBall[] = {{0, 0}, {2.5f, 0.35f}, {4.1f, 1.8f}, {4.85f, 4.2f}, {4.85f, 5.6f}, {4.55f, 6.4f}, {4.55f, 19.5f}, {3.2f, 20.6f}, {0, 21.0f}};
 const KPt kPCap[] = {{0, 0}, {2.25f, 0}, {1.95f, 0.4f}, {1.95f, 3.3f}, {1.6f, 3.6f}, {0, 3.7f}};
+const KPt kP303[] = {{0, 0}, {6.86f, 0}, {6.86f, 1.63f}, {5.84f, 1.63f}, {5.09f, 45.36f}, {4.29f, 48.05f}, {4.29f, 56.44f},
+                     {3.96f, 56.9f}, {3.96f, 62.5f}, {3.3f, 67.5f}, {2.0f, 73.0f}, {0.6f, 77.6f}, {0, 78.11f}};
+const KPt kP357[] = {{0, 0}, {5.30f, 0}, {5.30f, 1.72f}, {4.84f, 1.77f}, {4.79f, 32.38f}, {4.59f, 32.49f}, {4.59f, 35.68f},
+                     {4.28f, 37.0f}, {3.5f, 40.3f}, {1.9f, 40.3f}, {0.9f, 38.26f}, {0, 38.1f}};
 #define RDRVR_N(a) static_cast<int>(sizeof(a) / sizeof((a)[0]))
 const KindDef kDefs[kKinds] = {
     {"44-40", kP4440, RDRVR_N(kP4440), 12, 33.0f, kmBrass, kmLead, khCentre, 2.67f, 32.4f, 1.65f, false},
@@ -185,6 +190,8 @@ const KindDef kDefs[kKinds] = {
     {"38lc", kP38Lc, RDRVR_N(kP38Lc), 16, 25.9f, kmBrass, kmLead, khCentre, 2.22f, 25.3f, 1.4f, false},
     {"ball", kPBall, RDRVR_N(kPBall), 16, 5.9f, kmLead, kmPaper, khBall, 0.0f, 0.0f, 0.0f, false},
     {"cap", kPCap, RDRVR_N(kPCap), 12, 10.0f, kmCopper, kmCopper, khRimfire, 0.0f, 0.0f, 0.3f, false},
+    {"303", kP303, RDRVR_N(kP303), 12, 56.44f, kmBrass, kmJacket, khCentre, 2.67f, 0.0f, 1.63f, false},
+    {"357", kP357, RDRVR_N(kP357), 16, 32.4f, kmBrass, kmJacket, khCentre, 2.22f, 31.8f, 1.77f, false},
 };
 #undef RDRVR_N
 Model g_kind[kKinds];
@@ -1245,7 +1252,9 @@ const Cyl kCyl[] = {
     {6, 2, 6, 0.04610f, 0.01469f, 0.0019f, 0.0f, kK38Lc},
     {7, 4, 9, 0.04120f, 0.0187f, -0.0477f, 0.0f, kKBall, kKCap, 0.02045f, -0.0109f},
 };
+const Cyl kCylPython = {6, 2, 6, 0.04120f, 0.01196f, 0.0042f, 0.0f, kK357};
 const Cyl* cyl_of(int weapon) {
+    if (weapon == 6 && actions::python_model()) return &kCylPython;
     for (const Cyl& c : kCyl)
         if (c.weapon == weapon) return &c;
     return nullptr;
@@ -1272,6 +1281,16 @@ struct CylPose {
 std::mutex g_cyl_mutex;
 CylPose g_cyl_pose[4];
 std::atomic<uint64_t> g_cyl_notes{0}, g_cyl_drawn{0}, g_cyl_miss{0}, g_cyl_snaps{0};
+struct BoltPose {
+    uint64_t frame = ~0ull;
+    float R[9] = {};
+    double o[3] = {};
+    float rise = 1.0f;
+};
+BoltPose g_bolt_pose[4];
+constexpr int kBoltBone = 2, kBoltRoot = 0;
+std::atomic<uint64_t> g_bolt_notes{0}, g_bolt_drawn{0};
+bool bolt_now() { return actions::bolt_round(false, nullptr) || actions::bolt_round(true, nullptr); }
 constexpr int kGateGun = 9, kGateBone = 1, kGateCyl = 100;
 constexpr float kGateHinge[3] = {0.0128f, 0.0515f, -0.07545f}, kGateOpen = -17.0f;
 constexpr double kGateMs = 260.0;
@@ -1903,7 +1922,7 @@ void normalize3(float* v) {
 }
 
 // The model drawn for a kind (the new) or a weapon's old family (RoundModels 0: 1 the handgun, 2 the rifle, 3 the shell)
-int old_family(int kind) { return kind == kKRifle || kind == kKBig ? 2 : kind == kKShell || kind == kKPaper ? 3 : 1; }
+int old_family(int kind) { return kind == kKRifle || kind == kKBig || kind == kK303 ? 2 : kind == kKShell || kind == kKPaper ? 3 : 1; }
 const Model& model_for(int kind, int family, bool newm) {
     if (newm) return g_kind[kind >= 0 && kind < kKinds ? kind : kK4440];
     return g_old[family == 2 ? 1 : family == 3 ? 2 : 0];
@@ -1953,12 +1972,16 @@ int kind_of(int w) {
         case 1: return kK38Acp;
         case 2: return kK45Acp;
         case 3: return kKMauser;
-        case 4: case 5: case 6: case 7:  // the revolvers
+        case 6:
+            if (actions::python_model()) return kK357;
+            [[fallthrough]];
+        case 4: case 5: case 7:  // the revolvers
         case 8: case 9: return kK4440;   // the Carbine (the doc's .44-40), the Winchester (its own, the 1873's)
         case 10: return kKHenry;
         case 11: return kKEvans;
         case 12: case 14: case 19: return kKBig;  // the Springfield (a trapdoor: .45-70), the Buffalo, the Rolling Block
-        case 13: case 20: case 31: return kKRifle;  // the Bolt Action, the Carcano, the Explosive rifle
+        case 13: return actions::enfield_model() ? kK303 : kKRifle;
+        case 20: case 31: return kKRifle;
         case 15: case 16: case 17: case 18: return kKShell;
         case 34: return kKPaper;
         default: return -1;
@@ -2132,7 +2155,7 @@ std::atomic<uint64_t> g_hr_placed{0};
 
 int hr_group(int kind) {
     if (kind == kKShell || kind == kKPaper) return 2;
-    if (kind == kKRifle || kind == kKBig) return 1;
+    if (kind == kKRifle || kind == kKBig || kind == kK303) return 1;
     return kind >= 0 ? 0 : -1;
 }
 // the hand's frame as pose() takes it (columns its axes, world); nullptr: neither valid
@@ -3103,6 +3126,33 @@ void note_cylinder(const float* sm, int count, const float* rec, const float* of
     std::lock_guard lock(g_cyl_mutex);
     g_cyl_pose[frame & 3] = p;
 }
+void note_bolt(const float* sm, int count, const float* rec, const float* off, bool carried) {
+    float rise = 1.0f;
+    if (count != 5 || !actions::bolt_round(carried, &rise)) return;
+    auto world = [&](const float* m, float* R, double* o) {
+        for (int k = 0; k < 3; ++k) {
+            if (rec) {
+                for (int j = 0; j < 3; ++j) R[k * 3 + j] = m[j] * rec[k] + m[4 + j] * rec[4 + k] + m[8 + j] * rec[8 + k];
+                o[k] = static_cast<double>(m[3]) * rec[k] + static_cast<double>(m[7]) * rec[4 + k] + static_cast<double>(m[11]) * rec[8 + k] + rec[12 + k];
+            } else {
+                for (int j = 0; j < 3; ++j) R[k * 3 + j] = m[k * 4 + j];
+                o[k] = static_cast<double>(m[k * 4 + 3]) + (off ? off[k] : 0.0f);
+            }
+        }
+    };
+    BoltPose p;
+    p.frame = state::presents.load(std::memory_order_relaxed);
+    p.rise = rise;
+    float Rb[9];
+    double ob[3], o0[3];
+    world(sm + kBoltBone * 12, Rb, ob);
+    world(sm + kBoltRoot * 12, p.R, o0);
+    const float hp[3] = {0.0f, actions::kEnfieldAxisY, actions::kEnfieldHeadZ};
+    for (int k = 0; k < 3; ++k) p.o[k] = ob[k] + Rb[k * 3] * hp[0] + Rb[k * 3 + 1] * hp[1] + Rb[k * 3 + 2] * hp[2];
+    g_bolt_notes.fetch_add(1, std::memory_order_relaxed);
+    std::lock_guard lock(g_cyl_mutex);
+    g_bolt_pose[p.frame & 3] = p;
+}
 
 std::atomic<bool> g_mb_on{true};
 std::atomic<double> g_mb_push_ms{-1e12};
@@ -3529,7 +3579,8 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
     }
     if (g_grab_phase.load(std::memory_order_acquire) == 2 && g_grab_slot == slot) write_grab();
     const bool want_mag = mags_now();  // (2026-10-28: the magazines are PistolMagazines', whatever RoundInHand says)
-    const bool want_cyl = cyl_now();
+    const bool want_bolt = bolt_now();
+    const bool want_cyl = cyl_now() || want_bolt;
     const bool want_watch = watch::drawing();
     if (!g_on.load(std::memory_order_relaxed) && !g_row_on.load(std::memory_order_relaxed) && !show_now() && !want_mag && !want_cyl && !want_watch)
         return;
@@ -3725,13 +3776,16 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         }
     }
     CylPose cyl;
+    BoltPose bpose;
     if (want_cyl && atlas_here) {
         std::lock_guard lock(g_cyl_mutex);
         if (g_cyl_pose[use & 3].frame == use) cyl = g_cyl_pose[use & 3];
-        else g_cyl_miss.fetch_add(1, std::memory_order_relaxed);
+        else if (!want_bolt) g_cyl_miss.fetch_add(1, std::memory_order_relaxed);
+        if (want_bolt && g_bolt_pose[use & 3].frame == use) bpose = g_bolt_pose[use & 3];
     }
     const bool gate_ok = cyl.cyl == kGateCyl, cyl_ok = !gate_ok && cyl.cyl >= 0 && cyl.mask;
-    if (!round_ok && !want_row && !want_show && nm == 0 && !cyl_ok && !gate_ok && !watch_ok) return;
+    const bool bolt_ok = want_bolt && bpose.frame == use;
+    if (!round_ok && !want_row && !want_show && nm == 0 && !cyl_ok && !gate_ok && !bolt_ok && !watch_ok) return;
     const int meas_mi = held_mi >= 0 ? held_mi : show_mi;  // (the seen and all counts' subject)
     const int weapon = g_weapon.load(std::memory_order_relaxed), kind = kind_of(weapon), fam = audio::click_family(weapon);
     const Model& m = model_for(kind, fam, newm);
@@ -3873,6 +3927,11 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         for (int k = 0; k < 3; ++k)
             subj[kSubCyl].c[k] = static_cast<float>(cyl.o[k] + cyl.R[k * 3] * kGateHinge[0] + cyl.R[k * 3 + 1] * kGateHinge[1] + cyl.R[k * 3 + 2] * (kGateHinge[2] + 0.008f));
         subj[kSubCyl].r = 0.015f;
+    }
+    if (bolt_ok && !cyl_ok && !gate_ok) {
+        subj[kSubCyl].on = true;
+        for (int k = 0; k < 3; ++k) subj[kSubCyl].c[k] = static_cast<float>(bpose.o[k] - bpose.R[k * 3 + 2] * 0.04f);
+        subj[kSubCyl].r = 0.045f;
     }
     const bool watch_probe = watch_ok && !want_show;
     if (watch_probe) {
@@ -4223,6 +4282,28 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
             k.scale[3] = bias_was;
             if (!newm) cl->SetPipelineState(g_pso);
         }
+        if (bolt_ok) {
+            if (!newm) cl->SetPipelineState(g_pso2);
+            subject(kSubCyl);
+            const float bright_was = k.scale[2], bias_was = k.scale[3];
+            k.scale[2] = bright * (1.0f - fade) * g_cyl_light.load(std::memory_order_relaxed);
+            k.scale[3] = g_cyl_bias.load(std::memory_order_relaxed);
+            const float drop = actions::kEnfieldRiseDrop * (1.0f - bpose.rise);
+            float ax[3], ay[3], az[3], Pr[3];
+            for (int q = 0; q < 3; ++q) {
+                ax[q] = bpose.R[q * 3];
+                ay[q] = -bpose.R[q * 3 + 2];
+                az[q] = bpose.R[q * 3 + 1];
+                Pr[q] = static_cast<float>(bpose.o[q]) - bpose.R[q * 3 + 1] * drop;
+            }
+            place(ax, ay, az, Pr, nullptr);
+            crop(Pr);
+            cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+            draw(g_kind[kK303]);
+            k.scale[2] = bright_was;
+            k.scale[3] = bias_was;
+            if (!newm) cl->SetPipelineState(g_pso);
+        }
         cl->BeginQuery(g_qheap, D3D12_QUERY_TYPE_OCCLUSION, static_cast<UINT>(slot * kQ + 2 + e));
         if (nr > 0) {
             subject(kSubRow);
@@ -4311,6 +4392,7 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
     g_q_mag[slot] = meas_mi >= 0;
     g_q_kind[slot] = held_mi >= 0 ? 1 : show_mi >= 0 ? 2 : 0;
     if (cyl_ok || gate_ok) g_cyl_drawn.fetch_add(1, std::memory_order_relaxed);
+    if (bolt_ok) g_bolt_drawn.fetch_add(1, std::memory_order_relaxed);
     if (round_ok) g_drawn.fetch_add(1, std::memory_order_relaxed);
     if (want_row) g_row_drawn.fetch_add(1, std::memory_order_relaxed);
     if (nm > 0) {
@@ -4398,11 +4480,13 @@ std::string command(const std::string& line) {
             const int cw_ = g_cylw.load();
             const Cyl* cc = cyl_of(cw_);
             const CylState cs = cc ? g_cyl_state[cc - kCyl] : CylState{};
-            char b[300];
-            std::snprintf(b, sizeof(b), "chamber rounds %s: weapon %d%s, loaded %d, chambers %02x, turn %.1f, noted %llu, drawn %llu, no pose %llu, snaps %llu, bias %.4f, light %.2f",
+            char b[420];
+            std::snprintf(b, sizeof(b), "chamber rounds %s: weapon %d%s, loaded %d, chambers %02x, turn %.1f, noted %llu, drawn %llu, no pose %llu, snaps %llu, bias %.4f, light %.2f"
+                          "; the Enfield's bolt round: now %d, noted %llu, drawn %llu",
                           g_cyl_on.load() ? "on" : "off", cw_, cc ? "" : " (none)", g_cyl_clip.load(), cs.mask, cs.cw,
                           static_cast<unsigned long long>(g_cyl_notes.load()), static_cast<unsigned long long>(g_cyl_drawn.load()),
-                          static_cast<unsigned long long>(g_cyl_miss.load()), static_cast<unsigned long long>(g_cyl_snaps.load()), g_cyl_bias.load(), g_cyl_light.load());
+                          static_cast<unsigned long long>(g_cyl_miss.load()), static_cast<unsigned long long>(g_cyl_snaps.load()), g_cyl_bias.load(), g_cyl_light.load(),
+                          bolt_now() ? 1 : 0, static_cast<unsigned long long>(g_bolt_notes.load()), static_cast<unsigned long long>(g_bolt_drawn.load()));
             return b;
         } else if (v == "project") {  // project x y z: a world point in each eye's image (px), the newest cameras (a test aid)
             float p3[3] = {0.0f, 0.0f, 0.0f};

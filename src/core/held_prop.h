@@ -18,7 +18,8 @@ namespace rdrvr::held_prop {
 // shoulder), 6-7 the holster models at the right and left hips ([Holsters] ShowModels, 2026-10-09), 8 the props
 // census's (run 11 item 1: "props show"), 9 the off hand's item ([Hands] OffHandItems: the knife, a throwable, the torch),
 // 10-15 free (run 11's props belt, retired in run 12), 16-29 the shotgun shells' pool (2026-10-27), 30-31 free
-constexpr int kSlots = 32;
+constexpr int kSlots = 33;
+constexpr int kBayonetSlot = 32;
 constexpr int kHolsterSlot = 2;
 constexpr int kModelSlot = 6;
 constexpr int kCensusSlot = 8;

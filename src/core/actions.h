@@ -89,6 +89,15 @@ float part_snap(float gun_p[3], float* turn_deg = nullptr, bool* bolt = nullptr)
 // orientation's columns and its place), the handle's turn, John's carrying hand; the weight (0-1, eased 0.1 s). Any thread.
 float carried_part_snap(float hand_p[3] = nullptr, float gun_R[9] = nullptr, float* turn_deg = nullptr, int* carry_j = nullptr);
 constexpr float kBoltTurnDeg = 59.7f;  // the bolt handle's turn up (body.cpp's kGunModels rows: the Bolt Action's own clips)
+constexpr float kEnfieldAxisY = 0.07632f;
+constexpr float kEnfieldStroke = 0.1018f;
+constexpr float kEnfieldCock = 0.060f;
+constexpr float kEnfieldHeadZ = -0.13732f;
+constexpr float kEnfieldRiseDrop = 0.01134f;
+bool bolt_round(bool carried, float* rise);
+float bolt_cock();
+bool enfield_model();
+bool python_model();
 bool part_hand_snap();
 void set_part_hand_snap(bool on);
 // [Reload] HeldClick (on; round 13 item 13): a pull held back (the gun open or its action not worked) also plays the
@@ -143,6 +152,11 @@ void set_revolver_control(int mode);  // also written to the user ini
 // The single action in hand cocked by hand (RevolverControl=cock), else -1; its drawn hammer (0 down - 1 cocked). body.cpp
 // stops its own fire clip (its re-cock) and draws the hammer from it. Any thread.
 int hammer_weapon(float* hammer);
+bool double_action_trigger();
+void set_double_action_trigger(bool on);  // also written to the user ini
+bool da_holds_fire();
+bool da_pulling();
+bool da_own_click();
 // [Reload] ThumbCock (2026-10-28, on; acts with RevolverControl=cock): the stick's cock drawn by John's thumb on the hammer.
 // thumb_on_hammer: the single action in hand as hammer_weapon (else -1), its drawn hammer, and the thumb's weight on its
 // spur now (0-1: on it about 90 ms after the flick, resting 20 ms, riding the hammer back the next 90 ms, off over 100 ms; 0 with the

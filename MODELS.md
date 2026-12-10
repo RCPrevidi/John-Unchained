@@ -1,0 +1,72 @@
+# John Unchained's models (the `models` folder of the release zip)
+
+John Unchained's guns, knives and pocket watch are remodels made for the mod: real guns at their real size, fitted to the
+game's own hold points, with moving parts the mod works by hand. They are not installed by `Install.cmd`: you put them
+into the game's archive yourself with **MagicRDR**. The mod's settings expect them (see "Without the models" below).
+
+Each file keeps the game's own model structure (its skeleton and pivots), so the game animates it like the original.
+
+## Install with MagicRDR
+
+1. Close the game. **Back up** `update\game\fragments.rpf` (in the game folder), e.g. copy it to `fragments.rpf.bak`.
+2. Open `update\game\fragments.rpf` in MagicRDR.
+3. For each file in `models\`: find the entry of the same name in the archive's `fragments` folder
+   (`revolver_cattleman01x.wft`, ...) and replace it with our file.
+4. Save the archive, close MagicRDR, start the game.
+
+To undo: put your backup back. The two revolvers not in the folder (the top-break and the Walker) stay the game's own.
+
+## Without the models
+
+Set these in `RDRVR.ini` (in the game folder) instead:
+
+```
+[Holsters]
+WatchModel=p_gen_watch01x
+[Hands]
+FitMuzzles=0
+[Reload]
+LoadingGate=0
+EnfieldModel=0
+PythonModel=0
+```
+
+Otherwise the pocket watch shows the game's 1 m test cube (`p_test_cube01x` is the entry our watch replaces), and
+the hands, muzzles and moving parts are placed for guns you do not have.
+
+## The files, their makers and licences
+
+Scanned surfaces on the guns: Poly Haven "Walnut Veneer 02", ambientCG Metal009, Metal012 and Fingerprints009 (all CC0).
+
+| File (archive entry) | The game's | Based on | Licence of our file |
+|---|---|---|---|
+| `pistol_highpower01x.wft` | High Power pistol | "FN-1903" by sershum, https://sketchfab.com/3d-models/fn-1903-5f717ab455384772b9dad9d6fb5db099 (CC BY-NC 4.0) | CC BY-NC 4.0 |
+| `pistol_mauser01x.wft` | Mauser pistol | "Mauser C96" by no12u, https://sketchfab.com/3d-models/mauser-c96-be41cc2ed9844b8bba3a700cce93bab9 (CC BY 4.0) | CC BY 4.0 |
+| `pistol_semiauto01x.wft` | Semi-automatic pistol | "Borchardt C93" by doomsentinel, https://sketchfab.com/3d-models/borchardt-c93-de7f9a89570045e6a406e53a910346ac (CC BY 4.0) | CC BY 4.0 |
+| `pistol_volcanic01x.wft` | Volcanic pistol | traced from "Volcanic repeater" (Wikimedia Commons, CC BY-SA 4.0) and "Volcanic-Pistol" (CC0) | CC BY-SA 4.0 |
+| `repeater_carbine01x.wft` | Repeater carbine | "The Spencer repeating rifle" by EvgeniiKlimashin, https://sketchfab.com/3d-models/the-spencer-repeating-rifle-6d241683a65f46c9add4c22e80269b53 (CC BY 4.0) | CC BY 4.0 |
+| `repeater_evans01x.wft` | Evans repeater | after "Evans Lever Action Carbine" (CC0), "Evans-Magazin Patent 1868" (CC BY 3.0), "Gewehr 1871 Evans-in-WTS" (CC BY-SA 4.0), Wikimedia Commons | CC BY-SA 4.0 |
+| `repeater_henry01x.wft` | Henry repeater | after "Gewehr System Henry 1860 ... in der WTS-Koblenz", https://commons.wikimedia.org/wiki/File:Gewehr_System_Henry_1860_System_rechts_in_der_WTS-Koblenz.jpg (CC BY-SA 4.0) | CC BY-SA 4.0 |
+| `repeater_winchester01x.wft` | Winchester repeater | "Winchester repeater" by Foxx Assets, https://sketchfab.com/3d-models/winchester-repeater-a4ddf8ce5bd048dd9a888d1e8915f5ca (CC BY 4.0) | CC BY 4.0 |
+| `revolver_cattleman01x.wft` | Cattleman revolver | "Colt Single Action Army .45" by alexm00, https://sketchfab.com/3d-models/735743e96f0a48178b8d21cd4edacf48 (CC BY 4.0) | CC BY 4.0 |
+| `revolver_doubleaction01x.wft` | Double-action revolver (as a Colt Python) | "Colt Python 6 in. Barrel" by drcrazzie, https://sketchfab.com/3d-models/colt-python-6-in-barrel-4f89cc131a064ca7b649f36acfb03926 (CC BY 4.0) | CC BY 4.0 |
+| `revolver_lemat01x.wft` | LeMat revolver | "LeMat Revolver" by Baptiste.Barbe, https://sketchfab.com/3d-models/5b7401ef168a41b8a1931460d1a9352b (CC BY 4.0) | CC BY 4.0 |
+| `revolver_schofield01x.wft` | Schofield revolver | "Schofield revolver 1875" by PeterGaldik, https://sketchfab.com/3d-models/schofield-revolver-1875-ff67c5dcf1da4571aec8ba2e2adf9726 (CC BY 4.0) | CC BY 4.0 |
+| `rifle_blunderbuss01x.wft` | Blunderbuss | after "30 inch barreled blunderbuss" (CC BY-SA 4.0), "Tromblon abordage" (CC BY-SA 3.0), Wikimedia Commons; "Donderbus, NG-KOG-971", Rijksmuseum (CC0) | CC BY-SA 4.0 |
+| `rifle_boltaction01x.wft` | Bolt-action rifle (as a Lee-Enfield No.1 Mk III) | "Lee Enfield MKIII" by Giuliano.Sgroi, https://sketchfab.com/3d-models/lee-enfield-mkiii-f6a2160daf134071a84e3cae5f831875 (CC BY 4.0) | CC BY 4.0 |
+| `rifle_buffalo01x.wft` | Buffalo rifle | after "Shiloh Sharps 1874 Hartford 50 90 Rifle noBG" (CC BY-SA 2.5), "Shiloh Sharps 50-90" (CC BY-SA 3.0), "Open action" (CC BY-SA 4.0), Wikimedia Commons; Smithsonian "NMAH-ET2012-13904" and "Sharps falling block action" (public domain) | CC BY-SA 4.0 |
+| `rifle_carcano01x.wft` | Carcano rifle | "Sniper Rifle" by Martin Trafas, https://sketchfab.com/3d-models/sniper-rifle-6fca3919df104af28005084ed98b8ee7 (CC BY 4.0) | CC BY 4.0 |
+| `rifle_explosive01x.wft` | Explosive rifle | after "Mauser Tank-Gewehr M1918" (CC BY-SA 2.0 fr), "Armamento - Museo de Armas de la Nacion 92" (CC BY-SA 4.0), Wikimedia Commons | CC BY-SA 4.0 |
+| `rifle_rollingblock01x.wft` | Rolling Block rifle | "Remington Rolling Block Rifle" by Doink, https://sketchfab.com/3d-models/remington-rolling-block-rifle-bffcd03c2b7448ae866b70e2608165ba (CC BY 4.0); its scope from "Sniper Rifle" by Martin Trafas (CC BY 4.0) | CC BY 4.0 |
+| `rifle_springfield01x.wft` | Springfield rifle | after "Springfield Model 1873 Trapdoor" (public domain), "Springfield Trapdoor breech open noBG" (CC BY-SA 4.0), "Springfield trapdoor breech" (CC BY 2.5), "Springfield Trapdoor breech" (CC BY-SA 3.0), Wikimedia Commons; Smithsonian "NMAH-AHB2015q027266" (public domain) | CC BY-SA 4.0 |
+| `shotgun_doublebarrel01x.wft` | Double-barreled shotgun | modelled from scratch (after photographs of hammer guns on Wikimedia Commons) | CC BY 4.0 |
+| `shotgun_pumpaction01x.wft` | Pump-action shotgun | "Trench Gun "Gatsby"" by 3D_Armory, https://sketchfab.com/3d-models/trench-gun-gatsby-e0c08dd8470b4b09b6039982fdcf8a7b (CC BY 4.0) | CC BY 4.0 |
+| `shotgun_sawed01x.wft` | Sawed-off shotgun | modelled from scratch | CC BY 4.0 |
+| `shotgun_semiauto01x.wft` | Semi-auto shotgun | "Low-Poly Browning Auto-5" by TastyTony, https://sketchfab.com/3d-models/low-poly-browning-auto-5-5dcb641b48d84132aa90566757b1a4f7 (CC BY 4.0) | CC BY 4.0 |
+| `melee_knife01x.wft` .. `melee_knife05x.wft` | the five knives (as the P1907 bayonet) | the bayonet of "Lee Enfield MKIII" by Giuliano.Sgroi (above, CC BY 4.0) | CC BY 4.0 |
+| `p_test_cube01x.wft` | an unused test prop: the pocket watch | "Old pocket watch" by Maxim Lukyanov, https://sketchfab.com/3d-models/old-pocket-watch-3de961297e0d4f228d0f5d01527ee64f (CC BY 4.0) | CC BY 4.0 |
+
+Changes to every model: resized to the real gun, fitted to the game's grip and pivots, parts split for the moving parts,
+textures rebaked. Licences: CC BY 4.0 https://creativecommons.org/licenses/by/4.0/, CC BY-SA 4.0
+https://creativecommons.org/licenses/by-sa/4.0/, CC BY-NC 4.0 https://creativecommons.org/licenses/by-nc/4.0/.
+Models by Nishirasu, 2026.

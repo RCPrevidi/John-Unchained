@@ -1754,6 +1754,15 @@ void page_holsters() {
         if (nudge1("Gravity on the spin##flywheel", &gr, 2.0f, 0.0f, 120.0f, "%.0f",
                    "How much the gun's weight slows it over the top and speeds it under (a real revolver is about 60)."))
             flywheel::set_gravity(gr);
+        bool rr = flywheel::ring_reload();
+        if (check("A holster ring reloads the spinning gun##flywheel", &rr,
+                  "Spin the gun through any holster's ring: it is loaded full from your spare rounds, once each time it passes in."))
+            flywheel::set_ring_reload(rr);
+        bool hb = flywheel::hit_boost();
+        if (check("Hit the spinning gun with your other hand##flywheel", &hb,
+                  "Strike through the spinning gun with your other hand (as fast as fanning the hammer): back to full speed. Holding "
+                  "rounds from the chest in that hand, they go in too."))
+            flywheel::set_hit_boost(hb);
         sub_end();
     }
     {
@@ -2557,13 +2566,19 @@ void page_reloading() {
         const int rc = actions::revolver_control();
         const char* const kRevTip =
             "Opened by a flick: a flick of the right stick down opens a revolver. Cocked by a flick: after each shot, a flick of the "
-            "right stick down cocks the Cattleman's, the Schofield's and the LeMat's hammer (the Double-action needs none); hold the "
+            "right stick down cocks the Cattleman's, the Schofield's and the LeMat's hammer (the Double-action's too: then a light "
+            "pull fires it); hold the "
             "stick down and click it to open a revolver. Either way a flick of the gun shuts it. A revolver drawn into your other "
             "hand is worked by that hand's stick (on foot).";
         note("Revolvers:");
         if (radio("Opened by a flick of the stick##revolver", rc == 0, kRevTip)) actions::set_revolver_control(0);
         ImGui::SameLine();
         if (radio("Cocked by a flick, opened by holding it and clicking##revolver", rc == 1, kRevTip)) actions::set_revolver_control(1);
+        bool dt = actions::double_action_trigger();
+        if (check("Double-action: the long trigger pull draws its hammer", &dt,
+                  "The Double-action's hammer comes back as you squeeze the trigger and falls at the end of its travel: that fires it. "
+                  "Let the trigger come forward before the next pull. Cocked by the stick first, a light pull fires it."))
+            actions::set_double_action_trigger(dt);
         sub_begin(rc == 1);
         bool tc = actions::thumb_cock();  // [Reload] ThumbCock (2026-10-28)
         if (check("John's thumb cocks the hammer", &tc,

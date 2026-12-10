@@ -35,4 +35,5 @@ The sound effects (RDRVR_fx_*.wav) are made from sounds on Pixabay, under the Pi
 names each one and its maker.
 
 Red Dead Redemption is a trademark of Take-Two Interactive Software. RDRVR and John Unchained are unofficial fan
-projects, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. They contain no game files.
+projects, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. John Unchained's models
+(MODELS.md) are remodels built on the game's model structure; their sources and licences are listed there.

@@ -21,6 +21,9 @@ Install
 - Quit the game first. Files it would replace are backed up to RDRVR_backup in the game folder. No game file is
   changed.
 - At the end it makes the pocket watch's dial (RDRVR_watch.bin) from your own game files.
+- Then put the models in: the guns, knives and pocket watch in the models folder go into the game's
+  update\game\fragments.rpf with MagicRDR (back that file up first). MODELS.txt has the steps, and the settings to
+  use if you skip them.
 - Its window stays open until you press a key. If it stops on an error, the text says why; everything it printed
   is also in %TEMP%\RDRVR_install.log (attach that file if you ask for help).
 - Coming from RDRVR: on its first start this release moves your old in-headset settings aside once (kept as
@@ -40,4 +43,5 @@ What is installed in the game folder
 - RDRVR_Converter\: the shader converter for single-pass stereo (its DXC DLL beside it) and rdrvr_watch_dial.exe.
 
 Note: the game sends its crash reports to Rockstar. John Unchained is not affiliated with Rockstar Games or Take-Two.
-Licence: MIT (LICENSE.txt); third-party notices in THIRD-PARTY-NOTICES.txt; sound credits in CREDITS.txt.
+Licence: MIT (LICENSE.txt); third-party notices in THIRD-PARTY-NOTICES.txt; sound credits in CREDITS.txt; the
+models' makers and licences in MODELS.txt.

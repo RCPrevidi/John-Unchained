@@ -13,6 +13,7 @@
 #include <mutex>
 #include <sstream>
 
+#include "core/actions.h"
 #include "core/anchors.h"
 #include "core/api.h"
 #include "core/body.h"
@@ -428,7 +429,24 @@ void fit_muzzle(uintptr_t W) {
     if (now - s_since < 500.0) return;
     for (int k = 0; k < (s_n < 32 ? s_n : 32); ++k)
         if (s_done[k] == info) return;
-    for (const NewMuzzle& m : kNewMuzzle) {
+    static const NewMuzzle kEnfieldMuzzle = {13, {0.0f, 0.06259f, -0.74432f}};
+    static const NewMuzzle kPythonMuzzle = {6, {0.0f, 0.05315f, -0.18853f}};
+    if (st.weapon == 6 && actions::python_model()) {
+        float was[3] = {};
+        if (!raw(info + 0x310, was, sizeof(was))) return;
+        s_done[s_n++ % 32] = info;
+        const NewMuzzle& m = kPythonMuzzle;
+        if (!(std::fabs(m.at[2] - was[2]) < 0.35f && std::fabs(m.at[1] - was[1]) < 0.12f && std::fabs(m.at[0] - was[0]) < 0.03f)) {
+            log::warn("[aim] weapon 6: the game's muzzle (%.4f %.4f %.4f) is not near the Python's (%.4f %.4f %.4f): left alone", was[0], was[1],
+                      was[2], m.at[0], m.at[1], m.at[2]);
+            return;
+        }
+        log::info("[aim] weapon 6: the muzzle moved from (%.4f %.4f %.4f) to the Python's (%.4f %.4f %.4f): %s", was[0], was[1], was[2], m.at[0],
+                  m.at[1], m.at[2], put_floats(info + 0x310, m.at, 3) ? "done" : "NOT written");
+        return;
+    }
+    for (const NewMuzzle& m0 : kNewMuzzle) {
+        const NewMuzzle& m = m0.weapon == 13 && actions::enfield_model() ? kEnfieldMuzzle : m0;
         if (m.weapon != st.weapon) continue;
         float was[3] = {};
         if (!raw(info + 0x310, was, sizeof(was))) return;

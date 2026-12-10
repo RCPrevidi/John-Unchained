@@ -32,6 +32,11 @@ std::atomic<bool> g_on{true};
 std::atomic<float> g_max_turns{8.0f}, g_spin_time{6.0f}, g_flick_speed{8.0f}, g_gravity{12.0f}, g_hang_gravity{40.0f};
 std::atomic<float> g_tap_ms{200.0f}, g_window_ms{300.0f}, g_sway{1.0f}, g_tick_amp{0.25f}, g_catch_amp{0.6f}, g_volume{0.8f};
 std::atomic<bool> g_reverse{false};
+std::atomic<bool> g_ring_reload{true};
+std::atomic<uint64_t> g_ring_loads{0}, g_ring_empty{0}, g_ring_rounds{0};
+std::atomic<bool> g_hit_on{true};
+std::atomic<float> g_hit_r{0.15f};
+std::atomic<uint64_t> g_hits{0}, g_hit_loads{0};
 
 struct Aff {
     double r[3][3];
@@ -157,6 +162,8 @@ struct Spin {
     bool logged_bad = false;
     bool out = false;
     double out_start = 0.0, out_th0 = 0.0, out_th1 = 0.0;
+    double axle_w[3] = {1.0, 0.0, 0.0};
+    bool axle_ok = false;
 };
 Spin g_sp[2];
 std::mutex g_mu;
@@ -263,6 +270,9 @@ void init() {
     g_catch_amp = std::clamp(config::get_float("Flywheel", "CatchStrength", 0.6f), 0.0f, 1.0f);
     g_volume = std::clamp(config::get_float("Flywheel", "SoundVolume", 0.8f), 0.0f, 1.0f);
     g_reverse = config::get_bool("Flywheel", "ReverseDirection", false);
+    g_ring_reload = config::get_bool("Flywheel", "RingReload", true);
+    g_hit_on = config::get_bool("Flywheel", "HitBoost", true);
+    g_hit_r = std::clamp(config::get_float("Flywheel", "HitRadius", 0.15f), 0.05f, 0.4f);
     audio::set_flywheel_fx_enabled(g_on.load());
     make_pose();
 #if defined(JOHN_GRAB_HAS_FLYWHEEL)
@@ -271,9 +281,10 @@ void init() {
     const char* pose = "the index bent 90 deg, the rest flat (no kit pose yet)";
 #endif
     log::info("[flywheel] %s: %.1f turns/s, run-down %.1f s, flick %.1f rad/s within %.0f ms of the let-go, tap %.0f ms, gravity %.0f "
-              "(hanging %.0f), hand sway %.1f; the hand: %s",
+              "(hanging %.0f), hand sway %.1f, a ring reloads it %s, the other hand's hit boosts it %s (within %.2f m); the hand: %s",
               g_on.load() ? "on" : "off", g_max_turns.load(), g_spin_time.load(), g_flick_speed.load(), g_window_ms.load(), g_tap_ms.load(),
-              g_gravity.load(), g_hang_gravity.load(), g_sway.load(), pose);
+              g_gravity.load(), g_hang_gravity.load(), g_sway.load(), g_ring_reload.load() ? "on" : "off", g_hit_on.load() ? "on" : "off",
+              g_hit_r.load(), pose);
 }
 
 bool enabled() { return g_on.load(std::memory_order_relaxed); }
@@ -303,6 +314,58 @@ float flick_speed() { return g_flick_speed.load(std::memory_order_relaxed); }
 void set_flick_speed(float v, bool save) {
     g_flick_speed = std::clamp(std::isfinite(v) ? v : 8.0f, 2.0f, 30.0f);
     if (save) save_f("FlickSpeed", g_flick_speed.load());
+}
+bool ring_reload() { return g_on.load(std::memory_order_relaxed) && g_ring_reload.load(std::memory_order_relaxed); }
+void set_ring_reload(bool on, bool save) {
+    if (g_ring_reload.exchange(on) != on) log::info("[flywheel] a holster's ring reloads the spinning gun: %s", on ? "on" : "off");
+    if (save) config::set("Flywheel", "RingReload", on ? "1" : "0");
+}
+bool hit_boost() { return g_on.load(std::memory_order_relaxed) && g_hit_on.load(std::memory_order_relaxed); }
+void set_hit_boost(bool on, bool save) {
+    if (g_hit_on.exchange(on) != on) log::info("[flywheel] the other hand's hit boosts the spinning gun: %s", on ? "on" : "off");
+    if (save) config::set("Flywheel", "HitBoost", on ? "1" : "0");
+}
+float hit_radius() { return g_hit_r.load(std::memory_order_relaxed); }
+bool hit(int h, const float r[3], const float v[3], float speed, int rounds_held, double now) {
+    if (h < 0 || h > 1 || !hit_boost()) return false;
+    std::lock_guard lk(g_mu);
+    Spin& s = g_sp[h];
+    if (!s.on || s.out) return false;
+    int sign = 0;
+    if (s.axle_ok) {
+        const double c[3] = {static_cast<double>(r[1]) * v[2] - static_cast<double>(r[2]) * v[1], static_cast<double>(r[2]) * v[0] - static_cast<double>(r[0]) * v[2],
+                             static_cast<double>(r[0]) * v[1] - static_cast<double>(r[1]) * v[0]};
+        const double tq = c[0] * s.axle_w[0] + c[1] * s.axle_w[1] + c[2] * s.axle_w[2];
+        const double rl = std::sqrt(static_cast<double>(r[0]) * r[0] + static_cast<double>(r[1]) * r[1] + static_cast<double>(r[2]) * r[2]);
+        if (std::fabs(tq) > 0.25 * rl * speed) sign = tq > 0.0 ? 1 : -1;
+    }
+    const bool from_hang = s.hang;
+    if (from_hang) {
+        if (sign) s.dir = sign;
+        s.hang = false;
+    }
+    s.w = s.dir * wmax();
+    ++s.boosts;
+    g_boosts.fetch_add(1, std::memory_order_relaxed);
+    g_hits.fetch_add(1, std::memory_order_relaxed);
+    audio::fx(audio::Fx::FlySpin, g_volume.load(std::memory_order_relaxed), pan_of(h));
+    log::info("[flywheel] the other hand hit the spinning %s (%.1f m/s, %.2f m from the gun hand, its turn %s)%s: back to %.1f turns/s%s",
+              kind_name(s.kind), speed, std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]), sign > 0 ? "+" : sign < 0 ? "-" : "none",
+              from_hang ? " from hanging" : "", g_max_turns.load(), rounds_held > 0 ? ", the rounds in that hand go in" : "");
+    (void)now;
+    return true;
+}
+void hit_loaded(int rounds) {
+    if (rounds > 0) g_hit_loads.fetch_add(1, std::memory_order_relaxed);
+}
+void ring_reloaded(int h, int rounds) {
+    (void)h;
+    if (rounds > 0) {
+        g_ring_loads.fetch_add(1, std::memory_order_relaxed);
+        g_ring_rounds.fetch_add(static_cast<uint64_t>(rounds), std::memory_order_relaxed);
+    } else {
+        g_ring_empty.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 float gravity() { return g_gravity.load(std::memory_order_relaxed); }
 void set_gravity(float v, bool save) {
@@ -491,6 +554,8 @@ bool place(int kind, const float D_in[16], float m[16]) {
     double aw[3], ow[3];
     vec_by(xb, D, aw);
     if (!norm(aw)) return false;
+    for (int k = 0; k < 3; ++k) s.axle_w[k] = aw[k];
+    s.axle_ok = true;
     pt_by(o, D, ow);
     double dt = !s.out && s.last_ms > 0.0 ? (now - s.last_ms) * 0.001 : 0.0;
     s.last_ms = now;
@@ -619,13 +684,17 @@ bool hand_pose(int j, JohnHand::Quat out[JohnHand::kJointCount], uint32_t* skip_
 }
 
 std::string status() {
-    char b[400];
+    char b[512];
     std::snprintf(b, sizeof(b), "flywheel %s: spins %llu, caught by the grip %llu / the trigger %llu, boosts %llu, holstered by a tap %llu, "
-                  "flicks %llu, placements %llu; now: left %s, right %s",
+                  "flicks %llu, placements %llu, ring reloads %llu (%llu rounds; %llu with nothing to load, RingReload %s), the other hand's hits "
+                  "%llu (%llu loaded it, HitBoost %s); now: left %s, right %s",
                   g_on.load() ? "on" : "off", static_cast<unsigned long long>(g_starts.load()), static_cast<unsigned long long>(g_catch_grip.load()),
                   static_cast<unsigned long long>(g_catch_trig.load()), static_cast<unsigned long long>(g_boosts.load()),
                   static_cast<unsigned long long>(g_taps.load()), static_cast<unsigned long long>(g_flicks.load()),
-                  static_cast<unsigned long long>(g_places.load()), g_sp[0].on ? "spinning" : "-", g_sp[1].on ? "spinning" : "-");
+                  static_cast<unsigned long long>(g_places.load()), static_cast<unsigned long long>(g_ring_loads.load()),
+                  static_cast<unsigned long long>(g_ring_rounds.load()), static_cast<unsigned long long>(g_ring_empty.load()),
+                  g_ring_reload.load() ? "on" : "off", static_cast<unsigned long long>(g_hits.load()), static_cast<unsigned long long>(g_hit_loads.load()),
+                  g_hit_on.load() ? "on" : "off", g_sp[0].on ? "spinning" : "-", g_sp[1].on ? "spinning" : "-");
     return b;
 }
 

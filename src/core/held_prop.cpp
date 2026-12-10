@@ -35,7 +35,8 @@ const char* const kObjName[kSlots] = {"rdrvr_round",     "rdrvr_second_gun", "rd
                                       "rdrvr_shell_0",   "rdrvr_shell_1",    "rdrvr_shell_2",   "rdrvr_shell_3",
                                       "rdrvr_shell_4",   "rdrvr_shell_5",    "rdrvr_shell_6",   "rdrvr_shell_7",
                                       "rdrvr_shell_8",   "rdrvr_shell_9",    "rdrvr_shell_10",  "rdrvr_shell_11",
-                                      "rdrvr_shell_12",  "rdrvr_shell_13",   "rdrvr_free_30",   "rdrvr_free_31"};
+                                      "rdrvr_shell_12",  "rdrvr_shell_13",   "rdrvr_free_30",   "rdrvr_free_31",
+                                      "rdrvr_bayonet"};
 static_assert(kPoolFirst + kPoolMax <= kSlots, "the pool's slots");
 bool in_pool(int i) { return i >= kPoolFirst && i < kPoolFirst + kPoolMax; }
 // the slots hogtie.cpp's clear takes away: 2026-11-04 every one but the census's, as optimumbox's (the user, 0.8.12 on
@@ -1078,6 +1079,7 @@ bool shown_at_holster(uintptr_t drawable, const float* pos) {
             if (g_slot[i].want && g_slot[i].drawable == drawable) return true;
         // ([Hands] OffHandItems) the off hand's item: its model's own at John's belt (the knife at its sheath) hidden too
         if (g_slot[kOffhandSlot].want && g_slot[kOffhandSlot].drawable == drawable) return true;
+        if (g_slot[kBayonetSlot].want && g_slot[kBayonetSlot].drawable == drawable) return true;
     }
     // (item 10) another copy of a holster's shown gun's model, within 0.45 m of that gun (the game's own holster: 2-40 cm)
     const double now = log::now_ms();

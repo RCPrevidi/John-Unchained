@@ -16,6 +16,14 @@ float spin_time();
 void set_spin_time(float v, bool save = true);
 float flick_speed();
 void set_flick_speed(float v, bool save = true);
+bool ring_reload();
+void set_ring_reload(bool on, bool save = true);
+void ring_reloaded(int h, int rounds);
+bool hit_boost();
+void set_hit_boost(bool on, bool save = true);
+float hit_radius();
+bool hit(int h, const float r[3], const float v[3], float speed, int rounds_held, double now_ms);
+void hit_loaded(int rounds);
 float gravity();
 void set_gravity(float v, bool save = true);
 

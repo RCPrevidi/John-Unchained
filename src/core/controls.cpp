@@ -970,6 +970,8 @@ bool pad(xinput::PadState* out) {
         }
     }
     if (actions::fire_blocked()) rt = 0.0f;  // [Reload] ManualActions: the gun's action not worked (open, or not cycled)
+    const bool da_pull = actions::da_pulling();
+    if (actions::da_holds_fire()) rt = 0.0f;
     // [Reload] CarriedBoltTrigger (2026-10-30): the free gun hand's trigger at (or holding) the carried gun's bolt is the bolt's
     if (actions::carried_trigger_wanted(gun_hand())) rt = 0.0f;
     // [Reload] OffHandBoltTrigger (2026-11-01): the off hand's trigger at (or holding) the gun in hand's bolt is the bolt's
@@ -1211,7 +1213,7 @@ bool pad(xinput::PadState* out) {
             g_rt_pulse_until = 0;
         };
         if (!menu_mode && lt < 0.3f && (allow || two || raised || (g_aim_inj && de))) {  // the real LT is not held
-            const bool pulled = rt > 0.15f && !whist;
+            const bool pulled = (rt > 0.15f || da_pull) && !whist;
             if (two || raised || (allow && pulled)) {
                 if (!g_aim_inj) {
                     g_aim_inj = true;
@@ -1227,7 +1229,7 @@ bool pad(xinput::PadState* out) {
                 if (!two && !pulled && !de) g_aim_tail_frames.fetch_add(1, std::memory_order_relaxed);
                 const bool up = g_ready_gate.load(std::memory_order_relaxed) ? holster::fire_ready() : holster::aim_pose();
                 if (!de && !up && now - g_aim_since < g_aim_lead_ms) {
-                    if (pulled) g_rt_pending = true;
+                    if (pulled && !da_pull) g_rt_pending = true;
                     rt = 0.0f;  // the pull waits for the aim pose, so the game sees its press there
                     g_rt_held.fetch_add(1, std::memory_order_relaxed);
                 } else if (g_rt_pending) {
