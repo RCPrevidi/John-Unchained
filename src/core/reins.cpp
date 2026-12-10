@@ -21,6 +21,7 @@
 #include "core/controllers.h"
 #include "core/controls.h"
 #include "core/dual.h"
+#include "core/fps_move.h"
 #include "core/hands.h"
 #include "core/holster.h"
 #include "core/log.h"
@@ -49,12 +50,12 @@ std::atomic<bool> g_reins_road{true};
 std::atomic<bool> g_neck_on{true};
 float g_neck_r = 0.22f;
 float g_neck_ahead = 0.80f;
-float g_flick_drop = 0.07f;
-float g_flick_speed = 0.8f;
+float g_flick_drop = 0.15f;
+float g_flick_speed = 2.0f;
 
 constexpr float kGripOn = 0.6f, kGripOff = 0.35f;
 constexpr double kPtFreshMs = 250.0;
-constexpr double kFlickWindowMs = 150.0, kFlickCooldownMs = 450.0, kSpurTapMs = 90.0;
+constexpr double kFlickWindowMs = 200.0, kFlickCooldownMs = 350.0, kSpurTapMs = 90.0;
 constexpr double kBlendInMs = 120.0, kBlendOutMs = 200.0;
 constexpr float kFallback[3] = {0.0f, -0.55f, -0.40f};
 constexpr float kFallbackReach = 0.30f;
@@ -121,6 +122,9 @@ struct HandHold {
     double ht[kHist] = {};
     int hn = 0, hi = 0;
     double last_flick = -1e9;
+    bool stroke = false, s_fired = false;
+    float s_drop = 0.0f, s_peak = 0.0f;
+    double s_t0 = 0.0;
     bool trig = false;
 };
 HandHold g_h[2];
@@ -129,20 +133,16 @@ int g_zone = 0;
 float g_ramp_d0 = 0.5f;
 float g_aim_min = -35.0f, g_aim_max = 60.0f;
 float g_down_slow = 1400.0f, g_down_fast = 350.0f;
-std::atomic<uint64_t> g_trig_brakes{0};
-std::atomic<bool> g_pace_cfg{true};
-float g_walk_stick = 0.40f, g_walk_live = 0.40f;
+float g_walk_stick = 0.40f;
 float g_trot_v = 4.5f;
 constexpr int kMaxGallops = 6;
 float g_gallop_v[kMaxGallops] = {9.0f, 14.0f, 19.0f};
 int g_ngallop = 3;
-constexpr double kHisHoldMs = 400.0, kGapMs = 60.0, kSustainMs = 500.0;
-constexpr float kTapUnder = 0.8f, kEaseOver = 2.0f;
-int g_step = 0;
-float g_step_v = 0.0f;
-double g_step_ms = 0.0, g_down_ms = 0.0, g_sustain_ms = -1e9, g_walk_raise_ms = 0.0;
-bool g_flick_up = false;
-std::atomic<uint64_t> g_step_ups{0}, g_step_downs{0}, g_sustain_taps{0};
+constexpr float kEaseOver = 2.0f;
+int g_blevel = -1;
+double g_down_ms = 0.0;
+bool g_trig_was = false;
+std::atomic<uint64_t> g_trig_brakes{0}, g_step_downs{0};
 int max_step() { return 2 + g_ngallop; }
 float step_speed(int k) { return k <= 0 ? 0.0f : k == 1 ? 0.8f : k == 2 ? g_trot_v : g_gallop_v[std::min(k, max_step()) - 3]; }
 const char* step_name(int k) { return k <= 0 ? "standing" : k == 1 ? "the slowest walk" : k == 2 ? "the trot" : "a gallop"; }
@@ -153,6 +153,20 @@ int step_of_speed(float v) {
         if (step_speed(i) <= v + 1.0f) k = i;
     return k;
 }
+std::atomic<bool> g_pace_cfg{true};
+bool g_going = false;
+double g_still_ms = -1.0;
+bool g_whip_up = false;
+std::atomic<uint64_t> g_whips{0}, g_strokes_under{0}, g_goes{0};
+std::atomic<bool> g_road_speed_cfg{true};
+float g_jump_both = 2.0f;
+constexpr int kGaits = 32;
+float g_gait_v[kGaits] = {};
+bool g_gait_road[kGaits] = {};
+int g_gait_was = -2;
+double g_gait_ms = 0.0, g_learn_ms = 0.0;
+float g_lift_to = 0.0f;
+bool g_on_road = false;
 void stick_of(float steer, float pace, float thumb_y, float* ox, float* oy) {
     steer = std::fmin(1.0f, std::fmax(-1.0f, steer));
     if (pace > 0.0f) {
@@ -265,16 +279,49 @@ void stop(int c, double now, const char* why) {
     if (!g_h[0].held && !g_h[1].held) g_line = false;
 }
 
-bool flick(HandHold& h, double now) {
-    if (h.hn < 3 || now - h.last_flick < kFlickCooldownMs) return false;
+void stroke_of(const HandHold& h, double now, float* drop, float* peak, float* v_now) {
+    *drop = *peak = *v_now = 0.0f;
+    if (h.hn < 3) return;
     const int last = (h.hi + kHist - 1) % kHist, prev = (h.hi + kHist - 2) % kHist;
     float ymax = -1e9f;
-    for (int i = 0; i < h.hn; ++i)
-        if (now - h.ht[i] <= kFlickWindowMs) ymax = std::fmax(ymax, h.hy[i]);
+    for (int i = 0; i < h.hn; ++i) {
+        if (now - h.ht[i] > kFlickWindowMs) continue;
+        ymax = std::fmax(ymax, h.hy[i]);
+        for (int j = 0; j < h.hn; ++j) {
+            const double span = h.ht[i] - h.ht[j];
+            if (span < 15.0 || span > 60.0 || now - h.ht[j] > kFlickWindowMs) continue;
+            *peak = std::fmax(*peak, static_cast<float>((h.hy[j] - h.hy[i]) / (span / 1000.0)));
+        }
+    }
+    *drop = std::fmax(0.0f, ymax - h.hy[last]);
     const double dt = (h.ht[last] - h.ht[prev]) / 1000.0;
-    if (dt <= 0.0) return false;
-    const float v = static_cast<float>((h.hy[prev] - h.hy[last]) / dt);
-    return ymax - h.hy[last] >= g_flick_drop && v >= g_flick_speed;
+    if (dt > 0.0) *v_now = static_cast<float>((h.hy[prev] - h.hy[last]) / dt);
+}
+double g_last_whip = -1e9;
+bool flick(HandHold& h, int c, double now) {
+    float drop = 0.0f, peak = 0.0f, vn = 0.0f;
+    stroke_of(h, now, &drop, &peak, &vn);
+    if (!h.stroke) {
+        if (drop < 0.04f || peak < 0.6f) return false;
+        h.stroke = true;
+        h.s_fired = false;
+        h.s_drop = h.s_peak = 0.0f;
+        h.s_t0 = now;
+    }
+    h.s_drop = std::fmax(h.s_drop, drop);
+    h.s_peak = std::fmax(h.s_peak, peak);
+    bool fire = false;
+    if (!h.s_fired && h.s_drop >= g_flick_drop && h.s_peak >= g_flick_speed && now - g_last_whip >= kFlickCooldownMs) {
+        h.s_fired = fire = true;
+        g_last_whip = now;
+    }
+    if (now - h.s_t0 > 300.0 || (vn < 0.2f && now - h.s_t0 > 40.0)) {
+        h.stroke = false;
+        if (!h.s_fired) g_strokes_under.fetch_add(1, std::memory_order_relaxed);
+        log::limited("reins.stroke", 1500, "[reins] a stroke of the %s hand: %.3f m down, %.2f m/s at its fastest: %s (the gate %.2f m, %.2f m/s)",
+                     c ? "right" : "left", h.s_drop, h.s_peak, h.s_fired ? "a whip" : "under the whip's gate", g_flick_drop, g_flick_speed);
+    }
+    return fire;
 }
 
 bool palm_of(const body::BodyPoints& bp, int c, float out[3]) {
@@ -303,9 +350,11 @@ void init() {
     g_brake = std::fmin(0.80f, std::fmax(g_hard.load() + 0.02f, config::get_float("Horse", "ReinsRBSphere", 0.30f)));
     g_sphere_drop = std::fmin(0.40f, std::fmax(0.0f, config::get_float("Horse", "ReinsSphereDrop", 0.15f)));
     g_spheres_need_trig = config::get_bool("Horse", "ReinsSpheresNeedTrigger", true);
+    g_road_speed_cfg = config::get_bool("Horse", "ReinsRoadSpeed", true);
+    g_jump_both = std::fmin(4.0f, std::fmax(1.0f, config::get_float("Horse", "ReinsJumpBoth", 2.0f)));
     g_down_slow = std::fmin(5000.0f, std::fmax(100.0f, config::get_float("Horse", "ReinsStepDownSlowMs", 1400.0f)));
     g_down_fast = std::fmin(g_down_slow, std::fmax(100.0f, config::get_float("Horse", "ReinsStepDownFastMs", 350.0f)));
-    g_walk_stick = g_walk_live = std::fmin(1.0f, std::fmax(0.15f, config::get_float("Horse", "ReinsWalkStick", 0.40f)));
+    g_walk_stick = std::fmin(1.0f, std::fmax(0.15f, config::get_float("Horse", "ReinsWalkStick", 0.40f)));
     g_trot_v = std::fmin(10.0f, std::fmax(1.5f, config::get_float("Horse", "ReinsTrotSpeed", 4.5f)));
     {
         const std::string gs = config::get_string("Horse", "ReinsGallopSpeeds", "9 14 19");
@@ -333,26 +382,27 @@ void init() {
     g_dead = std::fmin(0.10f, std::fmax(0.0f, config::get_float("Horse", "ReinsDeadZone", 0.015f)));
     g_reach = std::fmin(0.60f, std::fmax(0.05f, config::get_float("Horse", "ReinsReach", 0.25f)));
     g_neck_ahead = std::fmin(2.0f, std::fmax(0.3f, config::get_float("Horse", "ReinsNeckAhead", 0.80f)));
-    g_flick_drop = std::fmin(0.30f, std::fmax(0.02f, config::get_float("Horse", "ReinsFlickDrop", 0.07f)));
-    g_flick_speed = std::fmin(4.0f, std::fmax(0.2f, config::get_float("Horse", "ReinsFlickSpeed", 0.8f)));
+    g_flick_drop = std::fmin(0.50f, std::fmax(0.02f, config::get_float("Horse", "ReinsFlickDrop", 0.15f)));
+    g_flick_speed = std::fmin(8.0f, std::fmax(0.2f, config::get_float("Horse", "ReinsFlickSpeed", 2.0f)));
     g_pace_cfg = config::get_bool("Horse", "ReinsPace", true);
     g_aim_min = std::fmin(0.0f, std::fmax(-90.0f, config::get_float("Horse", "ReinsAimPitchMin", -35.0f)));
     g_aim_max = std::fmin(90.0f, std::fmax(0.0f, config::get_float("Horse", "ReinsAimPitchMax", 60.0f)));
     log::info("[reins] [Horse] Reins %d: riding, an empty hand gripping the reins (%.2f m) steers (full turn %.2f m sideways, dead "
-              "zone %.3f); a holding hand's trigger steps the pace down (one at the press, then every %.0f ms at the hands' place at "
-              "the press to %.0f ms at the RB sphere); spheres %.2f m under the headset%s: within %.2f m RB held, within %.2f m the "
-              "hard stop (RB + the stick back); a gun aimed %.0f..%.0f deg: the trigger does not brake, the hard sphere holds RB; a "
-              "flick down = A (%d: %.2f m / %.1f m/s); the rope drawn to the hand %d; the line to %.2f m ahead",
-              g_on.load() ? 1 : 0, g_reach, g_full.load(), g_dead, g_down_slow, g_down_fast, g_sphere_drop,
-              g_spheres_need_trig ? " (with the trigger)" : " (no trigger needed)", g_brake.load(), g_hard.load(), g_aim_min, g_aim_max,
-              g_flick_on.load() ? 1 : 0, g_flick_drop, g_flick_speed, g_bend.load() ? 1 : 0, g_neck_ahead);
-    log::info("[reins] ReinsPace %d, the steps: 0 standing, 1 the slowest walk (the stick %.2f forward), 2 the trot (A held, ~%.1f "
-              "m/s), then %d gallop(s) %.1f %.1f %.1f %.1f %.1f %.1f m/s (spur taps under them); A or a flick = a step up, A held "
-              "%.0f ms = the game's own",
-              g_pace_cfg.load() ? 1 : 0, g_walk_stick, g_trot_v, g_ngallop, g_gallop_v[0], g_gallop_v[1], g_gallop_v[2], g_gallop_v[3],
-              g_gallop_v[4], g_gallop_v[5], kHisHoldMs);
+              "zone %.3f); a holding hand's trigger lets the forward stick go (the game slows the horse); spheres %.2f m under the "
+              "headset%s: within %.2f m RB held, within %.2f m the hard stop (RB + the stick back); a gun aimed %.0f..%.0f deg: the "
+              "trigger does not brake, the hard sphere holds RB; a whip (a stroke down of %.2f m reaching %.2f m/s) = an A tap (%d); "
+              "the rope drawn to the hand %d; the line to %.2f m ahead",
+              g_on.load() ? 1 : 0, g_reach, g_full.load(), g_dead, g_sphere_drop, g_spheres_need_trig ? " (with the trigger)" : " (no trigger needed)",
+              g_brake.load(), g_hard.load(), g_aim_min, g_aim_max, g_flick_drop, g_flick_speed, g_flick_on.load() ? 1 : 0, g_bend.load() ? 1 : 0,
+              g_neck_ahead);
+    log::info("[reins] ReinsPace %d: the game's own pace (his A untouched, a whip = an A tap; the stick held forward from his first A or "
+              "whip until the horse stands after a brake); the trigger steps down (as 12-07: every %.0f ms at the press's place to %.0f ms "
+              "at the RB sphere; steps 0.8, %.1f, then %d gallop(s) %.1f %.1f %.1f m/s; the stick eased to %.2f over a step); "
+              "ReinsRoadSpeed %d (held reins: the ground speed lifted to the gait's road speed); ReinsJumpBoth %.2f (both hands: the jump's height x)",
+              g_pace_cfg.load() ? 1 : 0, g_down_slow, g_down_fast, g_trot_v, g_ngallop, g_gallop_v[0], g_gallop_v[1], g_gallop_v[2],
+              g_walk_stick, g_road_speed_cfg.load() ? 1 : 0, g_jump_both);
     g_road_cfg = config::get_bool("Horse", "RoadFollow", true);
-    g_hold_gait = config::get_bool("Horse", "RoadHoldGait", true);
+    g_hold_gait = config::get_bool("Horse", "RoadHoldGait", false);
     g_wagon_cfg = config::get_bool("Horse", "ReinsWagon", true);
     g_wagon_taps = std::min(8, std::max(1, config::get_int("Horse", "ReinsWagonSpurTaps", 3)));
     log::info("[reins] [Horse] RoadFollow %d (a horse, the reins free, a gun or a throwable in hand, the stick centred: the road "
@@ -383,7 +433,11 @@ void frame(double now) {
     if (horse) {
         if (g_ride_t0 < 0) {
             g_ride_t0 = now;
-            g_walk_live = g_walk_stick;
+            for (int i = 0; i < kGaits; ++i) {
+                g_gait_v[i] = 0.0f;
+                g_gait_road[i] = false;
+            }
+            g_gait_was = -2;
             g_seen_at_ride = g_rope_seen.load(std::memory_order_relaxed);
             g_none_logged = false;
         } else if (!g_none_logged && now - g_ride_t0 > 5000.0 && g_rope_seen.load(std::memory_order_relaxed) == g_seen_at_ride) {
@@ -511,27 +565,25 @@ void frame(double now) {
     if (n && (seat == 1 || both) && g_flick_on.load(std::memory_order_relaxed) && !braking_now) {
         for (int c = 0; c < 2; ++c) {
             HandHold& h = g_h[c];
-            if (!h.held || !flick(h, now)) continue;
+            if (!h.held || !flick(h, c, now)) continue;
             h.last_flick = now;
-            h.hn = h.hi = 0;
             spurs::reins_snap(c);
             const uint64_t f = g_flicks.fetch_add(1, std::memory_order_relaxed) + 1;
             if (seat == 2) {
                 g_spur_left = g_wagon_taps;
                 g_spur_next = now;
-                if (!g_wagon_road) log::info("[reins] the wagon's road following begins (a flick: %d spur taps)", g_wagon_taps);
+                if (!g_wagon_road) log::info("[reins] the wagon's road following begins (a whip: %d spur taps)", g_wagon_taps);
                 g_wagon_road = true;
                 g_wagon_flicks.fetch_add(1, std::memory_order_relaxed);
-            } else if (g_pace_cfg.load(std::memory_order_relaxed)) {
-                g_flick_up = true;
             } else {
                 g_a_until = now + kSpurTapMs;
+                g_whip_up = true;
+                g_whips.fetch_add(1, std::memory_order_relaxed);
             }
             if (f <= 100 || f % 50 == 0)
-                log::info("[reins] a flick of the %s hand: the spur (%s; the %llu. flick)", c ? "right" : "left",
-                          seat == 2 ? "a wagon: a burst of A taps" : g_pace_cfg.load(std::memory_order_relaxed) ? "a step up" : "A tapped",
+                log::info("[reins] a whip of the %s hand: %s (%.3f m down, %.2f m/s; the %llu. whip)", c ? "right" : "left",
+                          seat == 2 ? "a wagon: a burst of A taps" : "A tapped (the game's spur)", h.s_drop, h.s_peak,
                           static_cast<unsigned long long>(f));
-            break;
         }
     }
     g_road_cand = seat == 1 && n == 0 && g_road_cfg.load(std::memory_order_relaxed) && road_weapon(st) && pose::anchor_active() &&
@@ -545,69 +597,48 @@ void frame(double now) {
     if (g_road_on || (seat == 1 && n > 0)) road::ask_freshness(now, st.mount);
     if (n && now - g_log_ms >= 1000.0) {
         g_log_ms = now;
-        log::info("[reins] held by %d hand(s): steer %+.3f m (%+.2f of full), %.3f m from the spheres' centre (%s), step %d (%s, %.1f "
-                  "m/s; the walk's stick %.2f), %.1f m/s",
+        const int gait = fps_move::horse_gait();
+        log::info("[reins] held by %d hand(s): steer %+.3f m (%+.2f of full), %.3f m from the spheres' centre (%s), the stick forward %d, "
+                  "gait %d (its road speed %.1f, %s), lifted to %.1f, %s, %.1f m/s",
                   n, g_steer, std::fmax(-1.0f, std::fmin(1.0f, g_steer / g_full.load())), g_head_d,
                   g_zone == 3   ? "the hard stop"
                   : g_zone == 2 ? (g_aimed ? "a gun aimed: RB held" : "RB held")
                   : g_zone == 1 ? "the trigger: stepping down"
                   : g_aimed     ? "a gun aimed: no brake"
                                 : "no brake",
-                  g_step, step_name(g_step), g_step_v, g_walk_live, road::speed());
+                  g_going ? 1 : 0, gait, gait >= 0 && gait < kGaits ? g_gait_v[gait] : 0.0f,
+                  gait >= 0 && gait < kGaits && g_gait_road[gait] ? "from a road" : "not yet from a road", g_lift_to,
+                  g_on_road ? "on a road" : "off the road", road::speed());
     }
 }
 
 namespace {
 
-double g_tap_off_until = 0.0, g_tap_on_from = 0.0, g_tap_on_until = 0.0;
-bool g_a_out_was = false;
-double g_his_a_ms = -1.0;
-bool g_his_hold = false;
-int g_step_before = 0;
-bool g_trig_was = false;
-bool g_trot_settle = false;
-
-void spur_tap(double now) {
-    if (g_a_out_was) {
-        g_tap_off_until = now + kGapMs;
-        g_tap_on_from = g_tap_off_until;
-    } else {
-        g_tap_off_until = 0.0;
-        g_tap_on_from = now;
+float gait_road_speed(double now, float v, bool learn) {
+    const int gait = fps_move::horse_gait();
+    if (gait != g_gait_was) {
+        log::limited("reins.gait", 3000, "[horse] gait %d -> %d at %.1f m/s (%s; its road speed %.1f%s)", g_gait_was, gait, v,
+                     g_on_road ? "on a road" : "off the road", gait >= 0 && gait < kGaits ? g_gait_v[gait] : 0.0f,
+                     gait >= 0 && gait < kGaits && g_gait_road[gait] ? ", from a road" : "");
+        g_gait_was = gait;
+        g_gait_ms = now;
     }
-    g_tap_on_until = g_tap_on_from + kSpurTapMs;
-}
-void set_step(int k, float target, double now, float v, const char* why) {
-    k = std::max(0, std::min(max_step(), k));
-    const bool changed = k != g_step;
-    g_step = k;
-    g_step_v = target;
-    g_step_ms = now;
-    g_trot_settle = false;
-    if (k == 1) g_walk_raise_ms = now;
-    if (changed || std::strcmp(why, "the grab") == 0)
-        log::limited("reins.step", 2000, "[reins] the pace: step %d (%s, %.1f m/s) at %.1f m/s (%s)", k, step_name(k), target, v, why);
-}
-void adopt(float v, double now, const char* why) {
-    const int k = step_of_speed(v);
-    set_step(k, k >= 3 ? v : step_speed(k), now, v, why);
-}
-void step_up(double now, float v, const char* why) {
-    const int k = g_step;
-    g_step_ups.fetch_add(1, std::memory_order_relaxed);
-    spurs::spur_tap();
-    if (k >= 2) spur_tap(now);
-    if (k >= max_step()) {
-        log::limited("reins.top", 50, "[reins] the pace: %s at the top step (%d, %.1f m/s): the game's spur only, %.1f m/s now", why, k, g_step_v, v);
-        return;
+    const float dt = static_cast<float>(std::fmin(0.1, std::fmax(0.0, (now - g_learn_ms) / 1000.0)));
+    g_learn_ms = now;
+    if (gait < 0 || gait >= kGaits) return 0.0f;
+    float& gv = g_gait_v[gait];
+    if (learn && now - g_gait_ms > 1000.0 && v > 0.5f && fps_move::horse_grounded()) {
+        if (g_on_road) {
+            if (!g_gait_road[gait]) {
+                g_gait_road[gait] = true;
+                gv = v;
+            }
+            gv += (v - gv) * std::fmin(1.0f, dt / 1.0f);
+        } else if (!g_gait_road[gait]) {
+            gv += (v - gv) * std::fmin(1.0f, dt / (v > gv ? 0.5f : 10.0f));
+        }
     }
-    set_step(k + 1, step_speed(k + 1), now, v, why);
-}
-void step_down(double now, float v, const char* why) {
-    if (g_step <= 0) return;
-    g_step_downs.fetch_add(1, std::memory_order_relaxed);
-    set_step(g_step - 1, step_speed(g_step - 1), now, v, why);
-    g_trot_settle = g_step == 2;
+    return gv;
 }
 
 double g_set_until = 0.0;
@@ -691,8 +722,10 @@ void apply(xinput::PadState& pad, int seat, double now) {
     if (seat == 0 || seat != g_seat) {
         g_brake_t0 = -1.0;
         g_hard_was = false;
+        fps_move::horse_set(0, 0.0f, 1.0f);
         return;
     }
+    if (seat == 2) fps_move::horse_set(0, 0.0f, 1.0f);
     if (g_spur_left > 0 && now >= g_spur_next) {
         g_a_until = now + kSpurTapMs;
         g_spur_next = now + 250.0;
@@ -731,6 +764,8 @@ void apply(xinput::PadState& pad, int seat, double now) {
             if (g_reins_road_on) log::info("[reins] the reins let go: the road no longer steers");
             g_reins_road_on = g_override = false;
         }
+        g_lift_to = 0.0f;
+        fps_move::horse_set(g_st.mount, 0.0f, 1.0f);
         horse_road(pad, now, a_rise);
         if (now < g_a_until) pad.buttons |= XINPUT_GAMEPAD_A;
         return;
@@ -750,63 +785,39 @@ void apply(xinput::PadState& pad, int seat, double now) {
         sn = std::fmin(1.0f, std::fmax(-1.0f, sn + st));
     }
     const float v = road::speed();
-    const bool player_a_now = player_a;
+    const bool pace_on = g_pace_cfg.load(std::memory_order_relaxed);
+    const float thumb_y = pad.ly / 32767.0f;
     if (!g_reins_was) {
         g_reins_was = true;
         g_override = false;
-        g_his_hold = false;
-        g_his_a_ms = -1.0;
+        g_going = v > 1.0f;
+        g_still_ms = -1.0;
         g_trig_was = false;
-        g_tap_off_until = g_tap_on_from = g_tap_on_until = 0.0;
-        g_a_out_was = player_a_now;
-        adopt(v, now, "the grab");
+        g_blevel = -1;
+        log::limited("reins.grab", 500, "[reins] the grab at %.1f m/s: %s", v,
+                     g_going ? "the stick held forward (the horse keeps its pace)" : "standing until his A or a whip");
     }
-    const bool pace_on = g_pace_cfg.load(std::memory_order_relaxed);
-    const float thumb_y = pad.ly / 32767.0f;
-    if (pace_on) {
-        if (a_rise) {
-            g_his_a_ms = now;
-            g_step_before = g_step;
-            step_up(now, v, "his A");
-        }
-        if (player_a_now && !g_his_hold && g_his_a_ms >= 0.0 && now - g_his_a_ms >= kHisHoldMs) {
-            g_his_hold = true;
-            set_step(g_step_before, step_speed(g_step_before), now, v, "his press is a hold");
-            log::limited("reins.hold", 100, "[reins] his A held: the game's own (a trot, or a companion's speed) until he lets go (%.1f m/s)", v);
-        }
-        if (!player_a_now) {
-            if (g_his_hold) {
-                g_his_hold = false;
-                adopt(v, now, "his A let go");
-            }
-            g_his_a_ms = -1.0;
-        }
-        if (g_flick_up) step_up(now, v, "a flick");
+    const bool whip = g_whip_up;
+    g_whip_up = false;
+    if (a_rise || whip) spurs::spur_tap();
+    if (pace_on && (a_rise || whip) && !g_going) {
+        g_going = true;
+        g_goes.fetch_add(1, std::memory_order_relaxed);
+        log::limited("reins.go", 500, "[reins] the pace: the stick held forward from now (%s at %.1f m/s)", whip ? "a whip" : "his A", v);
     }
-    g_flick_up = false;
-    const float rb_r = g_brake.load(std::memory_order_relaxed);
-    if (pace_on) {
-        if (g_trig && !g_trig_was) {
-            step_down(now, v, "the trigger");
-            g_down_ms = now;
-        } else if (g_zone == 1) {
-            const double u = std::fmin(1.0, std::fmax(0.0, (g_head_d - rb_r) / std::fmax(0.02f, g_ramp_d0 - rb_r)));
-            const double period = g_down_fast + (g_down_slow - g_down_fast) * u;
-            if (now - g_down_ms >= period) {
-                g_down_ms = now;
-                step_down(now, v, "the trigger's steps");
-            }
-        }
-        if (g_zone >= 2) {
-            g_down_ms = now;
-            const int ks = step_of_speed(v);
-            if (ks < g_step) set_step(ks, step_speed(ks), now, v, g_zone == 3 ? "the hard stop" : "RB held");
-        }
-    }
-    g_trig_was = g_trig;
     const bool rb = g_zone >= 2, hard = g_zone == 3;
     const bool braking = g_zone != 0;
-    if (hard && v < 0.6f && g_step > 0) set_step(0, 0.0f, now, v, "the hard stop: standing until his A or a flick");
+    if (g_going && braking && v < 0.6f) {
+        if (g_still_ms < 0.0) {
+            g_still_ms = now;
+        } else if (now - g_still_ms > 700.0) {
+            g_going = false;
+            g_still_ms = -1.0;
+            log::limited("reins.stand", 500, "[reins] the pace: the horse stands after the brake: the forward stick off until his A or a whip");
+        }
+    } else {
+        g_still_ms = -1.0;
+    }
     float steer = sn;
     const float as = std::fabs(sn);
     if (g_override) {
@@ -816,68 +827,65 @@ void apply(xinput::PadState& pad, int seat, double now) {
         if (g_reins_road_on) g_reins_overrides.fetch_add(1, std::memory_order_relaxed);
     }
     bool road_now = false;
+    g_on_road = false;
     if (g_reins_road.load(std::memory_order_relaxed) && !braking && !g_override) {
         float rx = 0.0f;
         bool on = false;
         if (road::steer(g_st, now, &rx, &on) && on) {
             steer = rx;
             road_now = true;
+            g_on_road = true;
             g_reins_road_frames.fetch_add(1, std::memory_order_relaxed);
         }
     }
     if (road_now != g_reins_road_on) {
-        log::info("[reins] reins held: %s", road_now ? "on a road, the road steers (the step held)"
+        log::info("[reins] reins held: %s", road_now ? "on a road, the road steers"
                                             : g_override ? "a hard pull: the reins steer"
                                             : braking    ? "braking: the reins steer"
                                                          : "no road under the horse: the reins steer");
         g_reins_road_on = road_now;
     }
-    float m = 0.0f;
-    bool hold_out = false;
-    if (pace_on) {
-        if (g_his_hold) {
-            m = 1.0f;
-            hold_out = !rb;
-        } else if (g_step == 1) {
-            m = g_walk_live;
-            if (!braking && v < 0.5f && now - g_step_ms > 1500.0 && now - g_walk_raise_ms >= 500.0 && g_walk_live < 1.0f) {
-                g_walk_raise_ms = now;
-                g_walk_live = std::fmin(1.0f, g_walk_live + 0.05f);
-                log::limited("reins.walk", 30, "[reins] the slowest walk: the horse still at %.1f m/s, the stick raised to %.2f (ReinsWalkStick %.2f)", v,
-                             g_walk_live, g_walk_stick);
-            }
-        } else if (g_step >= 2) {
-            if (g_step == 2 && g_trot_settle && v <= g_step_v + kEaseOver) g_trot_settle = false;
-            if (v > g_step_v + kEaseOver && (g_step >= 3 || g_trot_settle)) {
-                m = g_walk_live;
-            } else {
-                m = 1.0f;
-                hold_out = g_step == 2 && !rb;
-                if (g_step >= 3 && !rb && v < g_step_v - kTapUnder && now - g_sustain_ms >= kSustainMs &&
-                    (v >= 1.0f || now - g_step_ms < 2000.0)) {
-                    g_sustain_ms = now;
-                    spur_tap(now);
-                    const uint64_t k = g_sustain_taps.fetch_add(1, std::memory_order_relaxed) + 1;
-                    if (k <= 60 || k % 100 == 0) {
-                        float f = 0.0f;
-                        const bool fk = road::freshness(now, &f);
-                        log::info("[reins] the step held: a spur tap (%.1f m/s, step %d at %.1f; freshness %.3f%s; the %llu. tap)", v, g_step,
-                                  g_step_v, fk ? f : -1.0f, fk ? "" : " unknown", static_cast<unsigned long long>(k));
-                    }
-                }
+    {
+        const float rb_r = g_brake.load(std::memory_order_relaxed);
+        if (g_trig && !g_trig_was) {
+            g_blevel = std::max(0, step_of_speed(v) - 1);
+            g_down_ms = now;
+            g_step_downs.fetch_add(1, std::memory_order_relaxed);
+            log::limited("reins.step", 2000, "[reins] the brake: step %d (%s, %.1f m/s) at %.1f m/s (the trigger)", g_blevel, step_name(g_blevel),
+                         step_speed(g_blevel), v);
+        } else if (g_zone == 1 && g_blevel > 0) {
+            const double u = std::fmin(1.0, std::fmax(0.0, (g_head_d - rb_r) / std::fmax(0.02f, g_ramp_d0 - rb_r)));
+            const double period = g_down_fast + (g_down_slow - g_down_fast) * u;
+            if (now - g_down_ms >= period) {
+                g_down_ms = now;
+                --g_blevel;
+                g_step_downs.fetch_add(1, std::memory_order_relaxed);
+                log::limited("reins.step", 2000, "[reins] the brake: step %d (%s, %.1f m/s) at %.1f m/s (the trigger's steps)", g_blevel,
+                             step_name(g_blevel), step_speed(g_blevel), v);
             }
         }
-        if (thumb_y < -0.3f) {
-            m = 0.0f;
-            hold_out = false;
+        if (g_zone >= 2) {
+            g_down_ms = now;
+            g_blevel = g_blevel < 0 ? step_of_speed(v) : std::min(g_blevel, step_of_speed(v));
         }
+        if (g_zone == 0) g_blevel = -1;
+        g_trig_was = g_trig;
     }
+    float m = 0.0f;
+    if (pace_on && g_going && thumb_y >= -0.3f) {
+        if (g_zone == 0) m = 1.0f;
+        else if (g_zone <= 2 && g_blevel >= 0)
+            m = g_blevel == 0 ? 0.0f : g_blevel == 1 || v > step_speed(g_blevel) + kEaseOver ? g_walk_stick : 1.0f;
+    }
+    const float road_v = gait_road_speed(now, v, m > 0.5f);
+    g_lift_to = g_road_speed_cfg.load(std::memory_order_relaxed) && m > 0.5f ? road_v : 0.0f;
+    const bool both = g_h[0].held && g_h[1].held;
+    fps_move::horse_set(g_st.mount, g_lift_to, both ? g_jump_both : 1.0f);
     float ox = 0.0f, oy = 0.0f;
     stick_of(steer, m, thumb_y, &ox, &oy);
     if (hard) {
         ox = 0.0f;
         oy = -1.0f;
-        hold_out = false;
     }
     if (hard && !g_hard_was) {
         const uint64_t k = g_hards.fetch_add(1, std::memory_order_relaxed) + 1;
@@ -889,16 +897,7 @@ void apply(xinput::PadState& pad, int seat, double now) {
     pad.lx = to16(ox);
     pad.ly = to16(oy);
     if (rb) pad.buttons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
-    if (pace_on) {
-        bool a_out = hold_out;
-        if (now < g_tap_off_until) a_out = false;
-        else if (now >= g_tap_on_from && now < g_tap_on_until) a_out = true;
-        pad.buttons = static_cast<uint16_t>(pad.buttons & ~XINPUT_GAMEPAD_A);
-        if (a_out) pad.buttons |= XINPUT_GAMEPAD_A;
-        g_a_out_was = a_out;
-    } else if (now < g_a_until) {
-        pad.buttons |= XINPUT_GAMEPAD_A;
-    }
+    if (now < g_a_until) pad.buttons |= XINPUT_GAMEPAD_A;
 }
 
 namespace {
@@ -1164,17 +1163,17 @@ void set_wagon(bool on, bool save) {
 }
 
 std::string status() {
-    char b[400];
+    char b[480];
     std::snprintf(b, sizeof(b),
-                  "reins %d (held %d %d; grabs %llu, by the fallback point %llu; rein ropes seen %llu, far %llu, bent %llu; flicks %llu, "
-                  "hard brakes %llu; steps up %llu, down %llu, spur taps holding a step %llu)",
+                  "reins %d (held %d %d; grabs %llu, by the fallback point %llu; rein ropes seen %llu, far %llu, bent %llu; whips %llu (a "
+                  "horse's %llu), strokes under the gate %llu, hard brakes %llu; the stick held forward %llu times) | ",
                   g_on.load() ? 1 : 0, g_held_pub[0].load() ? 1 : 0, g_held_pub[1].load() ? 1 : 0, static_cast<unsigned long long>(g_grabs.load()),
                   static_cast<unsigned long long>(g_fallback_grabs.load()), static_cast<unsigned long long>(g_rope_seen.load()),
                   static_cast<unsigned long long>(g_rope_far.load()), static_cast<unsigned long long>(g_rope_bent.load()),
-                  static_cast<unsigned long long>(g_flicks.load()), static_cast<unsigned long long>(g_hards.load()),
-                  static_cast<unsigned long long>(g_step_ups.load()), static_cast<unsigned long long>(g_step_downs.load()),
-                  static_cast<unsigned long long>(g_sustain_taps.load()));
-    return b;
+                  static_cast<unsigned long long>(g_flicks.load()), static_cast<unsigned long long>(g_whips.load()),
+                  static_cast<unsigned long long>(g_strokes_under.load()), static_cast<unsigned long long>(g_hards.load()),
+                  static_cast<unsigned long long>(g_goes.load()));
+    return b + fps_move::horse_status();
 }
 
 }

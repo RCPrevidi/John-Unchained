@@ -39,6 +39,14 @@ if (Test-Path -LiteralPath $models) {
     Get-ChildItem -LiteralPath $models -Filter '*.wft' | Sort-Object Name | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $md.FullName }
     Copy-Item -LiteralPath (Join-Path $root 'MODELS.md') -Destination (Join-Path $stage 'MODELS.txt')
 }
+$text = Join-Path $root 'tools\text'
+if (Test-Path -LiteralPath $text) {
+    $td = New-Item -ItemType Directory -Force (Join-Path $stage 'text')
+    foreach ($f in 'Install_Text.bat', 'Uninstall_Text.bat', 'apply_text.ps1', 'text_changes.tsv') {
+        Copy-Item -LiteralPath (Join-Path $text $f) -Destination $td.FullName
+    }
+    Copy-Item -LiteralPath (Join-Path $text 'TEXT.md') -Destination (Join-Path $td.FullName 'TEXT.txt')
+}
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 Write-Host "zip: $zip"

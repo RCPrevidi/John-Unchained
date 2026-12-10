@@ -1228,9 +1228,9 @@ void page_comfort() {
         bool rn = reins::enabled();
         if (check("Steer by the reins", &rn,
                   "Riding, grip the reins in front of you with an empty hand: move it to the side to steer. Grabbing them changes "
-                  "nothing; A or a flick down = one pace up (walk, trot, then the gallops), held until you brake or let go; A held = "
-                  "the game's own (a companion's speed). The trigger brakes. Two hands: their middle steers. Let go: the stick "
-                  "steers again."))
+                  "nothing; A is the game's own (spur, trot, a companion's speed) and a strong whip of the reins = a spur. Holding "
+                  "them, the horse keeps road speed through bushes; with both hands it jumps twice as high. The trigger brakes. "
+                  "Two hands: their middle steers. Let go: the stick steers again."))
             reins::set_enabled(rn, true);
         sub_begin(rn);
         float ft = reins::full_turn_m() * 100.0f;

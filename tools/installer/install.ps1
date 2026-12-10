@@ -223,6 +223,11 @@ if (Test-Path -LiteralPath $dialExe) {
 
 Say ''
 Say "John Unchained $Version is installed."
+Say ''
+Say '*** ONE MORE STEP, REQUIRED: put the models into the game with MagicRDR (https://github.com/Foxxyyy/Magic-RDR/releases). ***'
+Say '*** The zip''s models folder goes into update\game\fragments.rpf: MODELS.txt has the steps.                ***'
+Say '*** Without them the pocket watch is a 1 m test cube and the guns'' parts sit wrong.                          ***'
+Say ''
 try {
     $rt = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Khronos\OpenXR\1' -ErrorAction Stop).ActiveRuntime
     Say "OpenXR runtime: $rt"

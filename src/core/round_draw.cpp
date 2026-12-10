@@ -173,6 +173,8 @@ const KPt kP303[] = {{0, 0}, {6.86f, 0}, {6.86f, 1.63f}, {5.84f, 1.63f}, {5.09f,
                      {3.96f, 56.9f}, {3.96f, 62.5f}, {3.3f, 67.5f}, {2.0f, 73.0f}, {0.6f, 77.6f}, {0, 78.11f}};
 const KPt kP357[] = {{0, 0}, {5.30f, 0}, {5.30f, 1.72f}, {4.84f, 1.77f}, {4.79f, 32.38f}, {4.59f, 32.49f}, {4.59f, 35.68f},
                      {4.28f, 37.0f}, {3.5f, 40.3f}, {1.9f, 40.3f}, {0.9f, 38.26f}, {0, 38.1f}};
+const KPt kPBecker[] = {{0, 0}, {7.03f, 0}, {7.03f, 0.81f}, {6.35f, 0.93f}, {6.35f, 7.47f}, {6.32f, 7.66f}, {6.32f, 38.91f},
+                        {5.98f, 39.53f}, {0, 39.59f}};
 #define RDRVR_N(a) static_cast<int>(sizeof(a) / sizeof((a)[0]))
 const KindDef kDefs[kKinds] = {
     {"44-40", kP4440, RDRVR_N(kP4440), 12, 33.0f, kmBrass, kmLead, khCentre, 2.67f, 32.4f, 1.65f, false},
@@ -192,6 +194,7 @@ const KindDef kDefs[kKinds] = {
     {"cap", kPCap, RDRVR_N(kPCap), 12, 10.0f, kmCopper, kmCopper, khRimfire, 0.0f, 0.0f, 0.3f, false},
     {"303", kP303, RDRVR_N(kP303), 12, 56.44f, kmBrass, kmJacket, khCentre, 2.67f, 0.0f, 1.63f, false},
     {"357", kP357, RDRVR_N(kP357), 16, 32.4f, kmBrass, kmJacket, khCentre, 2.22f, 31.8f, 1.77f, false},
+    {"becker", kPBecker, RDRVR_N(kPBecker), 16, 7.47f, kmBrass, kmHull, khShell, 1.93f, 0.0f, 0.81f, false},
 };
 #undef RDRVR_N
 Model g_kind[kKinds];
@@ -1251,10 +1254,14 @@ const Cyl kCyl[] = {
     {5, 4, 6, 0.04092f, 0.01412f, -0.0049f, 0.0f, kK45S},
     {6, 2, 6, 0.04610f, 0.01469f, 0.0019f, 0.0f, kK38Lc},
     {7, 4, 9, 0.04120f, 0.0187f, -0.0477f, 0.0f, kKBall, kKCap, 0.02045f, -0.0109f},
+    {18, 2, 5, 0.05197f, 0.02766f, -0.0577f, 59.0f, kKBecker},
+    {6, 2, 6, 0.04120f, 0.01196f, 0.0042f, 0.0f, kK357},
 };
-const Cyl kCylPython = {6, 2, 6, 0.04120f, 0.01196f, 0.0042f, 0.0f, kK357};
+constexpr int kCylCount = static_cast<int>(sizeof(kCyl) / sizeof(kCyl[0]));
+constexpr int kCylPython = kCylCount - 1;
 const Cyl* cyl_of(int weapon) {
-    if (weapon == 6 && actions::python_model()) return &kCylPython;
+    if (weapon == 6 && actions::python_model()) return &kCyl[kCylPython];
+    if (weapon == 18 && !actions::becker_model()) return nullptr;
     for (const Cyl& c : kCyl)
         if (c.weapon == weapon) return &c;
     return nullptr;
@@ -1982,7 +1989,10 @@ int kind_of(int w) {
         case 12: case 14: case 19: return kKBig;  // the Springfield (a trapdoor: .45-70), the Buffalo, the Rolling Block
         case 13: return actions::enfield_model() ? kK303 : kKRifle;
         case 20: case 31: return kKRifle;
-        case 15: case 16: case 17: case 18: return kKShell;
+        case 18:
+            if (actions::becker_model()) return kKBecker;
+            [[fallthrough]];
+        case 15: case 16: case 17: return kKShell;
         case 34: return kKPaper;
         default: return -1;
     }
@@ -3091,8 +3101,9 @@ void note_cylinder(const float* sm, int count, const float* rec, const float* of
         return;
     }
     const Cyl* c = cyl_of(gun);
-    if (!c || count != 6 || c->bone >= count) return;
+    if (!c || count != (c->weapon == 18 ? 5 : 6) || c->bone >= count) return;
     const int ci = static_cast<int>(c - kCyl);
+    if (ci < 0 || ci >= kCylCount) return;
     CylState& s = g_cyl_state[ci];
     const uint64_t frame = state::presents.load(std::memory_order_relaxed);
     const float* m = sm + c->bone * 12;
@@ -3783,7 +3794,7 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         else if (!want_bolt) g_cyl_miss.fetch_add(1, std::memory_order_relaxed);
         if (want_bolt && g_bolt_pose[use & 3].frame == use) bpose = g_bolt_pose[use & 3];
     }
-    const bool gate_ok = cyl.cyl == kGateCyl, cyl_ok = !gate_ok && cyl.cyl >= 0 && cyl.mask;
+    const bool gate_ok = cyl.cyl == kGateCyl, cyl_ok = !gate_ok && cyl.cyl >= 0 && cyl.cyl < kCylCount && cyl.mask;
     const bool bolt_ok = want_bolt && bpose.frame == use;
     if (!round_ok && !want_row && !want_show && nm == 0 && !cyl_ok && !gate_ok && !bolt_ok && !watch_ok) return;
     const int meas_mi = held_mi >= 0 ? held_mi : show_mi;  // (the seen and all counts' subject)

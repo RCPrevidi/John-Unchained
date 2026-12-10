@@ -237,6 +237,14 @@ float g_bay_stud[3] = {}, g_bay_hilt[3] = {}, g_bay_tip[3] = {};
 int g_bay_gun_h = -1;
 uint64_t g_bay_mounts = 0, g_bay_offs = 0, g_bay_near = 0;
 float g_bay_last_d = -1.0f;
+bool g_bay2_ok = false;
+float g_bay2_stud[3] = {};
+bool g_bay2_hand_ok[2] = {};
+float g_bay2_hand[2][3] = {};
+bool g_bay2_capture = false;
+double g_bay_grace_ms = 0.0;
+constexpr double kBayGraceMs = 2500.0;
+uint64_t g_bay2_mounts = 0;
 // (stage B) the throw waiting for the plugin's tick: its weapon, type, clip, velocity and place (world), when
 struct Pending {
     bool on = false;
@@ -989,8 +997,9 @@ void frame(const body::BodyPoints* bp, const RdrvrActorState* st, const float (*
     const bool in_hand13 = st && gun && st->weapon == kBayGun;
     const dual::State ds = dual::state();
     const bool carried13 = ds.carry && ds.carry_weapon == kBayGun;
+    const bool sec13 = ds.on && !ds.copy && !ds.carry && ds.weapon == kBayGun;
     if (g_bay && bp && st) {
-        if (in_hand13 || carried13) {
+        if (in_hand13 || carried13 || sec13 || log::now_ms() < g_bay_grace_ms) {
             g_bay_away_ms = -1.0;
         } else if (g_bay_away_ms < 0.0) {
             g_bay_away_ms = log::now_ms();
@@ -1026,6 +1035,56 @@ void frame(const body::BodyPoints* bp, const RdrvrActorState* st, const float (*
         }
     }
     held_prop::want(held_prop::kBayonetSlot, bay_draw ? g_john_knife : nullptr, bay_draw ? bpz : nullptr);
+    g_bay2_ok = false;
+    g_bay2_hand_ok[0] = g_bay2_hand_ok[1] = false;
+    const bool want2 = st && st->weapon == kKnifeW && sec13 && !g_bay && g_bay_on.load(std::memory_order_relaxed);
+    if (want2 != g_bay2_capture) {
+        body::set_drawn_second_capture(want2);
+        g_bay2_capture = want2;
+    }
+    if (want2 && bp && grab) {
+        float R2[9], o2[3];
+        uint64_t fr = 0;
+        bool copy2 = false;
+        if (body::drawn_second(R2, o2, &fr, &copy2) && !copy2) {
+            for (int k = 0; k < 3; ++k)
+                g_bay2_stud[k] = o2[k] + R2[k * 3] * kBayKnife[0] + R2[k * 3 + 1] * kBayKnife[1] + R2[k * 3 + 2] * kBayKnife[2];
+            g_bay2_ok = true;
+        }
+        for (int j = 0; j < 2; ++j) {
+            const int c = bp->ctrl[j];
+            if (c < 0 || c > 1 || !bp->hand_ok[j]) continue;
+            std::memcpy(g_bay2_hand[c], grab[j], sizeof(g_bay2_hand[c]));
+            g_bay2_hand_ok[c] = true;
+        }
+    }
+}
+bool bayonet_release(int ctrl) {
+    std::lock_guard lock(g_mu);
+    if (!g_bay_on.load(std::memory_order_relaxed) || g_bay || ctrl < 0 || ctrl > 1) return false;
+    if (!g_bay2_ok || !g_bay2_hand_ok[ctrl]) {
+        log::info("[offhand] the knife let go with the Bolt Action as the second gun: no stud seen (%s): not a bayonet",
+                  !g_bay2_ok ? "the second gun not drawn this frame" : "that hand not placed");
+        return false;
+    }
+    const float* p = g_bay2_hand[ctrl];
+    const float dx = p[0] - g_bay2_stud[0], dy = p[1] - g_bay2_stud[1], dz = p[2] - g_bay2_stud[2];
+    const float d = std::sqrt(dx * dx + dy * dy + dz * dz), snap = g_bay_snap.load(std::memory_order_relaxed);
+    g_bay_last_d = d;
+    if (d > snap) {
+        if (d <= 2.0f * snap) ++g_bay_near;
+        log::info("[offhand] the knife let go %.3f m from the second gun's (Bolt Action) stud: not a bayonet (BayonetSnap %.2f)", d, snap);
+        return false;
+    }
+    g_bay = true;
+    g_bay_away_ms = -1.0;
+    g_bay_grace_ms = log::now_ms() + kBayGraceMs;
+    ++g_bay_mounts;
+    ++g_bay2_mounts;
+    controllers::pulse(ctrl, 0.7f, 35);
+    log::info("[offhand] %s hand let go of the knife %.3f m from the second gun's (Bolt Action) stud: fixed as its bayonet", ctrl ? "right" : "left", d);
+    std::snprintf(g_last, sizeof(g_last), "the knife fixed as the bayonet on the second gun (%.3f m from the stud)", d);
+    return true;
 }
 const char* john_knife_model() { return g_john_knife; }
 float knife_blade() { return g_knife_blade.load(std::memory_order_relaxed); }

@@ -84,6 +84,7 @@ enum Kind {
     kKCap,
     kK303,
     kK357,
+    kKBecker,
     kKinds
 };
 int kind_of(int weapon);

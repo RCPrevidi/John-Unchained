@@ -6,6 +6,9 @@ here, and John Unchained adds the first-person body and hands-on play (strikes a
 holsters on your own belt, a pocket watch, sounds). It uses RDRVR's file names (RDRVR.ini, RDRVR.log, ...): install it
 in place of RDRVR, not beside it.
 
+*** THREE STEPS, ALL REQUIRED: (1) RedHook, (2) Install.cmd, (3) the models into the game with MagicRDR. ***
+*** Skip step 3 and the pocket watch shows a 1 m test cube and the guns' parts sit wrong.                ***
+
 Needs
 - Red Dead Redemption (PC, 2024), game version 1.0.40 or 1.0.42 (RDR.exe's file version). On 1.0.40 everything was
   tested in a headset; 1.0.42 uses the original RDRVR's addresses for that version and was not tested by us. On any
@@ -15,15 +18,16 @@ Needs
 - A PC VR headset with its OpenXR runtime set as the active one (SteamVR, Meta Quest Link, Virtual Desktop, WMR, ...).
 
 Install
-- Install RedHook first (above).
-- Unzip this folder and run Install.cmd. It finds the game through Steam (or asks for the folder). To name it:
+1. Install RedHook first (above).
+2. Unzip this folder and run Install.cmd. It finds the game through Steam (or asks for the folder). To name it:
     Install.cmd -GameDir "D:\SteamLibrary\steamapps\common\Red Dead Redemption"
 - Quit the game first. Files it would replace are backed up to RDRVR_backup in the game folder. No game file is
   changed.
 - At the end it makes the pocket watch's dial (RDRVR_watch.bin) from your own game files.
-- Then put the models in: the guns, knives and pocket watch in the models folder go into the game's
-  update\game\fragments.rpf with MagicRDR (back that file up first). MODELS.txt has the steps, and the settings to
-  use if you skip them.
+3. REQUIRED: put the models in with MagicRDR (https://github.com/Foxxyyy/Magic-RDR/releases). Back up the archive
+   your set-up reads: update\game\fragments.rpf with the Ultimate ASI Loader (recommended), else game\fragments.rpf; open it in MagicRDR, and replace each entry of the same name with the file from this
+   zip's models folder (29 files: the guns, the knives, the pocket watch). MODELS.txt has the steps, and the settings to
+   use only if you really cannot do this step.
 - Its window stays open until you press a key. If it stops on an error, the text says why; everything it printed
   is also in %TEMP%\RDRVR_install.log (attach that file if you ask for help).
 - Coming from RDRVR: on its first start this release moves your old in-headset settings aside once (kept as

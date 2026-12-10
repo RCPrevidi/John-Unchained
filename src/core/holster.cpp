@@ -3194,6 +3194,7 @@ void holster_frame() {
             log::info("[holster] %s hand's second gun let go with the gun in hand (HoldToKeep): put back, not made the gun in hand", oc ? "right" : "left");
         } else if (dn.on && !dn.copy && !dn.carry && dn.ready && dn.weapon >= 0 && dn.weapon < kWeapons && dn.ctrl >= 0 && dn.ctrl != h) {
             const int sec_ctrl = dn.ctrl, sec_w = dn.weapon;
+            if (w == 22 && sec_w == 13) offhand::bayonet_release(h);
             dual::end("the gun in hand let go: it becomes the gun in hand (HoldToKeep)");
             const uint64_t args[3] = {static_cast<uint64_t>(static_cast<uint32_t>(st.actor)), static_cast<uint64_t>(sec_w), 0ull};
             queue_put_in_hand(args);

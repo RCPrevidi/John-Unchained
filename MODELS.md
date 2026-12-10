@@ -2,14 +2,22 @@
 
 John Unchained's guns, knives and pocket watch are remodels made for the mod: real guns at their real size, fitted to the
 game's own hold points, with moving parts the mod works by hand. They are not installed by `Install.cmd`: you put them
-into the game's archive yourself with **MagicRDR**. The mod's settings expect them (see "Without the models" below).
+into the game's archive yourself with **MagicRDR** (https://github.com/Foxxyyy/Magic-RDR/releases). **This is a required
+install step**: the mod's settings expect the models (see "Without the models" below).
 
 Each file keeps the game's own model structure (its skeleton and pivots), so the game animates it like the original.
 
 ## Install with MagicRDR
 
-1. Close the game. **Back up** `update\game\fragments.rpf` (in the game folder), e.g. copy it to `fragments.rpf.bak`.
-2. Open `update\game\fragments.rpf` in MagicRDR.
+**Which archive** (in the game folder):
+
+| Your set-up | The archive to edit |
+|---|---|
+| With the [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) (recommended; [Reality Redemption](https://www.nexusmods.com/reddeadredemption/mods/219) brings it, as `version.dll`) | `update\game\fragments.rpf`. If it is not there, copy `game\fragments.rpf` into `update\game\` first: the game's own file stays untouched |
+| Without it | `game\fragments.rpf` itself |
+
+1. Close the game. **Back up** that archive, e.g. copy it to `fragments.rpf.bak`.
+2. Open it in MagicRDR.
 3. For each file in `models\`: find the entry of the same name in the archive's `fragments` folder
    (`revolver_cattleman01x.wft`, ...) and replace it with our file.
 4. Save the archive, close MagicRDR, start the game.
@@ -29,6 +37,7 @@ FitMuzzles=0
 LoadingGate=0
 EnfieldModel=0
 PythonModel=0
+BeckerModel=0
 ```
 
 Otherwise the pocket watch shows the game's 1 m test cube (`p_test_cube01x` is the entry our watch replaces), and
@@ -45,7 +54,7 @@ Scanned surfaces on the guns: Poly Haven "Walnut Veneer 02", ambientCG Metal009,
 | `pistol_semiauto01x.wft` | Semi-automatic pistol | "Borchardt C93" by doomsentinel, https://sketchfab.com/3d-models/borchardt-c93-de7f9a89570045e6a406e53a910346ac (CC BY 4.0) | CC BY 4.0 |
 | `pistol_volcanic01x.wft` | Volcanic pistol | traced from "Volcanic repeater" (Wikimedia Commons, CC BY-SA 4.0) and "Volcanic-Pistol" (CC0) | CC BY-SA 4.0 |
 | `repeater_carbine01x.wft` | Repeater carbine | "The Spencer repeating rifle" by EvgeniiKlimashin, https://sketchfab.com/3d-models/the-spencer-repeating-rifle-6d241683a65f46c9add4c22e80269b53 (CC BY 4.0) | CC BY 4.0 |
-| `repeater_evans01x.wft` | Evans repeater | after "Evans Lever Action Carbine" (CC0), "Evans-Magazin Patent 1868" (CC BY 3.0), "Gewehr 1871 Evans-in-WTS" (CC BY-SA 4.0), Wikimedia Commons | CC BY-SA 4.0 |
+| `repeater_evans01x.wft` | Evans repeater (as a Winchester 94 with a helix tube magazine) | "Winchester 94" by richardsaffrie, https://sketchfab.com/3d-models/winchester-94-84e580944fbc42d5b50ec89f4ff2273b (CC BY 4.0); changed: scaled and bent onto the game's rifle | CC BY 4.0 |
 | `repeater_henry01x.wft` | Henry repeater | after "Gewehr System Henry 1860 ... in der WTS-Koblenz", https://commons.wikimedia.org/wiki/File:Gewehr_System_Henry_1860_System_rechts_in_der_WTS-Koblenz.jpg (CC BY-SA 4.0) | CC BY-SA 4.0 |
 | `repeater_winchester01x.wft` | Winchester repeater | "Winchester repeater" by Foxx Assets, https://sketchfab.com/3d-models/winchester-repeater-a4ddf8ce5bd048dd9a888d1e8915f5ca (CC BY 4.0) | CC BY 4.0 |
 | `revolver_cattleman01x.wft` | Cattleman revolver | "Colt Single Action Army .45" by alexm00, https://sketchfab.com/3d-models/735743e96f0a48178b8d21cd4edacf48 (CC BY 4.0) | CC BY 4.0 |
@@ -62,7 +71,7 @@ Scanned surfaces on the guns: Poly Haven "Walnut Veneer 02", ambientCG Metal009,
 | `shotgun_doublebarrel01x.wft` | Double-barreled shotgun | modelled from scratch (after photographs of hammer guns on Wikimedia Commons) | CC BY 4.0 |
 | `shotgun_pumpaction01x.wft` | Pump-action shotgun | "Trench Gun "Gatsby"" by 3D_Armory, https://sketchfab.com/3d-models/trench-gun-gatsby-e0c08dd8470b4b09b6039982fdcf8a7b (CC BY 4.0) | CC BY 4.0 |
 | `shotgun_sawed01x.wft` | Sawed-off shotgun | modelled from scratch | CC BY 4.0 |
-| `shotgun_semiauto01x.wft` | Semi-auto shotgun | "Low-Poly Browning Auto-5" by TastyTony, https://sketchfab.com/3d-models/low-poly-browning-auto-5-5dcb641b48d84132aa90566757b1a4f7 (CC BY 4.0) | CC BY 4.0 |
+| `shotgun_semiauto01x.wft` | Semi-auto shotgun (as a Becker revolving shotgun) | "Becker Revolving Shotgun" by Milos Baskic, https://sketchfab.com/3d-models/becker-revolving-shotgun-7b6be4581d4e4118994c0b938b84046e (CC BY 4.0); changed: fitted to the game's shotgun, textures re-baked | CC BY 4.0 |
 | `melee_knife01x.wft` .. `melee_knife05x.wft` | the five knives (as the P1907 bayonet) | the bayonet of "Lee Enfield MKIII" by Giuliano.Sgroi (above, CC BY 4.0) | CC BY 4.0 |
 | `p_test_cube01x.wft` | an unused test prop: the pocket watch | "Old pocket watch" by Maxim Lukyanov, https://sketchfab.com/3d-models/old-pocket-watch-3de961297e0d4f228d0f5d01527ee64f (CC BY 4.0) | CC BY 4.0 |
 

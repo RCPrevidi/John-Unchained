@@ -21,6 +21,7 @@ bool platform_carry(double* ax, double* az);
 bool ledge_x(double now);
 bool hop_busy();
 void set_sprinting(bool on);
+bool sprinting();
 bool player_stamina(float* out);
 bool move_velocity(float* vx, float* vz, double now);
 bool player_in_air();
@@ -28,6 +29,10 @@ bool stick_moving(double now);
 void set_npc_damage(float scale, bool save);
 float npc_damage();
 void damage_ticks(double now);
+bool horse_set(int32_t mount, float min_speed, float jump_scale);
+int horse_gait();
+bool horse_grounded();
+std::string horse_status();
 std::string command(const std::vector<std::string>& t);
 
 bool shove(uintptr_t actor, float vx, float vz, float vy, float ms);

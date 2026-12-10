@@ -79,6 +79,7 @@ bool strike_hand(int* h, int* jh, int* weapon);
 bool strike_weapon(int weapon);
 void hit_params(int weapon, float speed, float* damage, uint32_t* flags, bool* dry);
 bool bayonet_points(int* h, float hilt[3], float tip[3]);
+bool bayonet_release(int ctrl);
 bool bayonet_fixed();
 void set_main_knife(bool on);
 const char* john_knife_model();

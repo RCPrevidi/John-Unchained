@@ -329,8 +329,33 @@ ResizeBuffers_t o_ResizeBuffers = nullptr;
 std::once_flag g_device_once, g_queue_once, g_factory_once, g_swapchain_once;
 
 // ------------------------------------------------------------------------------------------ listeners
-constexpr int kMaxListeners = 32;  // 18 frame-end listeners by run 4: at 16 the last two (render_settings' forced AA, pso) were dropped
+constexpr int kMaxListeners = 64;  // 18 frame-end listeners by run 4: at 16 the last two (render_settings' forced AA, pso) were dropped
 FrameEndFn g_end_listeners[kMaxListeners];
+uint64_t g_lt_sum[kMaxListeners] = {}, g_lt_max[kMaxListeners] = {};
+uint64_t g_lt_frames = 0, g_lt_total = 0, g_lt_total_max = 0;
+int64_t g_lt_since = 0;
+int64_t qpc_now() {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+double qpc_us(uint64_t ticks) {
+    static const double kUs = [] {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        return 1e6 / static_cast<double>(f.QuadPart);
+    }();
+    return static_cast<double>(ticks) * kUs;
+}
+uintptr_t own_base() {
+    static const uintptr_t base = [] {
+        HMODULE m = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(&own_base), &m);
+        return reinterpret_cast<uintptr_t>(m);
+    }();
+    return base;
+}
 FrameStartFn g_start_listeners[kMaxListeners];
 std::atomic<int> g_end_count{0}, g_start_count{0};
 std::atomic<bool> g_frame_started{false};
@@ -1635,7 +1660,46 @@ void on_frame_end() {
     uint64_t frame = state::presents.load() + 1;
     if (dl_on() && g_dl_frames.fetch_sub(1, std::memory_order_relaxed) == 1) log::info("[depthlog] done (%llu lines)", static_cast<unsigned long long>(g_dl_lines.load()));
     int c = g_end_count.load();
-    for (int i = 0; i < c; ++i) g_end_listeners[i](frame);
+    const int64_t t_all = qpc_now();
+    if (!g_lt_since) {
+        g_lt_since = t_all;
+        log::info("[perf] %d frame-end listener(s) registered (room for %d); their CPU time logged every 30 s", c, kMaxListeners);
+    }
+    int64_t t_prev = t_all;
+    for (int i = 0; i < c; ++i) {
+        g_end_listeners[i](frame);
+        const int64_t t = qpc_now();
+        const uint64_t d = static_cast<uint64_t>(t - t_prev);
+        g_lt_sum[i] += d;
+        if (d > g_lt_max[i]) g_lt_max[i] = d;
+        t_prev = t;
+    }
+    {
+        const uint64_t d = static_cast<uint64_t>(t_prev - t_all);
+        g_lt_total += d;
+        if (d > g_lt_total_max) g_lt_total_max = d;
+        ++g_lt_frames;
+        if (qpc_us(static_cast<uint64_t>(t_prev - g_lt_since)) >= 30e6) {
+            int order[kMaxListeners];
+            for (int i = 0; i < c; ++i) order[i] = i;
+            std::sort(order, order + c, [](int a, int b) { return g_lt_sum[a] > g_lt_sum[b]; });
+            char top[640];
+            int n = 0;
+            for (int k = 0; k < c && k < 6 && n < static_cast<int>(sizeof(top)) - 80; ++k) {
+                const int i = order[k];
+                n += std::snprintf(top + n, sizeof(top) - n, "%s+%#llx %.1f/%.0f", k ? ", " : "",
+                                   static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_end_listeners[i]) - own_base()),
+                                   qpc_us(g_lt_sum[i]) / static_cast<double>(g_lt_frames), qpc_us(g_lt_max[i]));
+            }
+            log::info("[perf] %llu frames: the frame-end listeners took %.1f us a frame (max %.0f) | top by mean (DINPUT8 offset "
+                      "mean/max us): %s",
+                      static_cast<unsigned long long>(g_lt_frames), qpc_us(g_lt_total) / static_cast<double>(g_lt_frames),
+                      qpc_us(g_lt_total_max), n ? top : "none");
+            for (int i = 0; i < kMaxListeners; ++i) g_lt_sum[i] = g_lt_max[i] = 0;
+            g_lt_frames = g_lt_total = g_lt_total_max = 0;
+            g_lt_since = t_prev;
+        }
+    }
     if (FrameEndFn last = g_end_last.load(std::memory_order_relaxed)) last(frame);
     fg_on_frame_end(frame);
     g_frame_started = false;

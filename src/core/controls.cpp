@@ -33,6 +33,7 @@
 #include "core/reins.h"
 #include "core/world_coll.h"
 #include "core/fps_move.h"
+#include "core/traversal.h"
 #include "core/reload.h"
 #include "core/round_draw.h"
 #include "core/strike.h"
@@ -885,10 +886,11 @@ bool pad(xinput::PadState* out) {
         const auto tap = [&](double t0) { return std::fmod(now - t0, static_cast<double>(g_tap_period_ms)) < g_tap_ms; };
         const bool aiming = lt >= 0.3f || holster::two_hand_blend() > 0.5f ||
                             (g_aim_raised.load(std::memory_order_relaxed) && (holster::gun_raised() || holster::aim_pose()));
+        const bool game_trav = traversal::game_traversal_peek();
         gait_foot = g_gait_on.load(std::memory_order_relaxed) && on_foot && free_hands && !aiming && rt < 0.3f &&
-                    !(st.flags & RDRVR_ACTOR_IN_COVER);
+                    !(st.flags & RDRVR_ACTOR_IN_COVER) && !game_trav;
         aiming_now = aiming;
-        fps_foot = fps_move::hooked() && on_foot && free_hands && !(st.flags & RDRVR_ACTOR_IN_COVER);
+        fps_foot = fps_move::hooked() && on_foot && free_hands && !(st.flags & RDRVR_ACTOR_IN_COVER) && !game_trav;
         const float sprint_at = g_gait_sprint_from - (g_gait_sprint ? 0.05f : 0.0f);
         const bool sprint = gait_foot && mag >= sprint_at && (!fps_foot || l.stick[1] >= 0.7071f * mag);
         if (sprint != g_gait_sprint) {

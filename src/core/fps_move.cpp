@@ -20,6 +20,7 @@
 #include "core/config.h"
 #include "core/hooks.h"
 #include "core/log.h"
+#include "core/traversal.h"
 
 namespace rdrvr::fps_move {
 namespace {
@@ -60,10 +61,7 @@ bool s_was_active = false;
 std::atomic<uint64_t> g_frames{0}, g_driven{0}, g_moves{0}, g_handoffs{0}, g_ledge_frames{0};
 std::atomic<float> g_game_v[3];
 
-uintptr_t player_actor() {
-    RdrvrActorState st{};
-    if (!api::actor_state(&st) || !st.object) return 0;
-    const uint32_t h = static_cast<uint32_t>(st.object);
+uintptr_t actor_of_handle(uint32_t h) {
     uintptr_t pool = 0, obj = 0, apool = 0, actor = 0;
     uint16_t gen = 0, idx = 0, agen = 0, sgen = 0;
     if (!rd(anchors::addr(anchors::Id::ObjectsPool), &pool) || !pool) return 0;
@@ -72,6 +70,11 @@ uintptr_t player_actor() {
     if (!rd(obj + 0xb0, &idx) || !rd(obj + 0xb2, &agen) || !rd(anchors::addr(anchors::Id::ActorPool), &apool) || !apool) return 0;
     if (!rd(apool + idx * 0x10u + 8, &sgen) || sgen != agen || !rd(apool + idx * 0x10u, &actor)) return 0;
     return actor;
+}
+uintptr_t player_actor() {
+    RdrvrActorState st{};
+    if (!api::actor_state(&st) || !st.object) return 0;
+    return actor_of_handle(static_cast<uint32_t>(st.object));
 }
 
 struct TraceRow {
@@ -254,6 +257,7 @@ std::atomic<uint64_t> g_climb_driven{0}, g_climb_air{0};
 std::atomic<bool> g_launch_on{false};
 std::atomic<float> g_launch_vx{0.0f}, g_launch_vz{0.0f};
 std::atomic<uint64_t> g_air_steer{0};
+std::atomic<uint64_t> g_traversal_passed{0};
 uint64_t __fastcall hk_upd_player(uintptr_t self, const float* dt, const float* vel, const float* v2, uint64_t a5, uint64_t a6, uint64_t a7,
                                   uint64_t a8) {
     if (!self || !vel || self != g_inner.load(std::memory_order_relaxed)) return o_upd(self, dt, vel, v2, a5, a6, a7, a8);
@@ -319,6 +323,11 @@ uint64_t __fastcall hk_upd_player(uintptr_t self, const float* dt, const float* 
             g_launch_on.store(false, std::memory_order_relaxed);
             g_hop_game_took.fetch_add(1, std::memory_order_relaxed);
         }
+    }
+    if (traversal::game_traversal_now() && !s_hop_live) {
+        g_traversal_passed.fetch_add(1, std::memory_order_relaxed);
+        if (tracing) trace_row(t, self, dt, vel, v2, 0.0f, 0.0f, 0);
+        return o_upd(self, dt, vel, v2, a5, a6, a7, a8);
     }
     const bool launch = s_hop_live && g_launch_on.load(std::memory_order_relaxed);
     if (!s_hop_live) g_launch_on.store(false, std::memory_order_relaxed);
@@ -468,6 +477,128 @@ uint64_t shove_upd(uintptr_t self, const float* dt, const float* vel, const floa
     return r;
 }
 
+std::atomic<uintptr_t> g_h_actor{0}, g_h_inner{0};
+std::atomic<float> g_h_min{0.0f}, g_h_jump{1.0f}, g_h_last_k{1.0f};
+std::atomic<int> g_h_gait{-1};
+std::atomic<bool> g_h_grounded{true};
+float g_h_fall = 0.5f;
+constexpr float kHorseMaxLift = 2.5f, kHorseLiftFloor = 0.8f;
+double s_h_block_ms = -1.0, s_h_pause_until = 0.0;
+bool s_h_air = false, s_h_jump_lifted = false;
+float s_h_y0 = 0.0f, s_h_apex = 0.0f, s_h_vy0 = 0.0f;
+double s_h_air_t0 = 0.0;
+std::atomic<uint64_t> g_h_upd{0}, g_h_lift_frames{0}, g_h_blocks{0}, g_h_jumps{0}, g_h_jumps_lifted{0};
+
+uint64_t horse_upd(uintptr_t self, const float* dt, const float* vel, const float* v2, uint64_t a5, uint64_t a6, uint64_t a7, uint64_t a8) {
+    g_h_upd.fetch_add(1, std::memory_order_relaxed);
+    const double t = log::now_ms();
+    const uintptr_t mover = self - 0x20;
+    const bool air0 = in_air(mover);
+    const float want = g_h_min.load(std::memory_order_relaxed);
+    alignas(16) float v[4] = {};
+    float step = 0.0f, k = 1.0f, cmd = 0.0f;
+    bool lift = false;
+    if (!air0 && want > 0.0f && t >= s_h_pause_until && raw(reinterpret_cast<uintptr_t>(vel), v, sizeof(v)) && dt &&
+        rd(reinterpret_cast<uintptr_t>(dt), &step) && step > 0.0f && step < 0.25f) {
+        const float s = std::sqrt(v[0] * v[0] + v[2] * v[2]) / step;
+        if (s >= kHorseLiftFloor && s < want) {
+            k = std::fmin(want / s, kHorseMaxLift);
+            v[0] *= k;
+            v[2] *= k;
+            cmd = s * k * step;
+            lift = true;
+        }
+    }
+    float p0[3] = {};
+    const bool have0 = lift && raw(self + 0x50, p0, sizeof(p0));
+    const uint64_t r = o_upd(self, dt, lift ? v : vel, v2, a5, a6, a7, a8);
+    float pos[3] = {};
+    const bool hp = raw(self + 0x50, pos, sizeof(pos));
+    if (lift) {
+        g_h_lift_frames.fetch_add(1, std::memory_order_relaxed);
+        g_h_last_k.store(k, std::memory_order_relaxed);
+        if (have0 && hp) {
+            const float mv = std::sqrt((pos[0] - p0[0]) * (pos[0] - p0[0]) + (pos[2] - p0[2]) * (pos[2] - p0[2]));
+            if (mv < 0.5f * cmd) {
+                if (s_h_block_ms < 0.0) {
+                    s_h_block_ms = t;
+                } else if (t - s_h_block_ms > 250.0) {
+                    s_h_pause_until = t + 1000.0;
+                    s_h_block_ms = -1.0;
+                    const uint64_t n = g_h_blocks.fetch_add(1, std::memory_order_relaxed) + 1;
+                    if (n <= 100 || n % 100 == 0)
+                        log::info("[horse] blocked: it moved %.3f m of the %.3f handed on; no lift for 1 s (the %llu. time)", mv, cmd,
+                                  static_cast<unsigned long long>(n));
+                }
+            } else {
+                s_h_block_ms = -1.0;
+            }
+        }
+    } else {
+        s_h_block_ms = -1.0;
+    }
+    const bool air1 = in_air(mover);
+    g_h_grounded.store(!air1, std::memory_order_relaxed);
+    if (air1 && !air0 && !s_h_air) {
+        s_h_air = true;
+        s_h_air_t0 = t;
+        s_h_y0 = s_h_apex = hp ? pos[1] : 0.0f;
+        s_h_jump_lifted = false;
+        float vy = 0.0f;
+        rd(mover + kMoverCollider + 0x124, &vy);
+        s_h_vy0 = vy;
+        const float js = g_h_jump.load(std::memory_order_relaxed);
+        if (vy > 1.0f) {
+            g_h_jumps.fetch_add(1, std::memory_order_relaxed);
+            if (js > 1.001f) {
+                const float nv = vy * std::sqrt(js);
+                body_velocity(mover, nullptr, &nv, nullptr);
+                s_h_jump_lifted = true;
+                g_h_jumps_lifted.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    } else if (s_h_air && air1) {
+        if (hp) s_h_apex = std::fmax(s_h_apex, pos[1]);
+    } else if (s_h_air && !air1) {
+        s_h_air = false;
+        if (s_h_vy0 > 1.0f)
+            log::limited("horse.jump", 300, "[horse] a jump: took off at %.2f m/s up%s, rose %.2f m, %.2f s in the air", s_h_vy0,
+                         s_h_jump_lifted ? " (lifted: both hands on the reins)" : "", s_h_apex - s_h_y0, (t - s_h_air_t0) / 1000.0);
+    }
+    return r;
+}
+
+constexpr uintptr_t kHorseDropOff[3] = {0x54, 0x5c, 0x64};
+uintptr_t s_hf_comp = 0;
+float s_hf_ours[3] = {-1.0f, -1.0f, -1.0f};
+double s_hf_next = 0.0;
+std::atomic<uint64_t> g_hf_writes{0};
+void horse_fall_tick(uintptr_t actor, double now) {
+    if (!actor || g_h_fall >= 0.999f || now < s_hf_next) return;
+    s_hf_next = now + 1000.0;
+    uintptr_t comp = 0;
+    if (!rd(actor + 0x60, &comp) || !comp) return;
+    if (comp != s_hf_comp) {
+        s_hf_comp = comp;
+        for (float& o : s_hf_ours) o = -1.0f;
+    }
+    for (int k = 0; k < 3; ++k) {
+        float v = 0.0f;
+        if (!rd(comp + kHorseDropOff[k], &v) || !std::isfinite(v) || v == s_hf_ours[k]) continue;
+        const float want = v * g_h_fall;
+        __try {
+            *reinterpret_cast<float*>(comp + kHorseDropOff[k]) = want;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            continue;
+        }
+        s_hf_ours[k] = want;
+        const uint64_t n = g_hf_writes.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (n <= 30 || n % 100 == 0)
+            log::info("[horse] HorseFallDamage: the horse's %s drop damage %.3f -> %.3f (x%.2f; component %#llx)", k == 0 ? "low" : k == 1 ? "medium" : "high",
+                      v, want, g_h_fall, static_cast<unsigned long long>(comp));
+    }
+}
+
 std::atomic<float> g_dash_vx{0.0f}, g_dash_vz{0.0f}, g_push_vx{0.0f}, g_push_vz{0.0f};
 std::atomic<double> g_dash_until{0.0}, g_push_until{0.0};
 std::atomic<uint64_t> g_dash_frames{0}, g_push_frames{0};
@@ -477,6 +608,7 @@ uint64_t __fastcall hk_upd(uintptr_t self, const float* dt, const float* vel, co
                            uint64_t a8) {
     const uintptr_t inner = g_inner.load(std::memory_order_relaxed);
     if (self && vel && self != inner) {
+        if (self == g_h_inner.load(std::memory_order_relaxed)) return horse_upd(self, dt, vel, v2, a5, a6, a7, a8);
         if (g_shove_live.load(std::memory_order_relaxed) > 0) return shove_upd(self, dt, vel, v2, a5, a6, a7, a8);
         return o_upd(self, dt, vel, v2, a5, a6, a7, a8);
     }
@@ -749,6 +881,38 @@ void damage_ticks(double now) {
     prompt_watch(now);
 }
 
+bool horse_set(int32_t mount, float min_speed, float jump_scale) {
+    uintptr_t actor = 0, inner = 0, mover = 0;
+    if (mount) actor = actor_of_handle(static_cast<uint32_t>(mount));
+    if (actor && rd(actor + 0x88, &mover) && mover) inner = mover + 0x20;
+    if (inner && inner == g_inner.load(std::memory_order_relaxed)) inner = 0;
+    if (inner != g_h_inner.load(std::memory_order_relaxed) && inner)
+        log::limited("horse.mount", 100, "[horse] the ridden horse: actor %#llx, its mover %#llx (the mover hook %s)", static_cast<unsigned long long>(actor),
+                     static_cast<unsigned long long>(mover), g_hooked.load() ? "installed" : "NOT installed: no lift, no jump lift");
+    g_h_actor.store(actor, std::memory_order_relaxed);
+    g_h_min.store(inner && std::isfinite(min_speed) ? std::fmax(0.0f, min_speed) : 0.0f, std::memory_order_relaxed);
+    g_h_jump.store(inner && std::isfinite(jump_scale) ? std::fmin(4.0f, std::fmax(1.0f, jump_scale)) : 1.0f, std::memory_order_relaxed);
+    g_h_inner.store(inner, std::memory_order_relaxed);
+    int gait = -1;
+    uintptr_t ped = 0, K = 0, M = 0;
+    if (actor && rd(actor + 0x38, &ped) && ped && rd(ped + 0xaa8, &K) && K && rd(K + 0x58, &M) && M) rd(M + 0x16f4, &gait);
+    g_h_gait.store(gait, std::memory_order_relaxed);
+    horse_fall_tick(actor, log::now_ms());
+    return g_hooked.load(std::memory_order_relaxed) && inner != 0;
+}
+int horse_gait() { return g_h_gait.load(std::memory_order_relaxed); }
+bool horse_grounded() { return g_h_grounded.load(std::memory_order_relaxed); }
+std::string horse_status() {
+    char b[320];
+    std::snprintf(b, sizeof(b), "horse: mover updates %llu, lifted %llu (last x%.2f), blocked %llu, jumps %llu (lifted %llu), fall damage x%.2f (writes %llu), "
+                  "gait %d, min %.1f m/s, jump x%.2f",
+                  static_cast<unsigned long long>(g_h_upd.load()), static_cast<unsigned long long>(g_h_lift_frames.load()), g_h_last_k.load(),
+                  static_cast<unsigned long long>(g_h_blocks.load()), static_cast<unsigned long long>(g_h_jumps.load()),
+                  static_cast<unsigned long long>(g_h_jumps_lifted.load()), g_h_fall, static_cast<unsigned long long>(g_hf_writes.load()),
+                  g_h_gait.load(), g_h_min.load(), g_h_jump.load());
+    return b;
+}
+
 void set_npc_damage(float scale, bool save) {
     scale = std::fmin(1.0f, std::fmax(0.0f, scale));
     g_npc_scale.store(scale, std::memory_order_relaxed);
@@ -777,6 +941,8 @@ void install() {
     set_npc_damage(static_cast<float>(config::get_float("Controls", "NpcDamage", 0.5)), false);
     g_fall_scale = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(config::get_float("Controls", "FallDamage", 0.3))));
     log::info("[fps] [Controls] FallDamage %.2f: John's fall damage x%.2f of the game's (1 = the game's own, 0 = none)", g_fall_scale, g_fall_scale);
+    g_h_fall = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(config::get_float("Horse", "HorseFallDamage", 0.5))));
+    log::info("[horse] [Horse] HorseFallDamage %.2f: the ridden horse's fall damage x%.2f of the game's (1 = the game's own)", g_h_fall, g_h_fall);
     if (!config::get_bool("Controls", "FpsMove", true)) {
         log::info("[fps] [Controls] FpsMove off: the game's own movement");
         return;
@@ -934,6 +1100,7 @@ void set_climb(bool active, const float target[3], double now) {
 bool climbing(double now) { return g_climb_on.load(std::memory_order_relaxed) && now - g_climb_ms.load(std::memory_order_relaxed) < 250.0; }
 bool hop_busy() { return g_hop_busy.load(std::memory_order_relaxed); }
 void set_sprinting(bool on) { g_sprinting.store(on, std::memory_order_relaxed); }
+bool sprinting() { return g_sprinting.load(std::memory_order_relaxed); }
 bool platform_carry(double* ax, double* az) {
     *ax = g_plat_acc[0].load(std::memory_order_relaxed);
     *az = g_plat_acc[1].load(std::memory_order_relaxed);

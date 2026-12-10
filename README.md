@@ -47,9 +47,26 @@ hands. Version 0.6, tested with a Meta Quest 3 on Virtual Desktop.
 
 ## Install
 
-Download the release zip, install RedHook v0.8 first, then run `Install.cmd` (the zip's README.txt has the details).
-It uses RDRVR's file names: install it in place of RDRVR, not beside it. Then put the models from the zip's `models`
-folder into the game's `update\game\fragments.rpf` with MagicRDR: [MODELS.md](MODELS.md).
+**Recommended:** [Reality Redemption](https://www.nexusmods.com/reddeadredemption/mods/219), which brings the
+[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) (no Red Dead Redemption Nexus page of its own).
+With the loader, the game reads edited archives from `update\game\` and its own files stay untouched. **The loader must
+be named `version.dll`**: `dinput8.dll` is John Unchained's VR file. Reality Redemption's installer writes the loader as
+`dinput8.dll`; rename it to `version.dll` and run John Unchained's `Install.cmd` again.
+
+**Three steps, all required:**
+
+1. Install [RedHook v0.8](https://www.nexusmods.com/reddeadredemption/mods/192) in the game folder, with
+   `[DirectXHook] Disabled=true` in its RedHook.ini.
+2. Download the release zip, unzip it and run `Install.cmd` (the zip's README.txt has the details). It uses RDRVR's file
+   names: install it in place of RDRVR, not beside it.
+3. **Put the models into the game with [MagicRDR](https://github.com/Foxxyyy/Magic-RDR/releases)**, into the
+   archive your set-up reads ([MODELS.md](MODELS.md) has both):
+   - **with the Ultimate ASI Loader:** `update\game\fragments.rpf` (copy `game\fragments.rpf` there first if it is not
+     there);
+   - **without it:** `game\fragments.rpf` itself, after a backup.
+
+   Open it in MagicRDR and replace each entry of the same name with the file from the zip's `models` folder (29 files). **This step is not optional:** without it the pocket watch shows a 1 m test cube and the
+   guns' parts, muzzles and hands sit for guns you do not have.
 
 ## Building
 

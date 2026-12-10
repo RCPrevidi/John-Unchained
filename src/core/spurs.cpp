@@ -13,14 +13,15 @@
 #include "core/audio.h"
 #include "core/config.h"
 #include "core/d3d_hooks.h"
+#include "core/fps_move.h"
 #include "core/log.h"
 
 namespace rdrvr::spurs {
 namespace {
 
 std::atomic<bool> g_on{true}, g_walk_on{true}, g_snap_on{true};
-std::atomic<float> g_walk_vol{0.30f}, g_run_vol{0.55f}, g_run_speed{4.0f}, g_crouch{0.6f}, g_kick_vol{0.7f}, g_tap_vol{0.8f};
-std::atomic<float> g_snap_vol{0.7f}, g_min_speed{0.6f}, g_rate0{0.95f}, g_rate_per{0.5f}, g_tap_gap{45.0f};
+std::atomic<float> g_walk_vol{0.045f}, g_run_vol{0.0825f}, g_run_speed{4.0f}, g_crouch{0.6f}, g_kick_vol{0.7f}, g_tap_vol{0.8f};
+std::atomic<float> g_snap_vol{0.7f}, g_min_speed{0.6f}, g_rate0{0.95f}, g_rate_per{0.5f}, g_tap_gap{45.0f}, g_sprint_rate{1.5f};
 std::atomic<uint64_t> g_steps{0}, g_kicks{0}, g_taps{0}, g_snaps{0};
 std::atomic<float> g_speed_show{0.0f};
 
@@ -91,7 +92,10 @@ void frame() {
         g_phase = 0.5f;
         return;
     }
-    const float rate = std::clamp(g_rate0.load(std::memory_order_relaxed) + g_rate_per.load(std::memory_order_relaxed) * g_speed, 1.4f, 3.2f);
+    const float base = g_rate0.load(std::memory_order_relaxed) + g_rate_per.load(std::memory_order_relaxed) * g_speed;
+    const bool sprint = fps_move::sprinting();
+    const float sr = sprint ? g_sprint_rate.load(std::memory_order_relaxed) : 1.0f;
+    const float rate = std::clamp(base * sr, 1.4f, 3.2f * sr);
     g_phase += rate * static_cast<float>(dt);
     if (g_phase >= 1.0f) {
         g_phase -= std::floor(g_phase);
@@ -125,8 +129,9 @@ void init() {
     g_on = config::get_bool("Spurs", "Enabled", true);
     g_walk_on = config::get_bool("Spurs", "Walk", true);
     g_snap_on = config::get_bool("Spurs", "ReinsSnap", true);
-    g_walk_vol = std::clamp(config::get_float("Spurs", "WalkVolume", 0.30f), 0.0f, 1.0f);
-    g_run_vol = std::clamp(config::get_float("Spurs", "RunVolume", 0.55f), 0.0f, 1.0f);
+    g_walk_vol = std::clamp(config::get_float("Spurs", "WalkVolume", 0.045f), 0.0f, 1.0f);
+    g_run_vol = std::clamp(config::get_float("Spurs", "RunVolume", 0.0825f), 0.0f, 1.0f);
+    g_sprint_rate = std::clamp(config::get_float("Spurs", "SprintRate", 1.5f), 1.0f, 2.5f);
     g_run_speed = std::clamp(config::get_float("Spurs", "RunSpeed", 4.0f), 1.5f, 10.0f);
     g_crouch = std::clamp(config::get_float("Spurs", "CrouchScale", 0.6f), 0.0f, 1.0f);
     g_kick_vol = std::clamp(config::get_float("Spurs", "KickVolume", 0.7f), 0.0f, 1.0f);
@@ -139,11 +144,11 @@ void init() {
     audio::set_var_enabled(audio::Var::Spur, g_on.load());
     audio::set_var_enabled(audio::Var::Reins, g_snap_on.load());
     d3d::add_frame_end_listener([](uint64_t) { frame(); });
-    log::info("[spurs] %s (walking %s %.2f-%.2f, from %.1f m/s, %.2f + %.2f steps/s per m/s; kicks %.2f; spur taps %.2f, the heels %.0f ms "
-              "apart); the reins' snap %s %.2f",
+    log::info("[spurs] %s (walking %s %.2f-%.2f, from %.1f m/s, %.2f + %.2f steps/s per m/s, A's sprint x%.2f; kicks %.2f; spur taps %.2f, "
+              "the heels %.0f ms apart); the reins' snap %s %.2f",
               g_on.load() ? "on" : "off", g_walk_on.load() ? "on" : "off", g_walk_vol.load(), g_run_vol.load(), g_min_speed.load(),
-              g_rate0.load(), g_rate_per.load(), g_kick_vol.load(), g_tap_vol.load(), g_tap_gap.load(), g_snap_on.load() ? "on" : "off",
-              g_snap_vol.load());
+              g_rate0.load(), g_rate_per.load(), g_sprint_rate.load(), g_kick_vol.load(), g_tap_vol.load(), g_tap_gap.load(),
+              g_snap_on.load() ? "on" : "off", g_snap_vol.load());
 }
 
 std::string command(const std::string& line) {

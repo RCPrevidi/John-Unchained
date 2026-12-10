@@ -1070,9 +1070,11 @@ const GunModel kPythonModel = {6, 6, 0, 0, 4,
                                 {2, 2, kDrvIndex, kOwn, -60.0f, {0.0f, 0.0412f, 0.0f}, {}, {}},
                                 {4, 2, kDrvOpen, kOwn, 80.0f, {-0.00395f, 0.0145f, -0.0478f}, {}, {}},
                                 {3, 0, kDrvHammer, kRef, 40.0f, {0.0f, 0.0300f, 0.0230f}, {}, {}}}};
+const GunModel kBeckerModel = {18, 5, 0, 0, 1, {{2, 2, kDrvIndex, kRef, -72.0f, {0.0f, 0.05197f, -0.0577f}, {}, {}}}};
 const GunModel* gun_model(int weapon, int count = -1) {
     if (weapon == 13 && (count < 0 || count == kEnfieldModel.count) && actions::enfield_model()) return &kEnfieldModel;
     if (weapon == 6 && (count < 0 || count == kPythonModel.count) && actions::python_model()) return &kPythonModel;
+    if (weapon == 18 && (count < 0 || count == kBeckerModel.count) && actions::becker_model()) return &kBeckerModel;
     for (const GunModel& g : kGunModels)
         if (g.weapon == weapon && (count < 0 || g.count == count)) return &g;
     return nullptr;
@@ -4575,6 +4577,8 @@ bool eye_like_viewport(uintptr_t vp, void* scene) {
 }
 std::atomic<bool> g_pshadow_cut{true};
 std::atomic<uint64_t> g_pshadow_cut_n{0};
+std::atomic<uint64_t> g_pshadow_cut_late_n{0}, g_pshadow_miss_n{0};
+std::atomic<double> g_pshadow_miss_log_ms{-1e12};
 std::atomic<bool> g_game_body_shots{true};
 bool player_centred_light_here() {
     if ((t_draw_pass & 7) != 0 || !g_pshadow_cut.load(std::memory_order_relaxed)) return false;
@@ -4591,12 +4595,56 @@ bool player_centred_light_here() {
     } cm{};
     float p[3];
     if (!rd(vp + 0x140, &cm) || !fps_move::player_place(p)) return false;
-    const float dx = cm.v[12] - p[0], dy = cm.v[13] - p[1], dz = cm.v[14] - p[2];
-    t_on = std::isfinite(dx + dy + dz) && dx * dx + dz * dz < 0.35f * 0.35f && dy > 0.4f && dy < 1.6f;
+    constexpr int kPlaceHist = 8;
+    thread_local float t_hist[kPlaceHist][3] = {};
+    thread_local int t_hist_n = 0, t_hist_at = 0;
+    thread_local uint64_t t_hist_frame = ~0ull;
+    if (g_body_frame != t_hist_frame) {
+        t_hist_frame = g_body_frame;
+        std::memcpy(t_hist[t_hist_at], p, sizeof(p));
+        t_hist_at = (t_hist_at + 1) % kPlaceHist;
+        if (t_hist_n < kPlaceHist) ++t_hist_n;
+    }
+    float best_h2 = 1e30f, best_dy = 0.0f;
+    int best_age = -1;
+    bool fits = false;
+    for (int i = 0; i < t_hist_n && !fits; ++i) {
+        const float* q = t_hist[(t_hist_at - 1 - i + 2 * kPlaceHist) % kPlaceHist];
+        const float hx = cm.v[12] - q[0], hz = cm.v[14] - q[2], hy = cm.v[13] - q[1];
+        const float h2 = hx * hx + hz * hz;
+        if (!std::isfinite(h2 + hy)) continue;
+        fits = h2 < 0.35f * 0.35f && hy > 0.4f && hy < 1.6f;
+        if (fits || h2 < best_h2) best_h2 = h2, best_dy = hy, best_age = i;
+    }
+    t_on = fits;
     if (t_on && g_pshadow_cut_n.fetch_add(1, std::memory_order_relaxed) == 0)
-        log::info("[body] the game's player-centred light view (vp %llx, its camera %.2f m beside John's feet, %.2f m up): John left out of it "
-                  "(the see-through John)",
-                  static_cast<unsigned long long>(vp & 0xffffff), std::sqrt(dx * dx + dz * dz), dy);
+        log::info("[body] the game's player-centred light view (vp %llx, its camera %.2f m beside John's feet, %.2f m up, %d frame(s) back): "
+                  "John left out of it (the see-through John)",
+                  static_cast<unsigned long long>(vp & 0xffffff), std::sqrt(best_h2), best_dy, best_age);
+    if (t_on && best_age > 0 && g_pshadow_cut_late_n.fetch_add(1, std::memory_order_relaxed) == 0)
+        log::info("[body] the player-centred light view matched John's place %d frame(s) back (%.2f m beside, %.2f m up): cut; the current "
+                  "place alone would have missed it",
+                  best_age, std::sqrt(best_h2), best_dy);
+    if (!t_on && best_age >= 0 && best_h2 < 1.5f * 1.5f && best_dy > -0.3f && best_dy < 2.5f) {
+        const uint64_t k = g_pshadow_miss_n.fetch_add(1, std::memory_order_relaxed);
+        const double now = log::now_ms();
+        if (k < 6 || now - g_pshadow_miss_log_ms.load(std::memory_order_relaxed) > 20000.0) {
+            g_pshadow_miss_log_ms.store(now, std::memory_order_relaxed);
+            float speed = 0.0f;
+            if (t_hist_n >= 2) {
+                const float* a = t_hist[(t_hist_at - 1 + kPlaceHist) % kPlaceHist];
+                const float* b = t_hist[(t_hist_at - 2 + kPlaceHist) % kPlaceHist];
+                speed = std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[2] - b[2]) * (a[2] - b[2]));
+            }
+            RdrvrActorState st{};
+            const uint32_t fl = api::actor_state(&st) ? st.flags : 0u;
+            log::info("[body] a pass-0 view near John NOT cut (miss %llu, vp %llx): its camera %.2f m beside his feet, %.2f m up (%d frame(s) "
+                      "back), back (%.2f %.2f %.2f); he moves %.3f m a frame; crouch %d cover %d riding %d driving %d",
+                      static_cast<unsigned long long>(k + 1), static_cast<unsigned long long>(vp & 0xffffff), std::sqrt(best_h2), best_dy,
+                      best_age, cm.v[8], cm.v[9], cm.v[10], speed, (fl & RDRVR_ACTOR_CROUCHING) ? 1 : 0, (fl & RDRVR_ACTOR_IN_COVER) ? 1 : 0,
+                      (fl & RDRVR_ACTOR_MOUNTED) ? 1 : 0, (fl & RDRVR_ACTOR_DRIVING) ? 1 : 0);
+        }
+    }
     return t_on;
 }
 bool light_view_here() {  // pass 0 in a viewport not the scene's: a light's (the sun's cascades)
@@ -16494,7 +16542,7 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                         if (g_frame.kick_any && kick_r >= 0)  // ("skel recoil trace": as drawn, after both)
                             kick_note(kick_r, kick_side, sm, count, rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x10),
                                       rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x20), rec_matrix ? rc : nullptr);
-                        if (hi >= 0 && count == 6 && (t_draw_pass & 7) != 0)
+                        if (hi >= 0 && (count == 6 || count == 5) && (t_draw_pass & 7) != 0)
                             round_draw::note_cylinder(sm, count, rec_matrix ? rc : nullptr, rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x10));
                         if (count == 5 && (t_draw_pass & 7) != 0 && (hi >= 0 || (si >= 0 && g_frame.carry_j >= 0)))
                             round_draw::note_bolt(sm, count, rec_matrix ? rc : nullptr, rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x10), hi < 0);
@@ -17536,6 +17584,7 @@ bool gun_part_point(int weapon, int driver, float out[3]) {
     };
     if (weapon == 13 && actions::enfield_model()) return scan(kEnfieldModel);
     if (weapon == 6 && actions::python_model()) return scan(kPythonModel);
+    if (weapon == 18 && actions::becker_model()) return scan(kBeckerModel);
     for (const GunModel& m : kGunModels) {
         if (m.weapon != weapon) continue;
         if (scan(m)) return true;

@@ -98,6 +98,8 @@ bool bolt_round(bool carried, float* rise);
 float bolt_cock();
 bool enfield_model();
 bool python_model();
+bool becker_model();
+bool becker_drum(float* turn);
 bool part_hand_snap();
 void set_part_hand_snap(bool on);
 // [Reload] HeldClick (on; round 13 item 13): a pull held back (the gun open or its action not worked) also plays the

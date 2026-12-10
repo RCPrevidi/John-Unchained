@@ -77,6 +77,7 @@
 #include "core/reins.h"
 #include "core/world_coll.h"
 #include "core/fps_move.h"
+#include "core/traversal.h"
 #include "core/xr.h"
 #include "core/zone_rings.h"
 #include "core/round_draw.h"
@@ -242,6 +243,7 @@ DWORD WINAPI bootstrap_thread(void*) {
         render_settings::install();
         bgfocus::install();  // [Debug] BackgroundFocus (test only: the bench's no-focus cycles)
         fps_move::install();
+        traversal::install();
         climb::init();
         npc_grab::init();
         reins::init();

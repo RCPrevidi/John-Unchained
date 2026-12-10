@@ -1,0 +1,15 @@
+# John Unchained's game text. One edit per line, 4 columns separated by TABs:
+# table in strings_d11generic.rpf	language block (0 = English)	key	new text
+# The same key can sit in several tables (global_win32 holds most of them): change it in each one.
+strings/items_and_weapons_win32.strtbl	0	SEMI_SG_DES	The weapon was designed in 1899 by Deutsche Jagdwaffen-Gesellschaft, but was not actually produced until 1910 by Römerwerke based in Suhl. Only about 100 examples were produced; this is agreed upon by most sources.
+strings/items_and_weapons_win32.strtbl	0	EVANS	Winchester 94
+strings/items_and_weapons_win32.strtbl	0	EVANS_RAD	Winchester 94
+strings/items_and_weapons_win32.strtbl	0	base_repeater_REPEATER_Evans	Winchester 94
+strings/items_and_weapons_win32.strtbl	0	EVANS_DES	Lever-action rifle designed by John Browning in 1894. In 1895 it became the first rifle chambered for the new smokeless .30-30. This version uses a helix magazine patented by W.R. Evans.
+strings/global_win32.strtbl	0	SEMI_SG_DES	The weapon was designed in 1899 by Deutsche Jagdwaffen-Gesellschaft, but was not actually produced until 1910 by Römerwerke based in Suhl. Only about 100 examples were produced; this is agreed upon by most sources.
+strings/global_win32.strtbl	0	EVANS	Winchester 94
+strings/global_win32.strtbl	0	EVANS_RAD	Winchester 94
+strings/global_win32.strtbl	0	base_repeater_REPEATER_Evans	Winchester 94
+strings/global_win32.strtbl	0	EVANS_DES	Lever-action rifle designed by John Browning in 1894. In 1895 it became the first rifle chambered for the new smokeless .30-30. This version uses a helix magazine patented by W.R. Evans.
+strings/global_win32.strtbl	0	StartScreen_PressStart	John Unchained  -  Press {@PRESS_START.PRESS_START}
+strings/interface_win32.strtbl	0	StartScreen_PressStart	John Unchained  -  Press {@PRESS_START.PRESS_START}

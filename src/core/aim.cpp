@@ -431,6 +431,7 @@ void fit_muzzle(uintptr_t W) {
         if (s_done[k] == info) return;
     static const NewMuzzle kEnfieldMuzzle = {13, {0.0f, 0.06259f, -0.74432f}};
     static const NewMuzzle kPythonMuzzle = {6, {0.0f, 0.05315f, -0.18853f}};
+    static const NewMuzzle kBeckerMuzzle = {18, {0.0f, 0.07513f, -0.74845f}};
     if (st.weapon == 6 && actions::python_model()) {
         float was[3] = {};
         if (!raw(info + 0x310, was, sizeof(was))) return;
@@ -446,7 +447,9 @@ void fit_muzzle(uintptr_t W) {
         return;
     }
     for (const NewMuzzle& m0 : kNewMuzzle) {
-        const NewMuzzle& m = m0.weapon == 13 && actions::enfield_model() ? kEnfieldMuzzle : m0;
+        const NewMuzzle& m = m0.weapon == 13 && actions::enfield_model() ? kEnfieldMuzzle
+                           : m0.weapon == 18 && actions::becker_model()  ? kBeckerMuzzle
+                                                                         : m0;
         if (m.weapon != st.weapon) continue;
         float was[3] = {};
         if (!raw(info + 0x310, was, sizeof(was))) return;

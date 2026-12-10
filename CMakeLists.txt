@@ -88,6 +88,7 @@ add_library(rdrvr_core SHARED
     src/core/scope.cpp
     src/core/move_probe.cpp
     src/core/fps_move.cpp
+    src/core/traversal.cpp
     src/core/climb.cpp
     src/core/kit/john_hand.cpp
     src/core/kit/john_contact.cpp

@@ -60,6 +60,10 @@ std::atomic<bool> g_ride_cock{true};
 std::atomic<bool> g_breech_parts{false};
 // [Reload] SemiAutoParts (off; run 6 item 9h): the Semi-Auto Shotgun's bolt racked by the off hand after a load from empty
 std::atomic<bool> g_semi_parts{false};
+std::atomic<bool> g_becker_model{false};
+bool semi_parts_on() {
+    return g_semi_parts.load(std::memory_order_relaxed) && !g_becker_model.load(std::memory_order_relaxed);
+}
 float g_break_deg = kBreakOpenDeg;  // the barrels' opening (the game's reload: 31 held, 33.5 at the swing's end; round 13: 45)
 float g_barrel_r = 0.15f;          // [Reload] BarrelGripRadius: the off hand within this of the open barrels takes them
 const float kHingeAlong = 0.10f;   // the hinge from the gun hand's wrist: along the barrel, up (m; the loading point's)
@@ -94,7 +98,7 @@ const char* kind_name(Kind k) {
 }
 bool kind_on(Kind k) {
     return (k == kRevolver || k == kTopBreak) ? g_revolver.load() : k == kBolt ? g_bolt.load() : k == kLever ? g_lever.load() : k == kPump ? g_pump.load()
-         : k == kBreak ? g_break.load() : (k == kBreech || k == kMuzzle) ? g_breech_parts.load() : k == kSemi ? g_semi_parts.load()
+         : k == kBreak ? g_break.load() : (k == kBreech || k == kMuzzle) ? g_breech_parts.load() : k == kSemi ? semi_parts_on()
          : (k == kPistol || k == kMauser) ? g_mags.load() || g_slides.load() : false;
 }
 bool opens(Kind k) { return k == kRevolver || k == kTopBreak || k == kBreak; }  // opened by the stick, loaded only open
@@ -688,7 +692,7 @@ const GunSounds* gun_sounds(int weapon) {  // the gun's sounds while its switch 
                         : g.gate == kGatePumpParts    ? g_pump_parts.load(std::memory_order_relaxed)
                         : g.gate == kGateBoltParts    ? g_bolt_parts.load(std::memory_order_relaxed)
                         : g.gate == kGateBreechParts  ? g_breech_parts.load(std::memory_order_relaxed)
-                        : g.gate == kGateSemiParts    ? g_semi_parts.load(std::memory_order_relaxed)
+                        : g.gate == kGateSemiParts    ? semi_parts_on()
                                                       : g_open_cyl.load(std::memory_order_relaxed);
         return on ? &g : nullptr;
     }
@@ -717,6 +721,12 @@ constexpr int kEnfieldW = 13;
 std::atomic<bool> g_enfield_model{false};
 bool is_enfield(int w) { return w == kEnfieldW && g_enfield_model.load(std::memory_order_relaxed); }
 std::atomic<bool> g_python_model{false};
+constexpr float kBeckerRate = 9.0f, kBeckerTrough = -13.0f / 72.0f;
+int g_becker_turns = 0;
+float g_becker_last_clip = -1.0f, g_becker_cur = 0.0f;
+double g_becker_ms = 0.0;
+std::atomic<float> g_becker_drawn{0.0f};
+std::atomic<bool> g_becker_in{false};
 struct BoltGeo {
     float rise = kBoltRise, stroke = kBoltStroke;
 };
@@ -2638,6 +2648,9 @@ void frame() {
         if (g_gc_active && (g_gc.needs || g_gc.open || g_gc.breech_open || g_gc.lever_open || g_gc.semi_back) &&
             (dual::carry_returning() || now - g_gc_ret_ms < 2000.0))
             g_blocked = true;  // (as the bolt's: the take-back's pull held from the draw's first frame)
+        g_becker_last_clip = -1.0f;
+        g_becker_ms = 0.0;
+        g_becker_in.store(false, std::memory_order_relaxed);
         return;
     }
     if (w != g_weapon) reset_gun(w, st.clip);
@@ -2790,10 +2803,49 @@ void frame() {
     if (st.clip < 0.5f) g_was_empty = true;
     if (g_was_empty && st.clip >= 0.5f) {  // loaded from empty: a bolt, lever or pump gun (or the semi-auto) chambers first
         g_was_empty = false;
-        if ((k == kBolt || k == kLever || k == kPump || k == kSemi) && g_chamber_load.load(std::memory_order_relaxed)) {
+        if ((k == kBolt || k == kLever || k == kPump || (k == kSemi && !g_becker_model.load(std::memory_order_relaxed))) &&
+            g_chamber_load.load(std::memory_order_relaxed)) {
             g_needs = true;
             log::info("[actions] %s (%d): loaded from empty, the action needs working", kind_name(k), w);
         }
+    }
+    if (w == 18 && g_becker_model.load(std::memory_order_relaxed)) {
+        static int s_logs = 0;
+        const bool first = g_becker_last_clip < 0.0f;
+        if (first) {
+            if (s_logs++ < 20)
+                log::info("[actions] the Becker (18) in hand: the game's clip %.0f/%.0f, its drum 5 chambers (turned %d)", st.clip, st.clip_max,
+                          g_becker_turns);
+        } else {
+            const float dc = st.clip - g_becker_last_clip;
+            const int dn = static_cast<int>(std::lround(std::fabs(dc)));
+            if (dn > 0 && dn <= 10) {
+                g_becker_turns += dn;
+                if (s_logs++ < 20)
+                    log::info("[actions] the Becker (18): %d %s (clip %.0f/%.0f): its drum %d chamber(s) on", dn, dc < 0.0f ? "shot(s)" : "shell(s) in",
+                              st.clip, st.clip_max, dn);
+            }
+        }
+        g_becker_last_clip = st.clip;
+        const float want = static_cast<float>(g_becker_turns) + (reloading_by_hand_ms(now) ? kBeckerTrough : 0.0f);
+        const double dt = g_becker_ms > 0.0 ? std::min(0.1, (now - g_becker_ms) * 0.001) : 0.0;
+        g_becker_ms = now;
+        if (first) {
+            g_becker_cur = want;
+        } else {
+            const float step = kBeckerRate * static_cast<float>(dt);
+            g_becker_cur = std::fabs(want - g_becker_cur) <= step ? want : g_becker_cur + (want > g_becker_cur ? step : -step);
+        }
+        if (g_becker_turns >= 5 && g_becker_cur >= 5.0f) {
+            g_becker_turns -= 5;
+            g_becker_cur -= 5.0f;
+        }
+        g_becker_drawn.store(g_becker_cur, std::memory_order_relaxed);
+        g_becker_in.store(true, std::memory_order_relaxed);
+    } else {
+        g_becker_last_clip = -1.0f;
+        g_becker_ms = 0.0;
+        g_becker_in.store(false, std::memory_order_relaxed);
     }
     g_last_clip = st.clip;
     g_last_clip_max = st.clip_max;
@@ -3523,8 +3575,7 @@ void frame() {
     }
     // (the muzzle-loader's fire clip stopped as the breeches': parts_weapon reads this)
     g_breech_weapon.store(brz || k == kMuzzle ? w : -1, std::memory_order_relaxed);
-    // [Reload] SemiAutoParts: the bolt racked by the off hand
-    const bool sparts = k == kSemi;
+    const bool sparts = k == kSemi && !g_becker_model.load(std::memory_order_relaxed);
     float sdrawn = sparts ? g_semi_amt.load(std::memory_order_relaxed) : 0.0f;
     g_semi_want[0] = g_semi_want[1] = false;
     bool chamber = false;
@@ -4301,6 +4352,10 @@ void init() {
         g_python_model = config::get_bool("Reload", "PythonModel", false);
         log::info("[actions] Double-action (6): PythonModel %d (the Colt Python's rows, spur, muzzle, chambers and .357 rounds)",
                   g_python_model.load() ? 1 : 0);
+        g_becker_model = config::get_bool("Reload", "BeckerModel", false);
+        log::info("[actions] Semi-Auto Shotgun (18): BeckerModel %d (the Becker revolving shotgun's muzzle, 5-chamber drum and shells; "
+                  "no bolt to rack)",
+                  g_becker_model.load() ? 1 : 0);
         g_bcock_on = config::get_bool("Reload", "BoltCock", true);
         g_bcock_drop_ms = lim(config::get_float("Reload", "BoltCockDropMs", 35.0f), 0.0f, 500.0f);
         g_bcock_travel = lim(config::get_float("Reload", "BoltCockTravel", kEnfieldCock), 0.0f, 0.2f);
@@ -5013,7 +5068,7 @@ int hint(float pos[3]) {
         }
         return 0;
     }
-    if (kind_of(g_weapon) == kSemi && g_semi_parts.load(std::memory_order_relaxed)) {  // SemiAutoParts: its handle to rack
+    if (kind_of(g_weapon) == kSemi && semi_parts_on()) {  // SemiAutoParts: its handle to rack
         if (!g_needs) return 0;
         if (pos) std::memcpy(pos, g_semi_zone, sizeof(g_semi_zone));
         return 2;
@@ -5142,8 +5197,13 @@ unsigned gun_drivers(int* weapon, float* d) {
         mask |= 1u << kDrvBreech | 1u << kDrvHammer;
         *weapon = rw;
     }
+    if (float bd = 0.0f; becker_drum(&bd)) {
+        d[kDrvIndex] = bd;
+        mask |= 1u << kDrvIndex;
+        *weapon = 18;
+    }
     const int sw = g_semi_weapon.load(std::memory_order_relaxed);
-    if (g_semi_parts.load(std::memory_order_relaxed) && sw >= 0) {  // its bolt: the bolt slide's driver
+    if (semi_parts_on() && sw >= 0) {  // its bolt: the bolt slide's driver
         d[kDrvBoltSlide] = g_semi_amt.load(std::memory_order_relaxed);
         mask |= 1u << kDrvBoltSlide;
         *weapon = sw;
@@ -5167,7 +5227,7 @@ unsigned gun_drivers(int* weapon, float* d) {
     }
     return mask;
 }
-bool semi_auto_parts() { return g_semi_parts.load(std::memory_order_relaxed); }
+bool semi_auto_parts() { return semi_parts_on(); }
 void set_semi_auto_parts(bool on) {
     if (g_semi_parts.exchange(on) != on) log::info("[actions] the semi-auto shotgun racked by hand, drawn: %s", on ? "on" : "off");
     config::set("Reload", "SemiAutoParts", on ? "1" : "0");
@@ -5461,6 +5521,12 @@ bool bolt_round(bool carried, float* rise) {
 float bolt_cock() { return g_bcock.load(std::memory_order_relaxed); }
 bool enfield_model() { return g_enfield_model.load(std::memory_order_relaxed); }
 bool python_model() { return g_python_model.load(std::memory_order_relaxed); }
+bool becker_model() { return g_becker_model.load(std::memory_order_relaxed); }
+bool becker_drum(float* turn) {
+    if (!g_becker_model.load(std::memory_order_relaxed) || !g_becker_in.load(std::memory_order_relaxed)) return false;
+    *turn = g_becker_drawn.load(std::memory_order_relaxed);
+    return true;
+}
 bool pump_parts() { return g_pump_parts.load(std::memory_order_relaxed); }
 void set_pump_parts(bool on) {
     if (g_pump_parts.exchange(on) != on) log::info("[actions] the pump worked by hand, drawn: %s", on ? "on" : "off");
@@ -5620,7 +5686,7 @@ int parts_weapon() {
         const int w = g_breech_weapon.load(std::memory_order_relaxed);
         if (w >= 0) return w;
     }
-    if (g_semi_parts.load(std::memory_order_relaxed)) {
+    if (semi_parts_on()) {
         const int w = g_semi_weapon.load(std::memory_order_relaxed);
         if (w >= 0) return w;
     }
