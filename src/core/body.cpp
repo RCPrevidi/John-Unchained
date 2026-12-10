@@ -996,7 +996,7 @@ const GunModel kGunModels[] = {
     {11, 6, 0, kStopFireClip | kSteady, 3,
      {{2, 0, kDrvLever, kRef, 50.8f, {0.0f, 0.03750f, -0.04740f}, {}, {0.0f, 0.0112f, 0.0029f}},
       {3, 0, kDrvLever, kRef, 0.0f, {}, {0.0f, 0.0f, 0.0544f}, {}},
-      {5, 0, kDrvHammer, kRef, 36.9f, {0.0f, 0.03076f, -0.06668f}, {}, {}}}},
+      {5, 0, kDrvHammer, kRef, 106.0f, {0.0f, 0.0500f, 0.0180f}, {}, {}}}},
     {0, 6, 0, kStopFireClip | kSteady, 2,
      {{5, 0, kDrvLever, kRef, 35.0f, {0.0f, 0.01905f, -0.02366f}, {}, {}}, {3, 0, kDrvHammer, kRef, 38.3f, {0.0f, 0.03263f, 0.02326f}, {}, {}}}},
     // run 6 item 9e: [Reload] PumpParts: the Pump-action's fore-end (2, "sliding") 82.3 mm back at the rear stop (its own

@@ -79,3 +79,14 @@ Changes to every model: resized to the real gun, fitted to the game's grip and p
 textures rebaked. Licences: CC BY 4.0 https://creativecommons.org/licenses/by/4.0/, CC BY-SA 4.0
 https://creativecommons.org/licenses/by-sa/4.0/, CC BY-NC 4.0 https://creativecommons.org/licenses/by-nc/4.0/.
 Models by Nishirasu, 2026.
+
+## Model data inside the mod's code
+
+Two loading gates are drawn by the mod itself, so their meshes are in the source and the dll, not in `models\`:
+
+| Source file | What | From (licence) |
+|---|---|---|
+| `src/core/kit/winchester_gate.inc` | the Winchester repeater's loading gate | "Winchester repeater" by Foxx Assets (CC BY 4.0), above |
+| `src/core/kit/evans_w94_gate.inc` | the Winchester 94's (Evans entry) loading gate | "Winchester 94" by richardsaffrie (CC BY 4.0), above |
+
+Changes: the gate cut from the model, put in the gun's frame, and hinged.

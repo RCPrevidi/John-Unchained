@@ -5157,6 +5157,7 @@ unsigned gun_drivers(int* weapon, float* d) {
     int lw = -1;
     float lv = 0.0f, hm = 0.0f;
     if (lever_drawn(&lw, &lv, &hm)) {
+        if (lw == 11) hm = std::fmax(hm * (58.0f / 106.0f), lv);
         d[kDrvLever] = lv;
         d[kDrvHammer] = hm;
         mask |= 1u << kDrvLever | 1u << kDrvHammer;

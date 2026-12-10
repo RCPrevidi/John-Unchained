@@ -859,15 +859,17 @@ void build_mags() {
 }
 
 #include "core/kit/winchester_gate.inc"
-Model g_gate;
-void build_gate() {
+#include "core/kit/evans_w94_gate.inc"
+Model g_gate, g_gate_ev;
+template <size_t NV, size_t NT>
+void build_gate_mesh(const float (&V)[NV][3], const uint16_t (&T)[NT][3], Model& g) {
     const Rect& r = g_mrect[3];
     const float k = kMagMat[3].tpm, W = static_cast<float>(kAtlasW), H = static_cast<float>(g_atlas_h);
-    g_gate.base = static_cast<int32_t>(g_mesh.size());
-    g_gate.first = static_cast<uint32_t>(g_idx.size());
-    g_gate.indexed = true;
-    for (const auto& t : kGateT) {
-        const float *a = kGateV[t[0]], *b = kGateV[t[1]], *c = kGateV[t[2]];
+    g.base = static_cast<int32_t>(g_mesh.size());
+    g.first = static_cast<uint32_t>(g_idx.size());
+    g.indexed = true;
+    for (const auto& t : T) {
+        const float *a = V[t[0]], *b = V[t[1]], *c = V[t[2]];
         float n[3] = {(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]),
                       (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])};
         const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
@@ -877,11 +879,15 @@ void build_gate() {
             for (int i = 0; i < 3; ++i) x.p[i] = v[i] * 0.001f, x.n[i] = n[i] / l;
             x.uv[0] = (static_cast<float>(r.x) + std::clamp((v[2] + 80.0f) * k, 0.0f, static_cast<float>(r.w))) / W;
             x.uv[1] = (static_cast<float>(r.y) + std::clamp((v[1] - 40.0f + v[0] - 12.0f) * k, 0.0f, static_cast<float>(r.h))) / H;
-            g_idx.push_back(static_cast<uint16_t>(static_cast<int>(g_mesh.size()) - g_gate.base));
+            g_idx.push_back(static_cast<uint16_t>(static_cast<int>(g_mesh.size()) - g.base));
             g_mesh.push_back(x);
         }
     }
-    g_gate.count = static_cast<uint32_t>(g_idx.size()) - g_gate.first;
+    g.count = static_cast<uint32_t>(g_idx.size()) - g.first;
+}
+void build_gate() {
+    build_gate_mesh(kGateV, kGateT, g_gate);
+    build_gate_mesh(kGateEvV, kGateEvT, g_gate_ev);
 }
 
 // The vertex shader carries the model into the eye's view (L: rows of the model-to-view rotation, w the view-space
@@ -1298,8 +1304,22 @@ BoltPose g_bolt_pose[4];
 constexpr int kBoltBone = 2, kBoltRoot = 0;
 std::atomic<uint64_t> g_bolt_notes{0}, g_bolt_drawn{0};
 bool bolt_now() { return actions::bolt_round(false, nullptr) || actions::bolt_round(true, nullptr); }
-constexpr int kGateGun = 9, kGateBone = 1, kGateCyl = 100;
-constexpr float kGateHinge[3] = {0.0128f, 0.0515f, -0.07545f}, kGateOpen = -17.0f;
+constexpr int kGateBone = 1, kGateCyl = 100;
+struct Gate {
+    int weapon;
+    const Model* model;
+    float hinge[3], open_deg, port[3], dir[3];
+};
+const Gate kGateTab[] = {
+    {9, &g_gate, {0.0128f, 0.0515f, -0.07545f}, -17.0f, {0.0135f, 0.0515f, -0.0620f}, {-0.29237f, 0.0f, -0.95630f}},
+    {11, &g_gate_ev, {0.0105f, 0.0513f, -0.0849f}, -15.0f, {0.0113f, 0.0513f, -0.0540f}, {-0.25896f, -0.00800f, -0.96585f}},
+};
+constexpr int kGateN = static_cast<int>(sizeof(kGateTab) / sizeof(kGateTab[0]));
+const Gate* gate_of(int weapon) {
+    for (const Gate& g : kGateTab)
+        if (g.weapon == weapon) return &g;
+    return nullptr;
+}
 constexpr double kGateMs = 260.0;
 std::atomic<bool> g_gate_on{true};
 std::atomic<double> g_gate_t0{-1e9};
@@ -1307,7 +1327,7 @@ std::atomic<int> g_gate_n{0};
 std::atomic<float> g_gate_force{-1.0f};
 bool cyl_now() {
     const int w = g_cylw.load(std::memory_order_relaxed);
-    return ((g_cyl_on.load(std::memory_order_relaxed) && cyl_of(w)) || (g_gate_on.load(std::memory_order_relaxed) && w == kGateGun)) &&
+    return ((g_cyl_on.load(std::memory_order_relaxed) && cyl_of(w)) || (g_gate_on.load(std::memory_order_relaxed) && gate_of(w))) &&
            log::now_ms() - g_cylw_ms.load(std::memory_order_relaxed) < 250.0;
 }
 float gate_cycle() {
@@ -3057,7 +3077,7 @@ void note_pass(int eye, const float* cam, float l, float r, float u, float d) {
 }
 
 void gate_round(int weapon, int n) {
-    if (weapon != kGateGun || n < 1) return;
+    if (!gate_of(weapon) || n < 1) return;
     const double now = log::now_ms(), t = now - g_gate_t0.load(std::memory_order_relaxed);
     const int was = g_gate_n.load(std::memory_order_relaxed);
     if (t >= 0.0 && t < kGateMs * was) {
@@ -3089,11 +3109,11 @@ void note_cylinder(const float* sm, int count, const float* rec, const float* of
             }
         }
     };
-    if (gun == kGateGun) {
+    if (const Gate* gt = gate_of(gun)) {
         if (count != 6) return;
         CylPose p;
         p.frame = state::presents.load(std::memory_order_relaxed);
-        p.cyl = kGateCyl;
+        p.cyl = kGateCyl + static_cast<int>(gt - kGateTab);
         world(sm + kGateBone * 12, &p);
         g_cyl_notes.fetch_add(1, std::memory_order_relaxed);
         std::lock_guard lock(g_cyl_mutex);
@@ -3794,7 +3814,8 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         else if (!want_bolt) g_cyl_miss.fetch_add(1, std::memory_order_relaxed);
         if (want_bolt && g_bolt_pose[use & 3].frame == use) bpose = g_bolt_pose[use & 3];
     }
-    const bool gate_ok = cyl.cyl == kGateCyl, cyl_ok = !gate_ok && cyl.cyl >= 0 && cyl.cyl < kCylCount && cyl.mask;
+    const bool gate_ok = cyl.cyl >= kGateCyl && cyl.cyl < kGateCyl + kGateN, cyl_ok = !gate_ok && cyl.cyl >= 0 && cyl.cyl < kCylCount && cyl.mask;
+    const Gate& gt = kGateTab[gate_ok ? cyl.cyl - kGateCyl : 0];
     const bool bolt_ok = want_bolt && bpose.frame == use;
     if (!round_ok && !want_row && !want_show && nm == 0 && !cyl_ok && !gate_ok && !bolt_ok && !watch_ok) return;
     const int meas_mi = held_mi >= 0 ? held_mi : show_mi;  // (the seen and all counts' subject)
@@ -3936,7 +3957,7 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
     if (gate_ok) {
         subj[kSubCyl].on = true;
         for (int k = 0; k < 3; ++k)
-            subj[kSubCyl].c[k] = static_cast<float>(cyl.o[k] + cyl.R[k * 3] * kGateHinge[0] + cyl.R[k * 3 + 1] * kGateHinge[1] + cyl.R[k * 3 + 2] * (kGateHinge[2] + 0.008f));
+            subj[kSubCyl].c[k] = static_cast<float>(cyl.o[k] + cyl.R[k * 3] * gt.hinge[0] + cyl.R[k * 3 + 1] * gt.hinge[1] + cyl.R[k * 3 + 2] * (gt.hinge[2] + 0.008f));
         subj[kSubCyl].r = 0.015f;
     }
     if (bolt_ok && !cyl_ok && !gate_ok) {
@@ -4230,36 +4251,38 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
             k.scale[2] = bright * (1.0f - fade);
             k.scale[3] = g_cyl_bias.load(std::memory_order_relaxed);
             const float cy = gate_cycle(), in = cy < 0.0f ? 0.0f : smooth(0.0f, 0.2f, cy) * (1.0f - smooth(0.78f, 0.95f, cy));
-            const float th = in * kGateOpen * 0.0174532925f, gc = std::cos(th), gs = std::sin(th);
+            const float th = in * gt.open_deg * 0.0174532925f, gc = std::cos(th), gs = std::sin(th);
+            const float* hg = gt.hinge;
             float gx[3], gy[3], gz[3], gp[3];
             for (int q = 0; q < 3; ++q) {
                 const float *m = cyl.R + q * 3;
                 gx[q] = m[0] * gc - m[2] * gs;
                 gy[q] = m[1];
                 gz[q] = m[0] * gs + m[2] * gc;
-                gp[q] = static_cast<float>(cyl.o[q] + m[0] * kGateHinge[0] + m[1] * kGateHinge[1] + m[2] * kGateHinge[2]) -
-                        (gx[q] * kGateHinge[0] + gy[q] * kGateHinge[1] + gz[q] * kGateHinge[2]);
+                gp[q] = static_cast<float>(cyl.o[q] + m[0] * hg[0] + m[1] * hg[1] + m[2] * hg[2]) - (gx[q] * hg[0] + gy[q] * hg[1] + gz[q] * hg[2]);
             }
             place(gx, gy, gz, gp, nullptr);
             crop(gp);
             cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
-            draw(g_gate);
+            draw(*gt.model);
             if (cy >= 0.08f && cy < 0.75f) {
-                const float s17 = std::sin(17.0f * 0.0174532925f), c17 = std::cos(17.0f * 0.0174532925f), go = smooth(0.08f, 0.70f, cy);
-                const float d[3] = {-s17, 0.0f, -c17}, rx[3] = {c17, 0.0f, -s17};
+                const float go = smooth(0.08f, 0.70f, cy);
+                const float* d = gt.dir;
+                const float dl = std::sqrt(d[0] * d[0] + d[2] * d[2]), rx[3] = {-d[2] / dl, 0.0f, d[0] / dl};
                 const float head = 0.012f + 0.0405f - go * 0.056f;
                 const float wide = 0.72f;
                 float ax[3], ay[3], az[3], rp[3];
                 for (int q = 0; q < 3; ++q) {
                     const float *m = cyl.R + q * 3;
-                    ay[q] = m[0] * d[0] + m[2] * d[2];
+                    ay[q] = m[0] * d[0] + m[1] * d[1] + m[2] * d[2];
                     ax[q] = (m[0] * rx[0] + m[2] * rx[2]) * wide;
                     az[q] = m[1] * wide;
-                    rp[q] = static_cast<float>(cyl.o[q] + m[0] * 0.0135f + m[1] * 0.0515f + m[2] * -0.0620f) - ay[q] * head;
+                    rp[q] = static_cast<float>(cyl.o[q] + m[0] * gt.port[0] + m[1] * gt.port[1] + m[2] * gt.port[2]) - ay[q] * head;
                 }
                 place(ax, ay, az, rp, nullptr);
                 cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
-                draw(g_kind[kK4440]);
+                const int rk = kind_of(gt.weapon);
+                draw(g_kind[rk >= 0 ? rk : kK4440]);
             }
             k.scale[2] = bright_was;
             k.scale[3] = bias_was;
@@ -4484,7 +4507,10 @@ std::string command(const std::string& line) {
                 if (c == "on" || c == "off") g_cyl_on = c == "on";
                 else if (c == "rounds" && (in >> c)) g_cyl_force = c == "auto" ? -1 : std::atoi(c.c_str());
                 else if (c == "gate" && (in >> c)) g_gate_force = c == "auto" ? -1.0f : std::clamp(static_cast<float>(std::atof(c.c_str())), 0.0f, 1.0f);
-                else if (c == "load" && (in >> c)) gate_round(kGateGun, std::atoi(c.c_str()));
+                else if (c == "load" && (in >> c)) {
+                    const int gw = g_cylw.load(std::memory_order_relaxed);
+                    gate_round(gate_of(gw) ? gw : 9, std::atoi(c.c_str()));
+                }
                 else if (c == "bias" && (in >> c)) g_cyl_bias = std::clamp(static_cast<float>(std::atof(c.c_str())), 0.0f, 0.02f);
                 else if (c == "light" && (in >> c)) g_cyl_light = std::clamp(static_cast<float>(std::atof(c.c_str())), 0.0f, 3.0f);
             }
