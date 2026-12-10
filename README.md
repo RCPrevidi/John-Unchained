@@ -1,8 +1,9 @@
 # John Unchained: Red Dead Redemption in VR, with John's whole body in your hands
 
 John Unchained is a fork of **[RDRVR](https://github.com/Disonomouss/RDRVR)** by Disonomouss, the native-stereo VR mod
-for the PC port of Red Dead Redemption. All of RDRVR is here; John Unchained adds a first-person body you play with your
-hands. Version 0.6, tested with a Meta Quest 3 on Virtual Desktop.
+for the PC port of Red Dead Redemption. All of RDRVR is here, including its first-person (VRIK) body and its holsters;
+John Unchained makes those work in play and adds the hands-on play below. Version 0.6, tested with a Meta Quest 3 on
+Virtual Desktop.
 
 > Unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. The pocket watch's
 > dial is made from your own game files when you install; the remodelled guns, knives and watch are our own models
@@ -23,7 +24,7 @@ hands. Version 0.6, tested with a Meta Quest 3 on Virtual Desktop.
 - Work the lever, the pump, the bolt and the revolver's cylinder yourself; take rounds into your palm and thumb them in.
 - Rounds drawn in the chambers, spent cases dropping as the action opens.
 - Spin a revolver on your trigger finger and catch it by the grip.
-- Holsters on your own belt and saddle scabbards, placed by hand; aiming a mounted gun.
+- RDRVR's holsters (on your belt and the saddle) made to work in play; aiming a mounted gun.
 
 **Riding**
 - Steer with the reins, raise the pace with a flick or A, brake with the trigger; road follow, wagons.

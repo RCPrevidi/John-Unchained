@@ -1,9 +1,9 @@
 John Unchained - Red Dead Redemption in VR, with John's whole body in your hands
 Version: @VERSION@
 
-John Unchained is built on RDRVR by Disonomouss (https://github.com/Disonomouss/RDRVR): its native stereo VR is all
-here, and John Unchained adds the first-person body and hands-on play (strikes and grabs, physical reloads, reins,
-holsters on your own belt, a pocket watch, sounds). It uses RDRVR's file names (RDRVR.ini, RDRVR.log, ...): install it
+John Unchained is built on RDRVR by Disonomouss (https://github.com/Disonomouss/RDRVR): its native stereo VR, its
+first-person (VRIK) body and its holsters are all here, and John Unchained makes them work in play and adds hands-on play
+(strikes and grabs, physical reloads, reins, a pocket watch, sounds). It uses RDRVR's file names (RDRVR.ini, RDRVR.log, ...): install it
 in place of RDRVR, not beside it.
 
 *** THREE STEPS, ALL REQUIRED: (1) RedHook, (2) Install.cmd, (3) the models into the game with MagicRDR. ***
