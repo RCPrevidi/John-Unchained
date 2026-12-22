@@ -48,6 +48,7 @@
 #include "core/playback.h"
 #include "core/gpu_timer.h"
 #include "core/knife_fight.h"
+#include "core/locate.h"
 #include "core/log.h"
 #include "core/render_settings.h"
 #include "core/prepass_arrays.h"
@@ -216,6 +217,7 @@ DWORD WINAPI bootstrap_thread(void*) {
     if (anchors::stand_down()) {
         log::error("[boot] STAND DOWN: no RDR.exe hooks will be installed this run (D3D12 instruments stay)");
     } else {
+        locate::install();
         render_res::install();  // another build: the render resolution, if the game has not read its size yet
         game_hooks::install();
         camera_lever::install();

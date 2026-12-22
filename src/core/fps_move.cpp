@@ -19,6 +19,7 @@
 #include "core/api.h"
 #include "core/config.h"
 #include "core/hooks.h"
+#include "core/locate.h"
 #include "core/log.h"
 #include "core/traversal.h"
 
@@ -38,7 +39,6 @@ bool rd(uintptr_t a, T* out) {
     return a && raw(a, out, sizeof(T));
 }
 
-constexpr uintptr_t kMoverUpdRva = 0x554f60;
 const uint8_t kMoverUpdHead[] = {0x48, 0x8b, 0xc4, 0x4c, 0x89, 0x48, 0x20, 0x4c, 0x89, 0x40, 0x18, 0x48, 0x89, 0x50, 0x10};
 using MoverUpd_t = uint64_t(__fastcall*)(uintptr_t, const float*, const float*, const float*, uint64_t, uint64_t, uint64_t, uint64_t);
 MoverUpd_t o_upd = nullptr;
@@ -125,7 +125,6 @@ void body_velocity(uintptr_t mover, const float* vx, const float* vy, const floa
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
 }
-constexpr uintptr_t kPhysLevelRva = 0x2AC3120, kPhysSimRva = 0x2AC3128;
 constexpr uintptr_t kInnerGroundIdx = 0x6d0, kInnerGroundGen = 0x6d2, kColliderVel = 0x120;
 constexpr float kPlatMin = 0.10f;
 std::atomic<bool> g_plat_on{true};
@@ -144,12 +143,12 @@ uint64_t s_calls = 0;
 double s_e_none = 0.0, s_e_carry = 0.0;
 int s_e_n = 0;
 bool platform_read(uintptr_t inner, float vp[3], uint16_t* idx_out) {
-    if (!anchors::is_v40()) return false;
+    if (!locate::rva(locate::What::PhysLevel)) return false;
     uint16_t idx = 0xffff, gen = 0, n = 0, g2 = 0;
     uintptr_t level = 0, objs = 0, gens = 0, cols = 0, col = 0;
     uint64_t e = 0;
     if (!rd(inner + kInnerGroundIdx, &idx) || idx == 0xffff || !rd(inner + kInnerGroundGen, &gen)) return false;
-    if (!rd(anchors::base() + kPhysLevelRva, &level) || !level || !rd(level + 0xa, &n) || idx >= n) return false;
+    if (!rd(locate::addr(locate::What::PhysLevel), &level) || !level || !rd(level + 0xa, &n) || idx >= n) return false;
     if (!rd(level + 0x60, &objs) || !objs || !rd(objs + idx * 0x30ull + 0x20, &e) || (e & 3) == 3 || (e & ~0xfull) == 0) return false;
     if (!rd(level + 0x68, &gens) || !gens || !rd(gens + idx * 2ull, &g2) || g2 != gen) return false;
     if (!rd(level + 0x78, &cols) || !cols || !rd(cols + idx * 8ull, &col) || !col) return false;
@@ -212,8 +211,8 @@ void platform_tick(bool plat, const float* vp, uint16_t idx, const float* pos, f
     if (t - s_plat_log_ms > 2000.0) {
         s_plat_log_ms = t;
         uintptr_t lvl = 0, sim = 0, lvl2 = 0;
-        rd(anchors::base() + kPhysLevelRva, &lvl);
-        if (rd(anchors::base() + kPhysSimRva, &sim) && sim) rd(sim + 8, &lvl2);
+        rd(locate::addr(locate::What::PhysLevel), &lvl);
+        if (rd(locate::addr(locate::What::PhysSim), &sim) && sim) rd(sim + 8, &lvl2);
         log::limited("fps.platform.state", 120,
                      "[fps] platform: index %u, its velocity %.2f %.2f %.2f m/s, its carry so far %.1f %.1f m, updates %llu, carry added %llu | the level "
                      "%s the simulator's",
@@ -833,9 +832,9 @@ uint32_t prompt_state(std::string* names = nullptr) {
         uint64_t v = 0, t = 0;
         if (g_w_prompt[i] >= 0 && api::watched(g_w_prompt[i], &v, &t) && api::script_ticks() <= t + 30 && (v & 0xff)) s |= 1u << i;
     }
-    if (anchors::present(anchors::Id::ScriptUseContexts)) {
+    if (locate::rva(locate::What::ScriptUseContexts)) {
         uintptr_t pool = 0;
-        if (rd(anchors::addr(anchors::Id::ScriptUseContexts), &pool) && pool) {
+        if (rd(locate::addr(locate::What::ScriptUseContexts), &pool) && pool) {
             for (int i = 0; i < 24; ++i) {
                 const uintptr_t e = pool + 0x2d8 + static_cast<uintptr_t>(i) * 0xf0;
                 uint8_t f = 0;
@@ -939,7 +938,7 @@ void install() {
         g_prompt_mask = static_cast<uint32_t>(m < 0 ? 0 : m > 15 ? 15 : m);
         log::info("[fps] [Controls] JumpYieldsToPrompts %d (mask %u; watches %d %d %d; the script contexts' pool %s)", g_prompt_yield.load() ? 1 : 0,
                   g_prompt_mask.load(), g_w_prompt[0], g_w_prompt[1], g_w_prompt[2],
-                  anchors::present(anchors::Id::ScriptUseContexts) ? "read" : "absent");
+                  locate::rva(locate::What::ScriptUseContexts) ? "read" : "absent");
     }
     set_npc_damage(static_cast<float>(config::get_float("Controls", "NpcDamage", 0.5)), false);
     g_fall_scale = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(config::get_float("Controls", "FallDamage", 0.3))));
@@ -959,20 +958,20 @@ void install() {
     g_jump_h = std::fmin(2.0f, std::fmax(0.2f, static_cast<float>(config::get_float("Controls", "FpsJumpHeight", 1.2))));
     g_jump_reach = std::fmin(3.0f, std::fmax(0.0f, static_cast<float>(config::get_float("Controls", "FpsJumpProbeReach", 1.2))));
     g_plat_on = config::get_bool("XR", "RoomScalePlatform", true);
-    const uintptr_t f = anchors::base() + kMoverUpdRva;
+    const uintptr_t f = locate::addr(locate::What::MoverUpdate);
     uint8_t head[sizeof(kMoverUpdHead)] = {};
     DWORD64 image = 0;
     PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(static_cast<DWORD64>(f), &image, nullptr);
-    if (!raw(f, head, sizeof(head)) || std::memcmp(head, kMoverUpdHead, sizeof(head)) != 0 || !fn || image + fn->BeginAddress != f) {
-        log::warn("[fps] [Controls] FpsMove: the mover update at +%llx is not the v1.0.40 code: off (the game's own movement)",
-                  static_cast<unsigned long long>(kMoverUpdRva));
+    if (!f || !locate::rva(locate::What::ColliderVel) || !raw(f, head, sizeof(head)) || std::memcmp(head, kMoverUpdHead, sizeof(head)) != 0 || !fn || image + fn->BeginAddress != f) {
+        log::warn("[fps] [Controls] FpsMove: the mover update at +%llx is not the known code: off (the game's own movement)",
+                  static_cast<unsigned long long>(locate::rva(locate::What::MoverUpdate)));
         return;
     }
     if (!hooks::install("fps_move MoverUpdate", reinterpret_cast<void*>(f), &hk_upd, &o_upd)) return;
     g_hooked = true;
     log::info("[fps] [Controls] FpsMove on (the port): on foot John moves by the stick in the headset's frame, at once (ramp %.0f ms, "
               "the stop held %.0f ms); the mover update +%llx hooked",
-              g_ramp_ms, g_stop_ms, static_cast<unsigned long long>(kMoverUpdRva));
+              g_ramp_ms, g_stop_ms, static_cast<unsigned long long>(locate::rva(locate::What::MoverUpdate)));
     log::info("[fps] [Controls] FpsJump %d: the jump's press lifts him at once (%.2f m high, the lift %.1f m/s, gravity %.1f), the game's own "
               "jump where a probe finds something within %.1f m ahead (its vault, its climb)",
               g_jump_on.load() ? 1 : 0, g_jump_h.load(), g_jump_v0.load(), g_jump_g.load(), g_jump_reach.load());

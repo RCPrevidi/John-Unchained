@@ -2,7 +2,7 @@
 
 John Unchained is a fork of **[RDRVR](https://github.com/Disonomouss/RDRVR)** by Disonomouss, the native-stereo VR mod
 for the PC port of Red Dead Redemption. All of RDRVR is here, including its first-person (VRIK) body and its holsters;
-John Unchained makes those work in play and adds the hands-on play below. Version 0.7.
+John Unchained makes those work in play and adds the hands-on play below. Version 0.7.1.
 
 > Unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. The pocket watch's
 > dial is made from your own game files when you install; the remodelled guns, knives and watch are our own models
@@ -44,8 +44,8 @@ John Unchained makes those work in play and adds the hands-on play below. Versio
 
 - **v1.0.40:** the version John Unchained is made on.
 - **v1.0.42** (current Steam / Rockstar Games Launcher / Epic): the dll carries the original RDRVR's addresses for this
-  version (`src/core/anchors_v42.inc`, made by `tools/make_v42_table.py`). Climbing ladders by hand and the knife's dashes
-  need v1.0.40. Reports of how it runs are welcome.
+  version (`src/core/anchors_v42.inc`, made by `tools/make_v42_table.py`). The few functions that table lacks are
+  found by their bytes when the game starts (`src/core/locate.h`). Reports of how it runs are welcome.
 - Any other version: the mod stands down and the game shows on a flat screen, as RDRVR does.
 
 ## Install

@@ -12,6 +12,7 @@
 #include "core/config.h"
 #include "core/hooks.h"
 #include "core/ladder.h"
+#include "core/locate.h"
 #include "core/log.h"
 
 namespace rdrvr::traversal {
@@ -40,7 +41,6 @@ bool wr(uintptr_t a, T v) {
     }
 }
 
-constexpr uintptr_t kLadderSearchRva = 0x568b60;
 const uint8_t kLadderSearchHead[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x50, 0x10, 0x55, 0x56, 0x57, 0x41, 0x55, 0x48, 0x8d, 0x6c, 0x24};
 using LadderSearch_t = uint64_t(__fastcall*)(uintptr_t, uintptr_t, uintptr_t, uintptr_t);
 LadderSearch_t o_search = nullptr;
@@ -172,20 +172,20 @@ void install() {
         log::info("[traversal] [Controls] GameLadders 1: John takes ladders the game's way (walking into them)");
         return;
     }
-    const uintptr_t f = anchors::base() + kLadderSearchRva;
+    const uintptr_t f = locate::addr(locate::What::LadderSearch);
     uint8_t head[sizeof(kLadderSearchHead)] = {};
     DWORD64 image = 0;
     PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(static_cast<DWORD64>(f), &image, nullptr);
-    if (!raw(f, head, sizeof(head)) || std::memcmp(head, kLadderSearchHead, sizeof(head)) != 0 || !fn || image + fn->BeginAddress != f) {
-        log::warn("[traversal] [Controls] GameLadders 0: the ladder search at +%llx is not the v1.0.40 code: off (the game's ladders for John)",
-                  static_cast<unsigned long long>(kLadderSearchRva));
+    if (!f || !raw(f, head, sizeof(head)) || std::memcmp(head, kLadderSearchHead, sizeof(head)) != 0 || !fn || image + fn->BeginAddress != f) {
+        log::warn("[traversal] [Controls] GameLadders 0: the ladder search at +%llx is not the known code: off (the game's ladders for John)",
+                  static_cast<unsigned long long>(locate::rva(locate::What::LadderSearch)));
         return;
     }
     if (!hooks::install("traversal LadderSearch", reinterpret_cast<void*>(f), &hk_search, &o_search)) return;
     g_hooked = true;
     log::info("[traversal] [Controls] GameLadders 0: John never takes a ladder by walking into it ([Controls] Climb does ladders); "
               "NPCs keep the game's ladders; the ladder search +%llx hooked",
-              static_cast<unsigned long long>(kLadderSearchRva));
+              static_cast<unsigned long long>(locate::rva(locate::What::LadderSearch)));
 }
 
 }

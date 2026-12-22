@@ -12,6 +12,7 @@
 #include "core/controls.h"
 #include "core/d3d_hooks.h"
 #include "core/hooks.h"
+#include "core/locate.h"
 #include "core/log.h"
 
 namespace rdrvr::render_settings {
@@ -271,8 +272,8 @@ bool install() {
         if (m < 1 || m > 15) m = kDofDefaultMask;
         g_dof_mask = off ? m : 0;
         g_dof_off_mask = m;
-        if (!anchors::stand_down() && anchors::present(anchors::Id::PostChain))
-            g_dof_hooked = hooks::install("RDR post chain (depth of field)", reinterpret_cast<void*>(anchors::addr(anchors::Id::PostChain)),
+        if (!anchors::stand_down() && locate::rva(locate::What::PostChain))
+            g_dof_hooked = hooks::install("RDR post chain (depth of field)", reinterpret_cast<void*>(locate::addr(locate::What::PostChain)),
                                           hk_PostChain, &o_PostChain);
         log::info("[render] depth of field %s (mask %d), hook %s", off ? "off" : "the game's", m, g_dof_hooked.load() ? "on" : "not installed");
     }

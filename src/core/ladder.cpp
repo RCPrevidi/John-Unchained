@@ -13,6 +13,7 @@
 
 #include "core/anchors.h"
 #include "core/config.h"
+#include "core/locate.h"
 #include "core/log.h"
 
 namespace rdrvr::ladder {
@@ -31,8 +32,7 @@ bool rd(uintptr_t a, T* out) {
     return a && raw(a, out, sizeof(T));
 }
 
-constexpr uintptr_t kWorldRva = 0x2ab6020, kNearestRva = 0x6190d0, kEvalRva = 0x8c0790, kNormalRva = 0x5695d0;
-constexpr uintptr_t kRungSpacingRva = 0x22d1e90;
+using locate::What;
 const uint8_t kNearestHead[] = {0x48, 0x89, 0x4c, 0x24, 0x08, 0x53, 0x55, 0x57, 0x48, 0x81, 0xec, 0x90, 0x00, 0x00, 0x00, 0x48};
 const uint8_t kEvalHead[] = {0x4c, 0x89, 0x74, 0x24, 0x20, 0x41, 0x57, 0x48, 0x83, 0xec, 0x50, 0x0f, 0x57, 0xc0, 0x0f, 0x29};
 const uint8_t kNormalHead[] = {0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x70, 0x10, 0x48, 0x89, 0x78, 0x18, 0x4c};
@@ -127,7 +127,7 @@ bool ends_of(uintptr_t curve, float a[3], float b[3]) {
 }
 uintptr_t nearest(const float pos[3], float a[3], float b[3]) {
     uintptr_t world = 0, root = 0, list = 0, best = 0;
-    if (!rd(anchors::base() + kWorldRva, &world) || !world) return 0;
+    if (!rd(locate::addr(What::World), &world) || !world) return 0;
     float best_d2 = kLook * kLook;
     uint32_t flags = 0;
     if (rd(world + 0x1c794, &flags) && (flags & 0x30000020u) == 0x30000000u && rd(world + 0x1c788, &root) && root) {
@@ -175,9 +175,9 @@ uintptr_t nearest(const float pos[3], float a[3], float b[3]) {
     }
     return best;
 }
-bool head_is(uintptr_t rva, const uint8_t* want, size_t n) {
+bool head_is(What w, const uint8_t* want, size_t n) {
     uint8_t h[16] = {};
-    return n <= sizeof(h) && raw(anchors::base() + rva, h, n) && std::memcmp(h, want, n) == 0;
+    return n <= sizeof(h) && locate::rva(w) && raw(locate::addr(w), h, n) && std::memcmp(h, want, n) == 0;
 }
 
 }
@@ -187,14 +187,14 @@ void install() {
         log::info("[ladder] [Controls] HandLadders 0 (or Climb 0): off");
         return;
     }
-    if (!head_is(kNearestRva, kNearestHead, sizeof(kNearestHead)) || !head_is(kEvalRva, kEvalHead, sizeof(kEvalHead)) ||
-        !head_is(kNormalRva, kNormalHead, sizeof(kNormalHead))) {
-        log::warn("[ladder] [Controls] HandLadders: not the v1.0.40 code: off (ladders are climbed by the climb's rays)");
+    if (!head_is(What::LadderNearest, kNearestHead, sizeof(kNearestHead)) || !head_is(What::CurveEval, kEvalHead, sizeof(kEvalHead)) ||
+        !head_is(What::LadderNormal, kNormalHead, sizeof(kNormalHead)) || !locate::rva(What::World) || !locate::rva(What::LadderLists)) {
+        log::warn("[ladder] [Controls] HandLadders: not the known code: off (ladders are climbed by the climb's rays)");
         return;
     }
-    f_nearest = reinterpret_cast<Nearest_t>(anchors::base() + kNearestRva);
-    f_eval = reinterpret_cast<Eval_t>(anchors::base() + kEvalRva);
-    f_normal = reinterpret_cast<Normal_t>(anchors::base() + kNormalRva);
+    f_nearest = reinterpret_cast<Nearest_t>(locate::addr(What::LadderNearest));
+    f_eval = reinterpret_cast<Eval_t>(locate::addr(What::CurveEval));
+    f_normal = reinterpret_cast<Normal_t>(locate::addr(What::LadderNormal));
     g_on = true;
     log::info("[ladder] [Controls] HandLadders 1: an empty hand's grip at a ladder holds its nearest rung");
 }
@@ -225,7 +225,7 @@ void tick(uintptr_t mover, double now) {
     if (l.ok) {
         for (float& u : l.up) u /= l.len;
         float sp = 0.0f;
-        if (rd(anchors::base() + kRungSpacingRva, &sp) && sp > 0.1f && sp < 1.0f) l.spacing = sp;
+        if (rd(locate::addr(What::RungSpacing), &sp) && sp > 0.1f && sp < 1.0f) l.spacing = sp;
         l.ms = now;
         const bool same = was.ok && std::fabs(was.lo[0] - l.lo[0]) + std::fabs(was.lo[1] - l.lo[1]) + std::fabs(was.lo[2] - l.lo[2]) < 0.05f;
         if (same && was.n_ok) {

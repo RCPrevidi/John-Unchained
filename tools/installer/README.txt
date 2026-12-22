@@ -12,9 +12,8 @@ Easier: John-Unchained-@VERSION@-Setup.exe on the same page does all of this wit
 *** Skip step 3 and the pocket watch shows a 1 m test cube and the guns' parts sit wrong.                ***
 
 Needs
-- Red Dead Redemption (PC, 2024), game version 1.0.40 or 1.0.42 (RDR.exe's file version). 1.0.40 is the
-  version John Unchained is made on; on 1.0.42, climbing ladders by hand and the knife's dashes are off. On any
-  other version the mod stands down and shows the game on a flat screen.
+- Red Dead Redemption (PC, 2024), game version 1.0.40 or 1.0.42 (RDR.exe's file version). On any other
+  version the mod stands down and shows the game on a flat screen.
 - RedHook v0.8 by K3rhos (https://www.nexusmods.com/reddeadredemption/mods/192), installed in the game folder, with
   [DirectXHook] Disabled=true in its RedHook.ini (the mod draws the frame itself; RedHook's DirectX hook gets in the way).
 - A PC VR headset with its OpenXR runtime set as the active one (SteamVR, Meta Quest Link, Virtual Desktop, WMR, ...).

@@ -90,6 +90,8 @@ add_library(rdrvr_core SHARED
     src/core/fps_move.cpp
     src/core/traversal.cpp
     src/core/ladder.cpp
+    src/core/locate.cpp
+    src/core/locate_find.cpp
     src/core/climb.cpp
     src/core/kit/john_hand.cpp
     src/core/kit/john_contact.cpp
