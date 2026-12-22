@@ -224,7 +224,8 @@ if (Test-Path -LiteralPath $dialExe) {
 Say ''
 Say "John Unchained $Version is installed."
 Say ''
-Say '*** ONE MORE STEP, REQUIRED: put the models into the game with MagicRDR (https://github.com/Foxxyyy/Magic-RDR/releases). ***'
+Say '*** Easier: John-Unchained-<version>-Setup.exe from the same page puts the models in for you.                                ***'
+Say '*** ONE MORE STEP BY HAND, REQUIRED: put the models into the game with MagicRDR (https://github.com/Foxxyyy/Magic-RDR/releases). ***'
 Say '*** The zip''s models folder goes into update\game\fragments.rpf: MODELS.txt has the steps.                ***'
 Say '*** Without them the pocket watch is a 1 m test cube and the guns'' parts sit wrong.                          ***'
 Say ''

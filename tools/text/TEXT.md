@@ -11,14 +11,17 @@ John Unchained changes a few lines of the game's own text:
 
 English only; the other languages keep the game's text.
 
+**The one-click installer (`John-Unchained-<version>-Setup.exe`) puts these lines in for you**, and its uninstall takes them
+out again. The rest of this page is for installing by hand from the zip.
+
 The game keeps this text inside its own archive, `game\strings_d11generic.rpf`. That archive belongs to Rockstar, so this
 release cannot include it. Instead it includes the new lines (`text_changes.tsv`) and a script that writes them into a
 copy of the archive on your PC.
 
 ## What you need
 
-Nothing to install: the script runs on Windows PowerShell, which is part of Windows. Tested on game v1.0.40; v1.0.42
-should work (the script finds the game's key itself) but is untested.
+Nothing to install: the script runs on Windows PowerShell, which is part of Windows. It finds the
+game's key itself.
 
 **Recommended:** the Ultimate ASI Loader, which makes the game read mod files from its `update\game\` folder, so the game's
 own archives are never touched. [Reality Redemption](https://www.nexusmods.com/reddeadredemption/mods/219) (also

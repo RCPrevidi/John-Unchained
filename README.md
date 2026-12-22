@@ -50,14 +50,18 @@ John Unchained makes those work in play and adds the hands-on play below. Versio
 
 ## Install
 
-**One file:** download `John-Unchained-<version>-Setup.exe` from the [Releases](../../releases) page, close the game, open
-it and click **Install**. It:
+1. Download `John-Unchained-<version>-Setup.exe` from the [latest release](../../releases/latest) and close the game.
+2. Open it and click **Install**. Windows may warn that the file is from an unknown publisher (it is not signed):
+   **More info**, then **Run anyway**.
+3. Start your headset, then the game.
+
+That is all: no MagicRDR, no renaming files, no RedHook to set up yourself. The installer:
 
 - finds the game (or asks for its folder) and copies the mod; files it replaces are kept and put back by the uninstall;
 - downloads [RedHook](https://www.nexusmods.com/reddeadredemption/mods/192) 0.8 by K3rhos from
   [its GitHub page](https://github.com/K3rhos/RedHookSDK/releases/tag/v0.8), if you don't have it yet, and sets its
   `RedHook.ini`. Thank you, K3rhos, for the idea and the go-ahead;
-- puts the models and the game text into the game's archives. MagicRDR is no longer needed;
+- puts the models and the game text into the game's archives;
 - renames the Ultimate ASI Loader to `version.dll` if Reality Redemption put it in `dinput8.dll`.
 
 Two more mods go in with it if you tick them. Each has a link to its page and a field for the file you download there:
@@ -68,7 +72,8 @@ Two more mods go in with it if you tick them. Each has a link to its page and a 
 - [Gun Barrel Smoke](https://www.nexusmods.com/reddeadredemption/mods/430) by Omarock goes in last: smoke at the barrel that
   shows in VR.
 
-Windows may warn that the file is from an unknown publisher (it is not signed): **More info**, then **Run anyway**.
+**Updating**, also from 0.6 or from RDRVR: the same steps, over the old install. Coming from RDRVR, your old in-headset
+settings are set aside once (`%LOCALAPPDATA%\RDRVR\RDRVR.user.ini.before-ju-0.6.bak`); from 0.6 on they stay.
 
 With the [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases)
 ([Reality Redemption](https://www.nexusmods.com/reddeadredemption/mods/219) brings it) the models go into
@@ -80,7 +85,10 @@ update or "verify files" can also undo the models: open the setup again and clic
 
 **Settings:** `RDRVR_Launcher\RDRVR_Launcher.exe` (it also opens as the game starts), tab **John Unchained**.
 
-By hand instead: the zip on the same page (its `README.txt` and `MODELS.txt` have the steps).
+**Need help?** Open an issue with `RDRVR.log` from your game folder; if the installer itself stopped, with
+`%TEMP%\John_Unchained_setup.log`.
+
+The zip on the same page is for installing by hand only (its `README.txt` has the steps).
 
 ## Building
 
@@ -662,44 +670,18 @@ OpenXR runtime should work (see [Compatibility](#compatibility)).
 
 - **Red Dead Redemption** for PC (the 2024 port), from Steam or the Rockstar Games Launcher.
 - **RedHook v0.8** by K3rhos: https://www.nexusmods.com/reddeadredemption/mods/192. RDRVR's gameplay plugin runs in it;
-  RedHook is not included here.
+  John Unchained's installer downloads it for you.
 - A PC VR headset and its OpenXR runtime set as the active one (SteamVR, Meta Quest Link, Virtual Desktop, WMR, ...).
 - Windows 10 or 11, a DirectX 12 GPU with headroom for drawing the game twice per frame.
 
 ## Installation
 
-1. Install RedHook into the game folder (its own instructions). In its `RedHook.ini` set:
-   ```ini
-   [DirectXHook]
-   Disabled=true
-   ```
-   RDRVR draws and presents the frame itself; RedHook's DirectX hook gets in its way.
-2. Download `RDRVR-0.8.16.2.zip` from the [Releases](../../releases) page, unzip it, and run `Install.cmd`. It finds
-   the game through Steam (or asks for the folder; or `Install.cmd -GameDir "<the game folder>"`), backs up anything it
-   would replace, and never changes a game file. Its window stays open until you press a key (since 0.8.0): if it
-   stops on an error, the text says why, and `%TEMP%\RDRVR_install.log` has everything it printed (attach that file to
-   an issue if you need help). It changes nothing if a file it would replace is in use (the game, its crash
-   reporter or a virus scan): close it and run the installer again. Besides the mod's files in the game folder it puts
-   the shader converter for single pass in `RDRVR_Converter\` and the launcher in `RDRVR_Launcher\`.
-3. Start your headset's runtime, then the game. The launcher opens on the desktop as the game starts: Save & Play, or
-   leave it and the game goes on with your saved settings after 30 seconds (Close cancels the start). The first start
-   converts the single-pass shaders in the background (about 20 seconds).
+Use John Unchained's one-click installer: [Install](#install), at the top of this page. It covers RedHook, the mod, the
+models, updating and uninstalling.
 
-To uninstall, run `RDRVR_Uninstall.cmd` in the game folder (your settings stay in `%LOCALAPPDATA%\RDRVR`).
-
-**Upgrading (from any earlier version):** run the new `Install.cmd` over the old install; there is no need to
-uninstall first. It replaces the earlier version's files, and the uninstaller still puts back what was in the game
-folder before RDRVR. If you installed another build of RDRVR (someone else's fork), uninstall that first with its own
-uninstaller: its extra files would stay. 0.8.12 resets every player's settings to its defaults once, as 0.8.9 did. On
-the first start (or the first save in the launcher) your old settings file is renamed to
-`%LOCALAPPDATA%\RDRVR\RDRVR.user.ini.before-0.8.12.bak` (or `.1.bak` and so on if that name is taken; nothing is
-deleted) and a fresh one is begun. The new defaults are the developer's own settings of 2026-11-04, without the display
-settings (the anti-aliasing, DLSS, the render resolution, its size and headset, and the eye shape keep the shipped
-`RDRVR.ini`'s values: FXAA and the game's own resolution) and without the holsters' weapon choices (each holster on
-Automatic). The controls are included: the right controller's B presses the game's X, the left X presses its B, and
-the grips press nothing (they only grab; the gun hand's stick flicked up is the game's RB, cover). Set your display
-settings again in the Display tab or the launcher. To bring any other old value back, copy its line from the `.bak`
-file into `RDRVR.user.ini`, or set it again in the menu.
+The launcher opens on the desktop as the game starts: Save & Play, or leave it and the game goes on with your saved
+settings after 30 seconds (Close cancels the start). The first start converts the single-pass shaders in the background
+(about 20 seconds). Your in-headset settings are in `%LOCALAPPDATA%\RDRVR\RDRVR.user.ini`.
 
 ## Using it
 

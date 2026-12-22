@@ -1,13 +1,17 @@
-# John Unchained's models (the `models` folder of the release zip)
+# John Unchained's models
 
 John Unchained's guns, knives and pocket watch are remodels made for the mod: real guns at their real size, fitted to the
-game's own hold points, with moving parts the mod works by hand. They are not installed by `Install.cmd`: you put them
-into the game's archive yourself with **MagicRDR** (https://github.com/Foxxyyy/Magic-RDR/releases). **This is a required
-install step**: the mod's settings expect the models (see "Without the models" below).
+game's own hold points, with moving parts the mod works by hand.
+
+**The one-click installer (`John-Unchained-<version>-Setup.exe`) puts them into the game for you**, and its uninstall takes
+them out again. Nothing on this page is needed then; it lists the models' makers and licences.
 
 Each file keeps the game's own model structure (its skeleton and pivots), so the game animates it like the original.
 
-## Install with MagicRDR
+## By hand, with MagicRDR (only if you use the zip instead of the installer)
+
+The zip's `Install.cmd` does not install the models: you put them into the game's archive yourself with
+[MagicRDR](https://github.com/Foxxyyy/Magic-RDR/releases). The mod's settings expect them (see "Without the models" below).
 
 **Which archive** (in the game folder):
 

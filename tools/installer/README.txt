@@ -6,10 +6,12 @@ first-person (VRIK) body and its holsters are all here, and John Unchained makes
 (strikes and grabs, ladders climbed by hand, knife fighting, physical reloads, reins, a pocket watch, sounds). It uses RDRVR's file names (RDRVR.ini, RDRVR.log, ...): install it
 in place of RDRVR, not beside it.
 
-Easier: John-Unchained-@VERSION@-Setup.exe on the same page does all of this with one click. This zip is the way by hand.
+*** USE THE ONE-CLICK INSTALLER: John-Unchained-@VERSION@-Setup.exe, on the page this zip came from. ***
+*** Close the game, open it, click Install. It does everything for you, RedHook and models included. ***
 
-*** THREE STEPS, ALL REQUIRED: (1) RedHook, (2) Install.cmd, (3) the models into the game with MagicRDR. ***
-*** Skip step 3 and the pocket watch shows a 1 m test cube and the guns' parts sit wrong.                ***
+The rest of this file is only for installing by hand from this zip. By hand there are three steps, all required:
+(1) RedHook, (2) Install.cmd, (3) the models into the game with MagicRDR. Without step 3 the pocket watch shows a 1 m
+test cube and the guns' parts sit wrong.
 
 Needs
 - Red Dead Redemption (PC, 2024), game version 1.0.40 or 1.0.42 (RDR.exe's file version). On any other
@@ -18,7 +20,7 @@ Needs
   [DirectXHook] Disabled=true in its RedHook.ini (the mod draws the frame itself; RedHook's DirectX hook gets in the way).
 - A PC VR headset with its OpenXR runtime set as the active one (SteamVR, Meta Quest Link, Virtual Desktop, WMR, ...).
 
-Install
+Install by hand
 1. Install RedHook first (above).
 2. Unzip this folder and run Install.cmd. It finds the game through Steam (or asks for the folder). To name it:
     Install.cmd -GameDir "D:\SteamLibrary\steamapps\common\Red Dead Redemption"
@@ -34,7 +36,7 @@ Install
 - Coming from RDRVR: on its first start this release moves your old in-headset settings aside once (kept as
   %LOCALAPPDATA%\RDRVR\RDRVR.user.ini.before-ju-0.6.bak) and starts from its own defaults.
 
-Uninstall
+Uninstall (after installing by hand)
 - Run RDRVR_Uninstall.cmd in the game folder. It removes the mod's files and logs and puts back what was backed up.
   RedHook stays (remove it as its own instructions say).
 - Your in-headset settings stay in %LOCALAPPDATA%\RDRVR (delete that folder to remove them too).
