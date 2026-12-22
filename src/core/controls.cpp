@@ -33,6 +33,7 @@
 #include "core/reins.h"
 #include "core/world_coll.h"
 #include "core/fps_move.h"
+#include "core/knife_fight.h"
 #include "core/traversal.h"
 #include "core/reload.h"
 #include "core/round_draw.h"
@@ -981,6 +982,12 @@ bool pad(xinput::PadState* out) {
     // [Hands] DualWieldCrossReload (2026-10-27): the gun hand holds rounds for the second gun (or still holds the trigger it
     // held them with): the gun in hand fires nothing mid-reload
     if (holster::cross_holds_fire(gun_hand())) rt = 0.0f;
+    if (have_st && knife_fight::owns_trigger() && !(st.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) && !(holster::game_gate() & 3) &&
+        !game_menu_now() && !menu::visible()) {
+        int kh = -1, kw = -1;
+        if (st.weapon == 22) rt = 0.0f;
+        else if (offhand::strike_hand(&kh, nullptr, &kw) && kw == 22 && kh == 1 - gun_hand()) lt = 0.0f;
+    }
     // [Gestures] GuardTriggers (2026-10-12): both triggers held with the fists before the face are the guard's, which
     // holds the game's block (LT, RB): RT, the fists' attack, would break it (cycle G1: no block with it held)
     const float rt_unguarded = rt;  // (FistsBothTriggers: the stance holds through the guard)
@@ -1536,6 +1543,7 @@ int gun_hand() {
 void set_draw_hand(int ctrl, int weapon, bool now) {
     if (ctrl < -1 || ctrl > 1) return;
     if (ctrl >= 0) g_hand_draw_ms = log::now_ms();
+    if (ctrl >= 0 && weapon == 22) knife_fight::taken(ctrl);
     if (!now && ctrl >= 0) {  // the old gun stays in its hand until the new one is in hand
         g_pend_weapon = weapon;
         g_pend_ms = log::now_ms();

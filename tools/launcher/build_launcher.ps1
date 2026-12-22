@@ -13,6 +13,9 @@ $cscArgs = @('/nologo', '/target:winexe', '/optimize+', '/platform:anycpu', "/ou
           '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Web.Extensions.dll')
 $schema = Join-Path $here 'menu_schema.json'
 if (Test-Path $schema) { $cscArgs += "/resource:$schema,RdrvrLauncher.menu_schema.json" } else { Write-Host 'no menu_schema.json: the Mod settings tab will be empty' }
+$ju = Join-Path $here 'ju_schema.json'
+if (-not (Test-Path $ju)) { throw 'no ju_schema.json: run make_ju_schema.py' }
+$cscArgs += "/resource:$ju,RdrvrLauncher.ju_schema.json"
 & $csc @cscArgs @src
 if ($LASTEXITCODE -ne 0) { throw "csc failed ($LASTEXITCODE)" }
 $h = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()

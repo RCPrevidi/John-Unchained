@@ -3,15 +3,17 @@ Version: @VERSION@
 
 John Unchained is built on RDRVR by Disonomouss (https://github.com/Disonomouss/RDRVR): its native stereo VR, its
 first-person (VRIK) body and its holsters are all here, and John Unchained makes them work in play and adds hands-on play
-(strikes and grabs, physical reloads, reins, a pocket watch, sounds). It uses RDRVR's file names (RDRVR.ini, RDRVR.log, ...): install it
+(strikes and grabs, ladders climbed by hand, knife fighting, physical reloads, reins, a pocket watch, sounds). It uses RDRVR's file names (RDRVR.ini, RDRVR.log, ...): install it
 in place of RDRVR, not beside it.
+
+Easier: John-Unchained-@VERSION@-Setup.exe on the same page does all of this with one click. This zip is the way by hand.
 
 *** THREE STEPS, ALL REQUIRED: (1) RedHook, (2) Install.cmd, (3) the models into the game with MagicRDR. ***
 *** Skip step 3 and the pocket watch shows a 1 m test cube and the guns' parts sit wrong.                ***
 
 Needs
-- Red Dead Redemption (PC, 2024), game version 1.0.40 or 1.0.42 (RDR.exe's file version). On 1.0.40 everything was
-  tested in a headset; 1.0.42 uses the original RDRVR's addresses for that version and was not tested by us. On any
+- Red Dead Redemption (PC, 2024), game version 1.0.40 or 1.0.42 (RDR.exe's file version). 1.0.40 is the
+  version John Unchained is made on; on 1.0.42, climbing ladders by hand and the knife's dashes are off. On any
   other version the mod stands down and shows the game on a flat screen.
 - RedHook v0.8 by K3rhos (https://www.nexusmods.com/reddeadredemption/mods/192), installed in the game folder, with
   [DirectXHook] Disabled=true in its RedHook.ini (the mod draws the frame itself; RedHook's DirectX hook gets in the way).

@@ -15,6 +15,8 @@ struct HoldSurface {
     float point[3] = {};
     bool from_ok = false;
     float from[3] = {};
+    bool rung = false;
+    float axis[3] = {}, n[3] = {};
 };
 bool hold_surface(int c, HoldSurface* out);
 bool jump_pressed(double now);

@@ -20,6 +20,7 @@
 #include "core/gun_melee.h"
 #include "core/held_prop.h"
 #include "core/holster.h"
+#include "core/knife_fight.h"
 #include "core/log.h"
 
 namespace rdrvr::offhand {
@@ -734,6 +735,7 @@ bool take(int h, int jh, int weapon, int zone, const char* zone_key, const Rdrvr
     s.since = log::now_ms();
     s.actor = static_cast<uint32_t>(st.actor);
     ++g_takes;
+    if (kind_of(weapon) == kKnife) knife_fight::taken(h);
     (void)fragment_of(weapon);  // (its model asked of the game now, if not yet)
     if (kind_of(weapon) == kThrown) {  // its count: the type once, the clip now (the spare read each frame)
         if (!g_type_known[weapon] && !g_type_req[weapon].id) {
@@ -984,6 +986,7 @@ void frame(const body::BodyPoints* bp, const RdrvrActorState* st, const float (*
             s.pose[9 + k] = grab[jh][k];
             s.grab[k] = grab[jh][k];
         }
+        if (knife) knife_fight::turn(&s.pose[0], &s.pose[3]);
         s.pose_ok = true;
         if (shown < 0) shown = h;
     }

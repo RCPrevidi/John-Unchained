@@ -21,7 +21,9 @@
 #include "core/controls.h"
 #include "core/dual.h"
 #include "core/fps_move.h"
+#include "core/controllers.h"
 #include "core/hands.h"
+#include "core/ladder.h"
 #include "core/holster.h"
 #include "core/log.h"
 #include "core/menu.h"
@@ -80,7 +82,12 @@ struct Hold {
     float john0[3] = {};
     float local0[3] = {};
     float rot0[4] = {0, 0, 0, 1};
+    bool ladder = false;
+    ladder::Rung rung;
+    float palm0[3] = {};
 };
+constexpr float kLadderApart = 0.45f;
+std::atomic<uint64_t> g_rungs{0};
 Hold g_hold[2];
 int g_lead = -1;
 std::atomic<bool> g_holding{false};
@@ -202,7 +209,14 @@ void publish_hold(int c, bool on, double now, int ray = -1) {
         s.on = true;
         s.since = now;
         std::memcpy(s.point, g_hold[c].anchor, sizeof(s.point));
-        if (ray >= 0 && ray < kRays) {
+        if (g_hold[c].ladder) {
+            const ladder::Rung& r = g_hold[c].rung;
+            s.rung = true;
+            std::memcpy(s.axis, r.axis, sizeof(s.axis));
+            std::memcpy(s.n, r.n, sizeof(s.n));
+            for (int k = 0; k < 3; ++k) s.from[k] = r.point[k] + r.n[k] * 0.5f;
+            s.from_ok = true;
+        } else if (ray >= 0 && ray < kRays) {
             std::memcpy(s.from, g_probe[c].ans[ray].from, sizeof(s.from));
             s.from_ok = true;
         }
@@ -494,10 +508,17 @@ void frame(double now) {
         if (empty || g_hold[c].on) probe_tick(c, bp, hs[c], now);
         float point[3] = {};
         int ray = -1;
-        const float dist = empty ? closest(c, now, point, &ray) : 1e9f;
-        const bool is_near = dist <= g_near, touch = dist <= g_reach;
+        float dist = empty ? closest(c, now, point, &ray) : 1e9f;
         float palm_now[3];
-        const bool raised = palm_of(bp, c, palm_now) && bp.cam_ok && palm_now[1] > bp.cam[13] - kRaisedBelowEye;
+        const bool have_palm = palm_of(bp, c, palm_now) && bp.cam_ok;
+        ladder::Rung rung;
+        const bool at_ladder = empty && have_palm && ladder::at(palm_now, bp.cam + 12, &rung);
+        if (at_ladder) {
+            dist = 0.0f, ray = -1;
+            std::memcpy(point, rung.point, sizeof(point));
+        }
+        const bool is_near = dist <= g_near, touch = dist <= g_reach;
+        const bool raised = have_palm && palm_now[1] > bp.cam[13] - kRaisedBelowEye;
         const bool would = empty && ((is_near && raised) || touch);
         if (g_grip[c] && !was) {
             g_claimed[c] = would && !g_hold[c].on;
@@ -516,12 +537,23 @@ void frame(double now) {
             g_hold[c].on = true;
             g_hold[c].since = now;
             std::memcpy(g_hold[c].anchor, point, sizeof(g_hold[c].anchor));
+            g_hold[c].ladder = at_ladder;
+            if (at_ladder) {
+                g_hold[c].rung = rung;
+                std::memcpy(g_hold[c].palm0, palm_now, sizeof(palm_now));
+                g_rungs.fetch_add(1, std::memory_order_relaxed);
+                controllers::pulse(c, 0.5f, 40);
+                const float off[3] = {point[0] - palm_now[0], point[1] - palm_now[1], point[2] - palm_now[2]};
+                log::info("[climb] the %s hand holds a ladder's rung %d of %d (%.2f %.2f %.2f; %.2f m from the palm)", c ? "right" : "left",
+                          rung.index + 1, rung.count, point[0], point[1], point[2], std::sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]));
+            }
             publish_hold(c, true, now, ray);
             g_lead = c;
             g_holding = true;
             g_claimed[c] = false;
             g_grabs.fetch_add(1, std::memory_order_relaxed);
-            log::info("[climb] the %s hand holds (%.2f %.2f %.2f; %.2f m from the palm, by the %s ray)", c ? "right" : "left", point[0], point[1],
+            if (!at_ladder)
+                log::info("[climb] the %s hand holds (%.2f %.2f %.2f; %.2f m from the palm, by the %s ray)", c ? "right" : "left", point[0], point[1],
                       point[2], dist, ray >= 0 ? kRayName[ray] : "?");
         }
         if (!g_grip[c] && was && g_claimed[c]) {
@@ -529,6 +561,15 @@ void frame(double now) {
             g_misses.fetch_add(1, std::memory_order_relaxed);
             log::info("[climb] the %s hand's grip near a surface never touched it (closest %.2f m; ClimbReach %.2f)", c ? "right" : "left",
                       g_press_best[c], g_reach);
+        }
+        if (g_hold[c].on && g_hold[c].ladder && g_lead >= 0 && g_lead != c && have_palm) {
+            float a2 = 0.0f;
+            for (int k = 0; k < 3; ++k) a2 += (palm_now[k] - g_hold[c].palm0[k]) * (palm_now[k] - g_hold[c].palm0[k]);
+            if (a2 > kLadderApart * kLadderApart) {
+                g_hold[c].on = false;
+                publish_hold(c, false, now);
+                log::info("[climb] the %s hand is %.2f m from its rung: let go", c ? "right" : "left", std::sqrt(a2));
+            }
         }
         if (!g_grip[c] && g_hold[c].on) {
             g_hold[c].on = false;
@@ -559,10 +600,16 @@ void frame(double now) {
             const bool stale = g_find.stage == 0 || (g_find.stage == 4 && now - g_find.done_ms > 200.0);
             if (stale && fps_move::player_place(john)) {
                 float fwd[2] = {h.anchor[0] - john[0], h.anchor[2] - john[2]};
+                if (h.ladder) fwd[0] = -h.rung.n[0], fwd[1] = -h.rung.n[2];
                 const float l = std::sqrt(fwd[0] * fwd[0] + fwd[1] * fwd[1]);
                 if (l > 0.05f) {
                     fwd[0] /= l, fwd[1] /= l;
                     find_start(john, fwd);
+                    if (h.ladder) {
+                        for (int k = 0; k < 3; ++k) g_find.wall[k] = h.anchor[k] - h.rung.n[k] * 0.15f;
+                        g_find.have_wall = true;
+                        g_find.stage = 2;
+                    }
                 }
             }
             if (find_tick(now) && g_find.done_ms == 0.0) g_find.done_ms = now;
@@ -586,7 +633,7 @@ bool jump_pressed(double now) {
         float jp[3];
         if (g_mantle.phase == 0 && g_find.stage == 4 && g_find.ok && now - g_find.done_ms < 400.0 && fps_move::player_place(jp)) {
             const float dh = g_find.top[1] - (jp[1] - g_pos_above_feet.load(std::memory_order_relaxed));
-            if (dh >= g_mantle_min && dh <= g_mantle_reach && std::fabs(g_find.top[1] - g_hold[g_lead].anchor[1]) < 0.35f) {
+            if (dh >= g_mantle_min && dh <= g_mantle_reach && (g_hold[g_lead].ladder || std::fabs(g_find.top[1] - g_hold[g_lead].anchor[1]) < 0.35f)) {
                 const Finder f = g_find;
                 g_find.stage = 0;
                 let_go_all("a mantle");

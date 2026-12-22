@@ -21,6 +21,7 @@
 #include "core/hands.h"
 #include "core/holster.h"
 #include "core/kit/john_grab.h"
+#include "core/knife_fight.h"
 #include "core/log.h"
 #include "core/spurs.h"
 
@@ -375,6 +376,7 @@ void tick() {
     const bool knife = st.weapon == kKnifeW && (hands::get(0).trigger > 0.3f || hands::get(1).trigger > 0.3f);
     const bool airborne = (st.weapon < 0 || st.weapon == kKnifeW) && (fps_move::player_in_air() || fps_move::hop_busy());
     const bool active = controls::fist_stance() || knife || controls::one_hand_fist() >= 0 ||
+                        knife_fight::in_hand() ||
                         airborne || now < g_active_until.load(std::memory_order_relaxed);
     if (!active) {
         clear_all();
@@ -1223,6 +1225,36 @@ bool fists_by_game() {
     return !g_on.load(std::memory_order_relaxed) || m == 0 || m == 2;
 }
 bool kick_needs_grips() { return !g_on.load(std::memory_order_relaxed) || g_needs_grips.load(std::memory_order_relaxed); }
+
+bool person_ahead(const float look[3], const float from[3], float range, float ahead_cos, float near_m, uint32_t* obj, float* dist, float way[3]) {
+    Pub c[kCand];
+    copy_pub(c);
+    int bi = -1;
+    float best = 1e9f;
+    for (int i = 0; i < kCand; ++i) {
+        if (!c[i].fit || c[i].rag) continue;
+        float v[3] = {c[i].root[0] - from[0], 0.0f, c[i].root[2] - from[2]};
+        const float d = len3(v);
+        if (d > range || !norm_h(v)) continue;
+        const float cs = dot3(v, look), w = d * (2.0f - cs);
+        if ((cs < ahead_cos && d > near_m) || w >= best) continue;
+        best = w, bi = i, *dist = d;
+        std::memcpy(way, v, sizeof(v));
+    }
+    if (bi < 0) return false;
+    *obj = c[bi].obj;
+    return true;
+}
+bool person_distance(uint32_t obj, const float from[3], float* dist) {
+    Pub c[kCand];
+    copy_pub(c);
+    for (const Pub& p : c)
+        if (p.obj == obj && p.fit) {
+            *dist = std::hypot(p.root[0] - from[0], p.root[2] - from[2]);
+            return true;
+        }
+    return false;
+}
 
 bool kick_begin(Kind kind, double now) {
     g_active_until.store(now + 2000.0, std::memory_order_relaxed);

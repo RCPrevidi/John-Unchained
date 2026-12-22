@@ -89,6 +89,7 @@ add_library(rdrvr_core SHARED
     src/core/move_probe.cpp
     src/core/fps_move.cpp
     src/core/traversal.cpp
+    src/core/ladder.cpp
     src/core/climb.cpp
     src/core/kit/john_hand.cpp
     src/core/kit/john_contact.cpp
@@ -106,6 +107,7 @@ add_library(rdrvr_core SHARED
     src/core/wheel.cpp
     src/core/gun_melee.cpp
     src/core/strike.cpp
+    src/core/knife_fight.cpp
     src/core/offhand.cpp
     src/core/watch.cpp
     src/core/flywheel.cpp

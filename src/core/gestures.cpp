@@ -24,6 +24,7 @@
 #include "core/gun_melee.h"
 #include "core/hands.h"
 #include "core/holster.h"
+#include "core/knife_fight.h"
 #include "core/log.h"
 #include "core/menu.h"
 #include "core/npc_grab.h"
@@ -665,6 +666,8 @@ constexpr float kThrustCos = 0.5f;
 bool req_thrust = false, req_bay = false;
 float thrust_now = 0.0f;
 uint64_t n_thrusts = 0, n_pierce_asks = 0;
+unsigned meant_serial = 0;
+double struck_ms = -1e12;
 uint64_t n_knife_drawn = 0, n_knife_guess = 0;
 
 bool drawn_knife(float blade, float wp[2][3]) {
@@ -673,6 +676,7 @@ bool drawn_knife(float blade, float wp[2][3]) {
     uintptr_t W = 0, Wd = 0;
     if (!aim::held_item_matrix(m, &left, &W) || !W) return false;
     if (!body::item_gun(left ? 0 : 1, A, a, &ik, gm, &Wd) || Wd != W || !ik) return false;
+    knife_fight::turn(&gm[0], &gm[4]);
     float o[3], y[3];
     for (int k = 0; k < 3; ++k) {
         o[k] = A[k * 3] * gm[12] + A[k * 3 + 1] * gm[13] + A[k * 3 + 2] * gm[14] + a[k];
@@ -715,6 +719,7 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
         }
     }
     offhand::set_main_knife(main_knife);
+    if (!on && st && st->weapon != 22) knife_fight::frame(nullptr, st, now);
     if (!on || w != 22) npc_grab::pierce_blade(nullptr, nullptr, 0.0f, 0.0f, -1, now);
     if (!on && !req && !armed && weapon < 0) return;  // off: this check only
     std::lock_guard lock(mu);
@@ -729,6 +734,8 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
                 made ? ++n_hits : dry ? ++n_dry : ++n_refused;
                 if (made || dry) {
                     struck = true;
+                    struck_ms = now;
+                    if (made && weapon == 22 && !req_bay) knife_fight::hit(req_thrust, now);
                     if (hand >= 0) controllers::pulse(hand, made ? 0.8f : 0.4f, 30);
                 }
                 std::snprintf(last, sizeof(last), "%s 0x%x at (%.2f %.2f %.2f), the core's answer %u%s", made ? "hit" : dry ? "dry hit" : "refused",
@@ -775,6 +782,10 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
             const float bt[3] = {0.0f, 0.174f, -0.985f};
             float u[3];
             for (int k = 0; k < 3; ++k) u[k] = R[k * 3] * bt[0] + R[k * 3 + 1] * bt[1] + R[k * 3 + 2] * bt[2];
+            if (w == 22) {
+                float x[3] = {R[0], R[3], R[6]};
+                knife_fight::turn(x, u);
+            }
             for (int k = 0; k < 3; ++k) {
                 wp[0][k] = bp->hand[jh][k];
                 wp[1][k] = bp->hand[jh][k] + u[k] * blade;
@@ -833,15 +844,41 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
     }
     thrust_now = thrust;
     if (w == 22 && fl > 1e-4f) npc_grab::pierce_blade(wp[0], wp[1], across, along_l, hand, now);
+    const bool blocked = menu::visible() || (st->flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) || (st->weapon_flags & RDRVR_WEAPON_DEADEYE);
+    float mv[3] = {};
+    knife_motion::Move move = knife_motion::Move::None;
+    if (w == 22 && !bay) {
+        knife_fight::Frame kf{};
+        kf.ctrl = h;
+        kf.measured = pt[0].ok && pt[1].ok && sp[0] + sp[1] > 0.0f;
+        for (int i = 0; i < 3; ++i) {
+            kf.hilt[i] = wp[0][i], kf.tip[i] = wp[1][i], kf.head[i] = bp->cam[12 + i];
+            kf.hand_v[i] = right[i] * v[0][0] + (i == 1 ? v[0][1] : 0.0f) + back[i] * v[0][2];
+            kf.tip_v[i] = right[i] * v[1][0] + (i == 1 ? v[1][1] : 0.0f) + back[i] * v[1][2];
+        }
+        kf.blocked = blocked;
+        knife_fight::frame(&kf, st, now);
+        if (knife_fight::turning(now)) {
+            armed = have_prev = false;
+            return;
+        }
+        unsigned serial = 0;
+        move = knife_fight::meant(now, mv, &serial);
+        if (move != knife_motion::Move::None && serial != meant_serial && !blocked && now - struck_ms >= 350.0) {
+            meant_serial = serial;
+            struck = false;
+            if (!armed) armed = true, have_prev = false, peak = speed, ++n_armed;
+        }
+    }
+    const bool meant = move != knife_motion::Move::None;
     if (bay) speed = thrust;
     speed_now = speed;
     const gun_melee::Config cfg = gun_melee::config();
     if (armed && speed > peak) peak = speed;
-    if (measured && speed < gm::kRearm) {
+    if (measured && speed < gm::kRearm && !meant) {
         if (armed && !struck) log::info("[offhand] the stab over: peak %.1f m/s, no hit", peak);
         armed = struck = false;
     }
-    const bool blocked = menu::visible() || (st->flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) || (st->weapon_flags & RDRVR_WEAPON_DEADEYE);
     if (blocked) {
         armed = have_prev = false;
         return;
@@ -868,9 +905,10 @@ void frame(double now, const body::BodyPoints* bp, const RdrvrActorState* st) {
             a.seg[k][0][i] = from[i];
             a.seg[k][1][i] = pt[k].world[i];
             a.vel[k][i] = right[i] * v[k][0] + (i == 1 ? v[k][1] : 0.0f) + back[i] * v[k][2] + (bay ? walk[i] : 0.0f);
+            if (meant && speed < 0.98f * std::sqrt(mv[0] * mv[0] + mv[1] * mv[1] + mv[2] * mv[2])) a.vel[k][i] = mv[i];
         }
     }
-    req_thrust = thrust > cfg.arm;
+    req_thrust = move == knife_motion::Move::Thrust || thrust > cfg.arm;
     req_bay = bay;
     a.guard = static_cast<uint64_t>(anchors::addr(anchors::Id::ScriptThreadCurrent));
     a.actor = static_cast<uint32_t>(st->actor);

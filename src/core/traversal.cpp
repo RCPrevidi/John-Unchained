@@ -11,6 +11,7 @@
 #include "core/api.h"
 #include "core/config.h"
 #include "core/hooks.h"
+#include "core/ladder.h"
 #include "core/log.h"
 
 namespace rdrvr::traversal {
@@ -107,6 +108,7 @@ uint64_t __fastcall hk_search(uintptr_t mover, uintptr_t out, uintptr_t a3, uint
         g_passed_on_ladder.fetch_add(1, std::memory_order_relaxed);
         return o_search(mover, out, a3, a4);
     }
+    ladder::tick(mover, now);
     wr<uint64_t>(mover + 0xae4, 0);
     wr<uint32_t>(mover + 0xae0, 0);
     const uint64_t n = g_refused.fetch_add(1, std::memory_order_relaxed);

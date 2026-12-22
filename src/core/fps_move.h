@@ -38,6 +38,8 @@ std::string command(const std::vector<std::string>& t);
 bool shove(uintptr_t actor, float vx, float vz, float vy, float ms);
 bool shoving(uintptr_t actor);
 void dash(float vx, float vz, float ms, double now);
+void dash_end();
+void shield(double until_ms);
 void air_push(float vx, float vz, double now, float ms = 350.0f);
 std::string shove_status();
 

@@ -43,6 +43,9 @@ void hand_frame(int h, int jh, const HandIn& in, double now);
 bool hand_swing(int h, float speed, double now, bool fist_only = false);
 float chop_level(int h, double now);
 
+bool person_ahead(const float look[3], const float from[3], float range, float ahead_cos, float near_m, uint32_t* obj, float* dist, float way[3]);
+bool person_distance(uint32_t obj, const float from[3], float* dist);
+
 struct ClubIn {
     bool ok = false;
     float M[16] = {};

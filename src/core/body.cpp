@@ -35,6 +35,7 @@
 #include "core/dual_pass.h"
 #include "core/fcensus.h"
 #include "core/fps_move.h"
+#include "core/knife_fight.h"
 #include "core/gpu_stages.h"
 #include "core/hands.h"
 #include "core/held_prop.h"
@@ -8261,6 +8262,36 @@ struct ClimbWrap {
     JohnHand::Quat q[JohnHand::kJointCount];
 };
 ClimbWrap g_climb_wrap[2];
+constexpr double kRungEaseMs = 90.0, kRungWrapMs = 170.0;
+constexpr float kRungRadius = 0.02f, kRungFarM = 0.60f;
+struct RungPin {
+    double ms = -1e12;
+    float w = 0.0f;
+    float d[3] = {};
+};
+RungPin g_rung_pin[2];
+void rung_pin(int hand, int ctrl, const float wrist[3], const float R[9], bool first, float T[3]) {
+    RungPin& p = g_rung_pin[hand];
+    if (first) {
+        climb::HoldSurface hs;
+        bool on = ctrl >= 0 && ctrl <= 1 && climb::hold_surface(ctrl, &hs) && hs.rung;
+        if (on) {
+            float d[3], l2 = 0.0f;
+            for (int k = 0; k < 3; ++k) {
+                d[k] = hs.point[k] + hs.n[k] * kRungRadius - (wrist[k] - R[k * 3 + 2] * 0.08f);
+                l2 += d[k] * d[k];
+            }
+            if (l2 < kRungFarM * kRungFarM) std::memcpy(p.d, d, sizeof(d));
+            else on = false;
+        }
+        const double now = log::now_ms();
+        const float step = static_cast<float>(std::fmin(1.0, std::fmax(0.0, (now - p.ms) / kRungEaseMs)));
+        p.w = on ? std::fmin(1.0f, p.w + step) : std::fmax(0.0f, p.w - step);
+        p.ms = now;
+    }
+    if (p.w > 0.0f)
+        for (int k = 0; k < 3; ++k) T[k] += p.d[k] * p.w;
+}
 bool climb_wrap(float* s, int n, int hand, int ctrl, const float* set_off) {
     if (!g_wrap_climb.load(std::memory_order_relaxed) || hand < 0 || hand > 1) return false;
     climb::HoldSurface hs;
@@ -8268,6 +8299,7 @@ bool climb_wrap(float* s, int n, int hand, int ctrl, const float* set_off) {
         g_climb_wrap[hand].since = -1.0;
         return false;
     }
+    if (hs.rung && log::now_ms() - hs.since < kRungWrapMs) return false;
     if (set_off)
         for (int k = 0; k < 3; ++k) {
             hs.point[k] -= set_off[k];
@@ -8307,7 +8339,9 @@ bool climb_wrap(float* s, int n, int hand, int ctrl, const float* set_off) {
                 if (el < 1e-4) e[0] = 1.0, e[1] = 0.0, e[2] = 0.0, el = 1.0;
             }
             for (double& v : e) v /= el;
-            constexpr double kR = 0.5;
+            const double kR = hs.rung ? kRungRadius : 0.5;
+            if (hs.rung)
+                for (int k = 0; k < 3; ++k) e[k] = hs.axis[k];
             double a[3], b[3];
             for (int k = 0; k < 3; ++k) {
                 const double c = hs.point[k] - nrm[k] * kR;
@@ -9664,6 +9698,7 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
             to_set(f.ik_t[h], T, true);
             if (f.coll_hand_on[h])  // [Hands] GunCollision (2026-10-29): an empty hand drawn off a gun held still (its IK only)
                 for (int k = 0; k < 3; ++k) T[k] += f.coll_hand[h][k];
+            rung_pin(h, f.ctrl[h], f.ik_t[h], f.ik_r[h], slot == 0, T);
             to_set(f.ik_pole[h], pole, false);
             if (h == fh && fore_ok && slot == 0) {
                 pub_fore = true;
@@ -13924,6 +13959,7 @@ uint64_t hk_obj_set_matrix(uintptr_t obj, const float* m) {
             }
         }
     }
+    if (item_w == 22) knife_fight::turn(&g_place_buf[0], &g_place_buf[4]);
     alignas(16) float ready[16];
     std::memcpy(ready, g_place_buf, sizeof(ready));
     {

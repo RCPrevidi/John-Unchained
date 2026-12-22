@@ -72,12 +72,15 @@ IXAudio2MasteringVoice* g_master = nullptr;
 IXAudio2SourceVoice* g_voice[kVoices] = {};
 uint32_t g_next = 0;
 
-constexpr int kFx = 8;
+constexpr int kFx = 14;
 constexpr int kFxSynth = 5;
 constexpr int kFxVoices = 4;
-const char* const kFxName[kFx] = {"whoosh", "kick", "stomp", "punch", "chop", "spin", "catch", "tick"};
-const char* const kFxKey[kFx] = {"SoundWhoosh", "SoundKick", "SoundStomp", "SoundPunch", "SoundChop", "SoundSpin", "SoundCatch", "SoundWatchTick"};
-const char* const kFxSection[kFx] = {"Strike", "Strike", "Strike", "Strike", "Strike", "Flywheel", "Flywheel", "Holsters"};
+const char* const kFxName[kFx] = {"whoosh", "kick", "stomp", "punch", "chop", "spin", "catch", "tick",
+                                  "knife_draw", "knife_flip", "knife_swing", "knife_thrust", "knife_hit", "knife_pull"};
+const char* const kFxKey[kFx] = {"SoundWhoosh", "SoundKick", "SoundStomp", "SoundPunch", "SoundChop", "SoundSpin", "SoundCatch", "SoundWatchTick",
+                                 "SoundDraw", "SoundFlip", "SoundSwing", "SoundThrust", "SoundHit", "SoundPull"};
+const char* const kFxSection[kFx] = {"Strike", "Strike", "Strike", "Strike", "Strike", "Flywheel", "Flywheel", "Holsters",
+                                     "Knife", "Knife", "Knife", "Knife", "Knife", "Knife"};
 struct FxSound {
     std::vector<int16_t> pcm;
     std::string path;
@@ -87,7 +90,7 @@ struct FxSound {
 };
 constexpr int kFxAltMax = 8;
 FxSound g_fx[kFx];
-std::atomic<bool> g_fx_ready{false}, g_fx_on{false}, g_fly_fx_on{false}, g_watch_fx_on{false};
+std::atomic<bool> g_fx_ready{false}, g_fx_on{false}, g_fly_fx_on{false}, g_watch_fx_on{false}, g_knife_fx_on{false};
 IXAudio2SourceVoice* g_fx_voice[kFxVoices] = {};
 uint32_t g_fx_next = 0;
 constexpr int kFxSpin = 5;
@@ -692,6 +695,11 @@ DWORD WINAPI audio_thread(void*) {
     log::info("[audio] [Flywheel] sounds: spin %s, catch %s", g_fx[5].from_wav ? g_fx[5].path.c_str() : "none (no WAV: silent)",
               g_fx[6].from_wav ? g_fx[6].path.c_str() : "none (no WAV: silent)");
     log::info("[audio] [Holsters] the pocket watch's tick: %s", g_fx[7].from_wav ? g_fx[7].path.c_str() : "none (no WAV: silent)");
+    {
+        int have = 0;
+        for (int i = 8; i < kFx; ++i) have += g_fx[i].from_wav ? 1 : 0;
+        log::info("[audio] [Knife] sounds: %d of %d WAVs found (a missing one is silent)", have, kFx - 8);
+    }
     load_vars();
     uint32_t seen = g_req.load(std::memory_order_acquire);
     for (;;) {
@@ -699,7 +707,7 @@ DWORD WINAPI audio_thread(void*) {
         bool var_on = false;
         for (int f = 0; f < kVars; ++f) var_on = var_on || g_var_on[f].load(std::memory_order_relaxed);
         const bool want = m == 0 || m == 2 || g_fx_on.load(std::memory_order_relaxed) || g_fly_fx_on.load(std::memory_order_relaxed) ||
-                          g_watch_fx_on.load(std::memory_order_relaxed) || var_on;
+                          g_watch_fx_on.load(std::memory_order_relaxed) || g_knife_fx_on.load(std::memory_order_relaxed) || var_on;
         if (g_lost.exchange(false)) {
             engine_close();
             if (want) log::warn("[audio] the device was lost or changed: reopening");
@@ -812,6 +820,10 @@ void set_flywheel_fx_enabled(bool on) {
 }
 void set_watch_fx_enabled(bool on) {
     if (g_watch_fx_on.exchange(on) != on) log::info("[audio] [Holsters] the pocket watch's tick %s", on ? "on" : "off");
+    if (g_wake) SetEvent(g_wake);
+}
+void set_knife_fx_enabled(bool on) {
+    if (g_knife_fx_on.exchange(on) != on) log::info("[audio] [Knife] sounds %s", on ? "on" : "off");
     if (g_wake) SetEvent(g_wake);
 }
 float fx_seconds(Fx f) {

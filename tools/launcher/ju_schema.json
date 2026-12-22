@@ -1,0 +1,897 @@
+{
+ "source": "tools/launcher/make_ju_schema.py",
+ "tabs": [
+  {
+   "name": "Hands and body",
+   "items": [
+    {
+     "type": "header",
+     "label": "Climbing and moving"
+    },
+    {
+     "type": "bool",
+     "label": "Climb ladders with your hands",
+     "help": "Grip a ladder and your hand takes the nearest rung; climb hand over hand, jump to get over the top.",
+     "section": "Controls",
+     "key": "HandLadders",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The game's own ladder climb for John",
+     "help": "Off, John never snaps onto a ladder by himself.",
+     "section": "Controls",
+     "key": "GameLadders",
+     "default": "0"
+    },
+    {
+     "type": "bool",
+     "label": "Rafts and trains carry your view",
+     "help": "Standing on something that moves, its motion carries you too.",
+     "section": "XR",
+     "key": "RoomScalePlatform",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Fix the height when you stand up",
+     "help": "If the view was centred while you sat, standing up for 2 seconds sets the height again.",
+     "section": "XR",
+     "key": "StandUpFixesHeight",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The jump button does the game's action when one is shown",
+     "section": "Controls",
+     "key": "JumpYieldsToPrompts",
+     "default": "1"
+    },
+    {
+     "type": "header",
+     "label": "Your hands on the guns"
+    },
+    {
+     "type": "bool",
+     "label": "The front hand closes round the gun's own shape",
+     "section": "Hands",
+     "key": "WrapGrips",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "A climbing hand closes on what it holds",
+     "section": "Hands",
+     "key": "WrapClimb",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The front hand goes under the fore-end",
+     "help": "The gun still points where your controllers say.",
+     "section": "Hands",
+     "key": "GlueUnder",
+     "default": "1"
+    },
+    {
+     "type": "choice",
+     "label": "The front thumb",
+     "options": [
+      {
+       "value": "forward",
+       "label": "Points forward along the gun"
+      },
+      {
+       "value": "wrap",
+       "label": "Closes round the gun"
+      }
+     ],
+     "section": "Hands",
+     "key": "WrapThumb",
+     "default": "forward"
+    },
+    {
+     "type": "bool",
+     "label": "A grab from above stays where you put it",
+     "section": "Hands",
+     "key": "TopGrabFree",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Your hand stops at the gun instead of passing through",
+     "section": "Hands",
+     "key": "HandStopsOnGuns",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Carry a long gun by its fore-end, and hand it over",
+     "section": "Hands",
+     "key": "CarryTwoHands",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Swap a gun from hand to hand",
+     "section": "Hands",
+     "key": "HandSwap",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Swap pistols and revolvers too",
+     "requires": "enabled only when HandSwap=1",
+     "section": "Hands",
+     "key": "HandSwapSidearms",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Steadier aim with a second hand on a sidearm",
+     "help": "100 % = no steadying; lower = steadier.",
+     "min": 0.1,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Hands",
+     "key": "SupportSteady",
+     "default": "0.5"
+    },
+    {
+     "type": "number",
+     "label": "Long guns drawn at this size",
+     "help": "Only the drawing; the shot stays the same.",
+     "min": 0.7,
+     "max": 1.5,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Hands",
+     "key": "LongGunSize",
+     "default": "1.00"
+    },
+    {
+     "type": "bool",
+     "label": "A dot where a mounted gun points",
+     "section": "Hands",
+     "key": "MountedGunReticle",
+     "default": "1"
+    },
+    {
+     "type": "header",
+     "label": "John's body"
+    },
+    {
+     "type": "number",
+     "label": "Body width",
+     "min": 0.7,
+     "max": 1.5,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Body",
+     "key": "BodyGirth",
+     "default": "1.15"
+    },
+    {
+     "type": "number",
+     "label": "Arm width",
+     "min": 0.7,
+     "max": 1.5,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Body",
+     "key": "ArmGirth",
+     "default": "1.20"
+    },
+    {
+     "type": "number",
+     "label": "Arm length",
+     "min": 0.8,
+     "max": 1.3,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Body",
+     "key": "ArmLength",
+     "default": "1.10"
+    },
+    {
+     "type": "number",
+     "label": "How much John leans forward with you",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Body",
+     "key": "LeanForward",
+     "default": "0.20"
+    }
+   ]
+  },
+  {
+   "name": "Fighting",
+   "items": [
+    {
+     "type": "header",
+     "label": "Punches, kicks, chops"
+    },
+    {
+     "type": "bool",
+     "label": "John Unchained's strikes",
+     "help": "Off = the game's own kick and punch.",
+     "section": "Strike",
+     "key": "On",
+     "default": "1"
+    },
+    {
+     "type": "choice",
+     "label": "Punches",
+     "requires": "enabled only when [Strike] On=1",
+     "options": [
+      {
+       "value": "auto",
+       "label": "Automatic (your real fist when it can)"
+      },
+      {
+       "value": "mod",
+       "label": "Always your real fist"
+      },
+      {
+       "value": "game",
+       "label": "Always the game's punch"
+      },
+      {
+       "value": "both",
+       "label": "Both (a hit can count twice)"
+      }
+     ],
+     "section": "Strike",
+     "key": "FistStrike",
+     "default": "auto"
+    },
+    {
+     "type": "bool",
+     "label": "Karate chop",
+     "help": "A swing with a flat hand.",
+     "requires": "enabled only when [Strike] On=1",
+     "section": "Strike",
+     "key": "Chop",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Kicks turn toward the nearest person",
+     "requires": "enabled only when [Strike] On=1",
+     "section": "Strike",
+     "key": "KickHome",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Kicks need the grips too",
+     "help": "Off = both triggers with nothing in hand; on = both triggers and both grips.",
+     "requires": "enabled only when [Strike] On=1",
+     "section": "Strike",
+     "key": "KickNeedsGrips",
+     "default": "0"
+    },
+    {
+     "type": "number",
+     "label": "Chance that a kick knocks down",
+     "requires": "enabled only when [Strike] On=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Strike",
+     "key": "KnockDownKick",
+     "default": "0.5"
+    },
+    {
+     "type": "number",
+     "label": "Chance that a punch knocks down",
+     "requires": "enabled only when [Strike] On=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Strike",
+     "key": "KnockDownPunch",
+     "default": "0"
+    },
+    {
+     "type": "number",
+     "label": "Chance that a chop knocks down",
+     "requires": "enabled only when [Strike] On=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Strike",
+     "key": "KnockDownChop",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "A stomp frightens the people around",
+     "requires": "enabled only when [Strike] On=1",
+     "section": "Strike",
+     "key": "StompTerror",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Strike sounds",
+     "requires": "enabled only when [Strike] On=1",
+     "section": "Strike",
+     "key": "Sounds",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Strike sounds volume",
+     "requires": "enabled only when [Strike] On=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Strike",
+     "key": "SoundVolume",
+     "default": "0.8"
+    },
+    {
+     "type": "header",
+     "label": "Knife and bayonet"
+    },
+    {
+     "type": "bool",
+     "label": "The knife hits only where its blade goes",
+     "help": "Off = a swing presses the game's own attack.",
+     "section": "Gestures",
+     "key": "KnifeBladeHits",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Knife fighting",
+     "help": "Thumb up at the sheath: point down. A tap of the knife hand's trigger turns the knife over. Trigger held: a slash or a thrust carries you forward.",
+     "requires": "enabled only when [Gestures] KnifeBladeHits=1",
+     "section": "Knife",
+     "key": "KnifeFight",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Slash: how far you step in (m)",
+     "help": "0 = no step.",
+     "requires": "enabled only when [Knife] KnifeFight=1",
+     "min": 0,
+     "max": 5,
+     "step": 0.25,
+     "written": "%.2f",
+     "section": "Knife",
+     "key": "Dash",
+     "default": "1.0"
+    },
+    {
+     "type": "number",
+     "label": "Thrust: how far you lunge (m)",
+     "help": "0 = no lunge.",
+     "requires": "enabled only when [Knife] KnifeFight=1",
+     "min": 0,
+     "max": 5,
+     "step": 0.25,
+     "written": "%.2f",
+     "section": "Knife",
+     "key": "DashThrust",
+     "default": "2.0"
+    },
+    {
+     "type": "number",
+     "label": "Seconds between two lunges",
+     "requires": "enabled only when [Knife] KnifeFight=1",
+     "min": 0,
+     "max": 10,
+     "step": 0.5,
+     "written": "%.2f",
+     "section": "Knife",
+     "key": "DashWait",
+     "default": "1.0"
+    },
+    {
+     "type": "number",
+     "label": "Seconds nobody can hurt you after a lunge",
+     "requires": "enabled only when [Knife] KnifeFight=1",
+     "min": 0,
+     "max": 5,
+     "step": 0.25,
+     "written": "%.2f",
+     "section": "Knife",
+     "key": "DashSafe",
+     "default": "0.5"
+    },
+    {
+     "type": "bool",
+     "label": "Lunges go toward the nearest person ahead",
+     "requires": "enabled only when [Knife] KnifeFight=1",
+     "section": "Knife",
+     "key": "DashHome",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Knife sounds volume",
+     "requires": "enabled only when [Knife] KnifeFight=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Knife",
+     "key": "SoundVolume",
+     "default": "0.8"
+    },
+    {
+     "type": "bool",
+     "label": "A thrust holds them on the blade",
+     "help": "Flick to throw them off, pull straight back to free the blade.",
+     "section": "Hands",
+     "key": "Pierce",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The knife fixes on the bolt-action rifle's muzzle",
+     "section": "Hands",
+     "key": "Bayonet",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Fist with the free hand while the other holds a gun",
+     "section": "Gestures",
+     "key": "OneHandFists",
+     "default": "1"
+    },
+    {
+     "type": "header",
+     "label": "Dead Eye and duels"
+    },
+    {
+     "type": "bool",
+     "label": "Paint targets by tapping the left trigger",
+     "help": "At Dead Eye level 3.",
+     "section": "DeadEye",
+     "key": "TapPaint",
+     "default": "1"
+    },
+    {
+     "type": "choice",
+     "label": "Duels",
+     "options": [
+      {
+       "value": "shot",
+       "label": "Aim and shoot"
+      },
+      {
+       "value": "marks",
+       "label": "Marks, fired with the trigger"
+      },
+      {
+       "value": "game",
+       "label": "The game's own"
+      }
+     ],
+     "section": "DeadEye",
+     "key": "DuelStyle",
+     "default": "shot"
+    },
+    {
+     "type": "bool",
+     "label": "No drawing before the opponent does",
+     "section": "DeadEye",
+     "key": "DuelDrawGate",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "Reloading and guns",
+   "items": [
+    {
+     "type": "header",
+     "label": "Rounds"
+    },
+    {
+     "type": "bool",
+     "label": "Rounds seen in the revolver's chambers",
+     "section": "Reload",
+     "key": "ChamberRounds",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Loading gates that open",
+     "section": "Reload",
+     "key": "LoadingGate",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Rounds stacked in your palm",
+     "section": "Reload",
+     "key": "MarbleStack",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "How near a round must be to load",
+     "help": "Higher is easier.",
+     "min": 0.5,
+     "max": 3,
+     "step": 0.1,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Reload",
+     "key": "LoadRingScale",
+     "default": "1.5"
+    },
+    {
+     "type": "header",
+     "label": "Actions"
+    },
+    {
+     "type": "bool",
+     "label": "The double-action trigger turns the cylinder and lifts the hammer",
+     "section": "Reload",
+     "key": "DoubleActionTrigger",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The bolt-action rifle's cocking piece moves",
+     "section": "Reload",
+     "key": "BoltCock",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The next round rises with the bolt",
+     "section": "Reload",
+     "key": "BoltRound",
+     "default": "1"
+    },
+    {
+     "type": "choice",
+     "label": "Where the second hand can hold a long gun",
+     "options": [
+      {
+       "value": "anywhere",
+       "label": "Anywhere on the gun"
+      },
+      {
+       "value": "ring",
+       "label": "The fore-end only"
+      }
+     ],
+     "section": "Reload",
+     "key": "TwoHandedGrab",
+     "default": "anywhere"
+    },
+    {
+     "type": "header",
+     "label": "Our models"
+    },
+    {
+     "type": "note",
+     "label": "Turn these off only if the models are not in your game (the setup puts them in)."
+    },
+    {
+     "type": "bool",
+     "label": "Shots leave the new barrels' ends",
+     "section": "Hands",
+     "key": "FitMuzzles",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The Lee-Enfield as the bolt-action rifle",
+     "section": "Reload",
+     "key": "EnfieldModel",
+     "default": "0"
+    },
+    {
+     "type": "bool",
+     "label": "The Colt Python as the double-action revolver",
+     "section": "Reload",
+     "key": "PythonModel",
+     "default": "0"
+    },
+    {
+     "type": "bool",
+     "label": "The Becker as the semi-auto shotgun",
+     "section": "Reload",
+     "key": "BeckerModel",
+     "default": "0"
+    },
+    {
+     "type": "header",
+     "label": "Spinning the cylinder"
+    },
+    {
+     "type": "bool",
+     "label": "Spin the open cylinder with a flick or your hand",
+     "section": "Flywheel",
+     "key": "Enabled",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Load while it spins",
+     "requires": "enabled only when [Flywheel] Enabled=1",
+     "section": "Flywheel",
+     "key": "RingReload",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Slap it to spin it faster",
+     "requires": "enabled only when [Flywheel] Enabled=1",
+     "section": "Flywheel",
+     "key": "HitBoost",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Spin volume",
+     "requires": "enabled only when [Flywheel] Enabled=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Flywheel",
+     "key": "SoundVolume",
+     "default": "0.8"
+    }
+   ]
+  },
+  {
+   "name": "Horse",
+   "items": [
+    {
+     "type": "header",
+     "label": "Reins"
+    },
+    {
+     "type": "bool",
+     "label": "Hold the reins with your hands",
+     "section": "Horse",
+     "key": "Reins",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Flick the reins to go faster",
+     "requires": "enabled only when [Horse] Reins=1",
+     "section": "Horse",
+     "key": "ReinsFlick",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The left stick helps to steer",
+     "requires": "enabled only when [Horse] Reins=1",
+     "section": "Horse",
+     "key": "ReinsStick",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Reins on wagons too",
+     "requires": "enabled only when [Horse] Reins=1",
+     "section": "Horse",
+     "key": "ReinsWagon",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Road speed in the bushes too",
+     "requires": "enabled only when [Horse] Reins=1",
+     "section": "Horse",
+     "key": "ReinsRoadSpeed",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "The reins rest on the horse's neck",
+     "requires": "enabled only when [Horse] Reins=1",
+     "section": "Horse",
+     "key": "ReinsNeckCollision",
+     "default": "1"
+    },
+    {
+     "type": "header",
+     "label": "Roads and falls"
+    },
+    {
+     "type": "bool",
+     "label": "The horse follows the road by itself",
+     "section": "Horse",
+     "key": "RoadFollow",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "The horse's fall damage",
+     "help": "100 % = the game's.",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Horse",
+     "key": "HorseFallDamage",
+     "default": "0.5"
+    },
+    {
+     "type": "header",
+     "label": "Saddle"
+    },
+    {
+     "type": "bool",
+     "label": "Long guns in scabbards on the saddle",
+     "section": "Holsters",
+     "key": "SaddleScabbards",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Show the guns in them",
+     "requires": "enabled only when SaddleScabbards=1",
+     "section": "Holsters",
+     "key": "ShowSaddleGuns",
+     "default": "1"
+    }
+   ]
+  },
+  {
+   "name": "Watch and sounds",
+   "items": [
+    {
+     "type": "header",
+     "label": "Pocket watch"
+    },
+    {
+     "type": "bool",
+     "label": "The pocket watch",
+     "section": "Holsters",
+     "key": "PocketWatch",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Call the watch to your hand",
+     "requires": "enabled only when [Holsters] PocketWatch=1",
+     "section": "Holsters",
+     "key": "WatchSummon",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Your money shown with the watch",
+     "requires": "enabled only when [Holsters] PocketWatch=1",
+     "section": "Holsters",
+     "key": "WatchMoney",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Map and satchel buttons while you hold it",
+     "help": "A or X = map, B or Y = satchel.",
+     "requires": "enabled only when [Holsters] PocketWatch=1",
+     "section": "Holsters",
+     "key": "WatchButtons",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Tick volume",
+     "requires": "enabled only when [Holsters] PocketWatch=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Holsters",
+     "key": "WatchTickVolume",
+     "default": "0.5"
+    },
+    {
+     "type": "header",
+     "label": "Sounds"
+    },
+    {
+     "type": "bool",
+     "label": "Spurs and reins sounds",
+     "section": "Spurs",
+     "key": "Enabled",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Spurs, walking",
+     "requires": "enabled only when [Spurs] Enabled=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.005,
+     "written": "%.3f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Spurs",
+     "key": "WalkVolume",
+     "default": "0.045"
+    },
+    {
+     "type": "number",
+     "label": "Spurs, running",
+     "requires": "enabled only when [Spurs] Enabled=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.005,
+     "written": "%.4f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Spurs",
+     "key": "RunVolume",
+     "default": "0.0825"
+    },
+    {
+     "type": "bool",
+     "label": "Spent cases heard on the ground",
+     "section": "Casings",
+     "key": "Enabled",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Cases volume",
+     "requires": "enabled only when [Casings] Enabled=1",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Casings",
+     "key": "Volume",
+     "default": "0.5"
+    }
+   ]
+  }
+ ]
+}

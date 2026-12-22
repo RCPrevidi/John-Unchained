@@ -21,7 +21,19 @@ License (https://pixabay.com/service/license-summary/). Thank you to their maker
 | `RDRVR_fx_reins.wav` | whip-snap (242215) | universfield |
 | `RDRVR_fx_tick.wav` | clock-wheel (364926) | spinopel |
 | `RDRVR_fx_spin.wav` | revolver-barrel-spin (611054) + Bicycle wheel FX (39267) | creator-12; freesound_community (original: ZoshP, Freesound) |
+| `RDRVR_fx_knife_draw.wav` | knife-draw (48223) | freesound_community |
+| `RDRVR_fx_knife_flip.wav` | knife-flip (432147) | sumaga123 |
+| `RDRVR_fx_knife_swing.wav` | sword-sound-2 (36274) | freesound_community |
+| `RDRVR_fx_knife_thrust.wav`, `RDRVR_fx_knife_pull.wav` | knife-stab-pull (260276) | musicholder |
+| `RDRVR_fx_knife_hit.wav` | sword-blade-slicing-flesh (352708) | universfield |
 | `RDRVR_fx_casing_01..25.wav` | bullet casing drops (two Pixabay sounds, pages to be added) | to be added |
+
+The setup can also put in two mods by other people, from the files you download from their own pages. They are not part
+of John Unchained: **Gun Barrel Smoke** by Omarock (https://www.nexusmods.com/reddeadredemption/mods/430) and **Reality
+Redemption** (https://www.nexusmods.com/reddeadredemption/mods/219).
+
+**RedHook** by K3rhos (https://github.com/K3rhos/RedHookSDK) runs the mod's gameplay plugin. The setup downloads it from its
+author's own release page. Thank you, K3rhos.
 
 The click sounds (`RDRVR_click_*.wav`), the stomp, chop and fallback sounds come from RDRVR or are made by the mod's
 own code.

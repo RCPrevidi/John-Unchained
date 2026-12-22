@@ -30,12 +30,14 @@ void set_click_volume(float v, bool save);
 // "sound": the state; "sound click [left|right] [revolver|rifle|shotgun]", "sound mode sound|buzz|both|off", "sound volume <0..1>",
 std::string command(const std::string& line);
 
-enum class Fx : int { Whoosh = 0, KickThump = 1, StompThump = 2, PunchThump = 3, ChopSmack = 4, FlySpin = 5, FlyCatch = 6, WatchTick = 7 };
+enum class Fx : int { Whoosh = 0, KickThump = 1, StompThump = 2, PunchThump = 3, ChopSmack = 4, FlySpin = 5, FlyCatch = 6, WatchTick = 7,
+                      KnifeDraw = 8, KnifeFlip = 9, KnifeSwing = 10, KnifeThrust = 11, KnifeHit = 12, KnifePull = 13 };
 void fx(Fx f, float gain, float pan);
 float fx_seconds(Fx f);
 void set_fx_enabled(bool on);
 void set_flywheel_fx_enabled(bool on);
 void set_watch_fx_enabled(bool on);
+void set_knife_fx_enabled(bool on);
 
 void casing(float gain, float pan);
 void set_casings_enabled(bool on);

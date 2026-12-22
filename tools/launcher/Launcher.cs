@@ -1,6 +1,6 @@
-// RDRVR Launcher: the window. Three tabs: Graphics (the mod's render settings and the in-headset menu's presets),
+// RDRVR Launcher: the window. Four tabs: Graphics (the mod's render settings and the in-headset menu's presets),
 // Mod settings (every setting of the in-headset menu's tabs, from menu_schema.json: tools/launcher/README.md says how
-// it is made from src/core/menu.cpp) and Controls (the picture, Controls.cs). Save writes the changed keys to the
+// it is made from src/core/menu.cpp), John Unchained (our own settings, from ju_schema.json) and Controls (the picture, Controls.cs). Save writes the changed keys to the
 // user file (Core.cs); Play saves, then starts the game the normal way.
 //   RDRVR_Launcher.exe                          the window
 //   RDRVR_Launcher.exe --at-start <pid> <s>     opened by the mod at the game's start (AtStart, Core.cs): Play saves and
@@ -93,20 +93,26 @@ public class Tab {
 }
 
 public static class Schema {
-    public static List<Tab> Tabs = new List<Tab>();
+    public static List<Tab> Tabs = new List<Tab>();    // the in-headset menu's (menu_schema.json): the Mod settings tab
+    public static List<Tab> JuTabs = new List<Tab>();  // John Unchained's own (ju_schema.json, make_ju_schema.py): its tab
     public static string Source = "";
     public static List<KeyValuePair<string, string>> Weapons = new List<KeyValuePair<string, string>>();  // (token, label) by the menu's index
 
     public static void Load() {
+        Load("menu_schema.json", Tabs);
+        Load("ju_schema.json", JuTabs);
+    }
+
+    static void Load(string name, List<Tab> into) {
         Assembly a = Assembly.GetExecutingAssembly();
-        string res = a.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith("menu_schema.json"));
+        string res = a.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith(name));
         if (res == null) return;
         string json;
         using (StreamReader r = new StreamReader(a.GetManifestResourceStream(res))) json = r.ReadToEnd();
         JavaScriptSerializer js = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
         Dictionary<string, object> root = js.Deserialize<Dictionary<string, object>>(json);
         object v;
-        if (root.TryGetValue("source", out v)) Source = Convert.ToString(v);
+        if (into == Tabs && root.TryGetValue("source", out v)) Source = Convert.ToString(v);
         if (root.TryGetValue("weapon_tokens", out v) && v is ArrayList)
             foreach (object w in (ArrayList)v) {
                 Dictionary<string, object> wd = w as Dictionary<string, object>;
@@ -138,12 +144,12 @@ public static class Schema {
                     }
                 }
             }
-            Tabs.Add(tab);
+            into.Add(tab);
         }
     }
 
     public static Item Find(string section, string key) {
-        foreach (Tab t in Tabs)
+        foreach (Tab t in Tabs.Concat(JuTabs))
             foreach (Item i in t.Items)
                 if (i.Key != null && string.Equals(i.Section, section, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(i.Key, key, StringComparison.OrdinalIgnoreCase))
@@ -153,7 +159,7 @@ public static class Schema {
 
     // a compound item (several keys or a runtime list) that writes this "Section.Key" (not a preset, which writes many)
     public static Item FindCompound(string sectionKey) {
-        foreach (Tab t in Tabs)
+        foreach (Tab t in Tabs.Concat(JuTabs))
             foreach (Item j in t.Items)
                 if (j.Type == "compound" && !j.Presets && j.Keys.Any(k => string.Equals(k, sectionKey, StringComparison.OrdinalIgnoreCase))) return j;
         return null;
@@ -164,7 +170,7 @@ public static class Schema {
     public static Item FindKey(string section, string key) {
         Item i = Find(section, key);
         if (i != null) return i;
-        foreach (Tab t in Tabs)
+        foreach (Tab t in Tabs.Concat(JuTabs))
             foreach (Item j in t.Items)
                 if (j.Key != null && string.Equals(j.Key, key, StringComparison.OrdinalIgnoreCase)) return j;
         return null;
@@ -331,6 +337,7 @@ public class MainForm : Form {
 
         tabs.TabPages.Add(GraphicsPage());
         tabs.TabPages.Add(ModPage());
+        if (Schema.JuTabs.Count > 0) tabs.TabPages.Add(PagesOf("John Unchained", Schema.JuTabs));
         tabs.TabPages.Add(ControlsPage());
 
         TableLayoutPanel bar = new TableLayoutPanel { Dock = DockStyle.Bottom, Height = 52, ColumnCount = 5, Padding = new Padding(8, 6, 8, 6) };
@@ -820,14 +827,18 @@ public class MainForm : Form {
     }
 
     TabPage ModPage() {
-        TabPage p = new TabPage("Mod settings");
+        return PagesOf("Mod settings", Schema.Tabs);
+    }
+
+    TabPage PagesOf(string name, List<Tab> pages) {
+        TabPage p = new TabPage(name);
         TabControl inner = new TabControl { Dock = DockStyle.Fill };
-        foreach (Tab tab in Schema.Tabs) {
+        foreach (Tab tab in pages) {
             TabPage ip = new TabPage(tab.Name);
             ip.Controls.Add(ItemsPanel(tab.Items));
             inner.TabPages.Add(ip);
         }
-        if (Schema.Tabs.Count == 0) inner.TabPages.Add(new TabPage("(no menu schema in this build)"));
+        if (pages.Count == 0) inner.TabPages.Add(new TabPage("(no menu schema in this build)"));
         p.Controls.Add(inner);
         return p;
     }
@@ -867,23 +878,25 @@ public class MainForm : Form {
                 b.Save(Path.Combine(dir, "graphics.png"), System.Drawing.Imaging.ImageFormat.Png);
             }
         }
-        TabControl inner = tabs.TabPages[1].Controls.Count > 0 ? tabs.TabPages[1].Controls[0] as TabControl : null;
-        if (inner != null) {
-            tabs.SelectedIndex = 1;
-            for (int i = 0; i < inner.TabPages.Count; ++i) {
-                inner.SelectedIndex = i;
-                using (Bitmap b = new Bitmap(Width, Height)) {
-                    DrawToBitmap(b, new Rectangle(0, 0, Width, Height));
-                    b.Save(Path.Combine(dir, "mod_" + i + ".png"), System.Drawing.Imaging.ImageFormat.Png);
-                }
-                // the whole page, below the scroll too
-                TableLayoutPanel t = inner.TabPages[i].Controls.Count > 0 && inner.TabPages[i].Controls[0].Controls.Count > 0
-                                         ? inner.TabPages[i].Controls[0].Controls[0] as TableLayoutPanel : null;
-                if (t != null && t.Width > 0 && t.Height > 0)
-                    using (Bitmap b = new Bitmap(t.Width, t.Height)) {
-                        t.DrawToBitmap(b, new Rectangle(0, 0, t.Width, t.Height));
-                        b.Save(Path.Combine(dir, "page_" + i + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+        for (int page = 1; page <= 2 && page < tabs.TabPages.Count; ++page) {
+            TabControl inner = tabs.TabPages[page].Controls.Count > 0 ? tabs.TabPages[page].Controls[0] as TabControl : null;
+            if (inner != null) {
+                tabs.SelectedIndex = page;
+                for (int i = 0; i < inner.TabPages.Count; ++i) {
+                    inner.SelectedIndex = i;
+                    using (Bitmap b = new Bitmap(Width, Height)) {
+                        DrawToBitmap(b, new Rectangle(0, 0, Width, Height));
+                        b.Save(Path.Combine(dir, (page == 1 ? "mod_" : "ju_mod_") + i + ".png"), System.Drawing.Imaging.ImageFormat.Png);
                     }
+                    // the whole page, below the scroll too
+                    TableLayoutPanel t = inner.TabPages[i].Controls.Count > 0 && inner.TabPages[i].Controls[0].Controls.Count > 0
+                                             ? inner.TabPages[i].Controls[0].Controls[0] as TableLayoutPanel : null;
+                    if (t != null && t.Width > 0 && t.Height > 0)
+                        using (Bitmap b = new Bitmap(t.Width, t.Height)) {
+                            t.DrawToBitmap(b, new Rectangle(0, 0, t.Width, t.Height));
+                            b.Save(Path.Combine(dir, (page == 1 ? "page_" : "ju_page_") + i + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                        }
+                }
             }
         }
     }

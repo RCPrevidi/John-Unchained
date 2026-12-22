@@ -21,6 +21,7 @@
 #include "core/move_probe.h"
 #include "core/fps_move.h"
 #include "core/climb.h"
+#include "core/ladder.h"
 #include "core/gun_melee.h"
 #include "core/strike.h"
 #include "core/npc_grab.h"
@@ -53,6 +54,7 @@
 #include "core/probe.h"
 #include "core/hooks.h"
 #include "core/image_mem.h"
+#include "core/knife_fight.h"
 #include "core/log.h"
 #include "core/lum_check.h"
 #include "core/gpu_stages.h"
@@ -1024,6 +1026,7 @@ std::string execute(const std::vector<std::string>& t) {
         return b;
     }
     if (c == "strike") return strike::status();
+    if (c == "knife") return knife_fight::status();
     if (c == "sound") {  // the empty gun's click sound
         std::string line;
         for (size_t i = 0; i < t.size(); ++i) line += (i ? " " : "") + t[i];
@@ -1529,6 +1532,7 @@ std::string execute(const std::vector<std::string>& t) {
         return "tapped";
     }
     if (c == "fps") return fps_move::command(t);
+    if (c == "ladder") return ladder::status();
     if (c == "climb") return climb::command(t);
     if (c == "npcgrab") return npc_grab::command(t);
     if (c == "pad" && t.size() >= 3) {

@@ -2,8 +2,7 @@
 
 John Unchained is a fork of **[RDRVR](https://github.com/Disonomouss/RDRVR)** by Disonomouss, the native-stereo VR mod
 for the PC port of Red Dead Redemption. All of RDRVR is here, including its first-person (VRIK) body and its holsters;
-John Unchained makes those work in play and adds the hands-on play below. Version 0.6, tested with a Meta Quest 3 on
-Virtual Desktop.
+John Unchained makes those work in play and adds the hands-on play below. Version 0.7.
 
 > Unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. The pocket watch's
 > dial is made from your own game files when you install; the remodelled guns, knives and watch are our own models
@@ -13,12 +12,14 @@ Virtual Desktop.
 
 **Body and movement**
 - FPS-style movement with strafing, the stick's walk-to-sprint gait, sprint with A that follows the game's stamina.
-- Climbing with your hands, hands that stop on surfaces and guns, grabbing people.
+- Climbing with your hands, ladders rung by rung included; hands that stop on surfaces and guns, grabbing people.
 - Room-scale walking that rides moving platforms (rafts, trains), a hybrid snap/smooth turn.
 
 **Fighting with your body**
 - Kicks, stomps, punches, a karate chop and a flying kick that homes in, with knockdowns that never kill.
 - "Caveman John": a long gun carried from the top is a club.
+- Knife fighting: the knife comes out point down or point up by how your hand takes it, a tap of the trigger turns it over
+  in your fist, and with the trigger held a slash or a thrust carries John in at his man.
 
 **Guns by hand**
 - Work the lever, the pump, the bolt and the revolver's cylinder yourself; take rounds into your palm and thumb them in.
@@ -41,38 +42,52 @@ Virtual Desktop.
 
 ## Game versions
 
-- **v1.0.40:** played and tested in a headset.
+- **v1.0.40:** the version John Unchained is made on.
 - **v1.0.42** (current Steam / Rockstar Games Launcher / Epic): the dll carries the original RDRVR's addresses for this
-  version (`src/core/anchors_v42.inc`, made by `tools/make_v42_table.py`). Not tested by us: please report how it runs.
+  version (`src/core/anchors_v42.inc`, made by `tools/make_v42_table.py`). Climbing ladders by hand and the knife's dashes
+  need v1.0.40. Reports of how it runs are welcome.
 - Any other version: the mod stands down and the game shows on a flat screen, as RDRVR does.
 
 ## Install
 
-**Recommended:** [Reality Redemption](https://www.nexusmods.com/reddeadredemption/mods/219), which brings the
-[Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) (no Red Dead Redemption Nexus page of its own).
-With the loader, the game reads edited archives from `update\game\` and its own files stay untouched. **The loader must
-be named `version.dll`**: `dinput8.dll` is John Unchained's VR file. Reality Redemption's installer writes the loader as
-`dinput8.dll`; rename it to `version.dll` and run John Unchained's `Install.cmd` again.
+**One file:** download `John-Unchained-<version>-Setup.exe` from the [Releases](../../releases) page, close the game, open
+it and click **Install**. It:
 
-**Three steps, all required:**
+- finds the game (or asks for its folder) and copies the mod; files it replaces are kept and put back by the uninstall;
+- downloads [RedHook](https://www.nexusmods.com/reddeadredemption/mods/192) 0.8 by K3rhos from
+  [its GitHub page](https://github.com/K3rhos/RedHookSDK/releases/tag/v0.8), if you don't have it yet, and sets its
+  `RedHook.ini`. Thank you, K3rhos, for the idea and the go-ahead;
+- puts the models and the game text into the game's archives. MagicRDR is no longer needed;
+- renames the Ultimate ASI Loader to `version.dll` if Reality Redemption put it in `dinput8.dll`.
 
-1. Install [RedHook v0.8](https://www.nexusmods.com/reddeadredemption/mods/192) in the game folder, with
-   `[DirectXHook] Disabled=true` in its RedHook.ini.
-2. Download the release zip, unzip it and run `Install.cmd` (the zip's README.txt has the details). It uses RDRVR's file
-   names: install it in place of RDRVR, not beside it.
-3. **Put the models into the game with [MagicRDR](https://github.com/Foxxyyy/Magic-RDR/releases)**, into the
-   archive your set-up reads ([MODELS.md](MODELS.md) has both):
-   - **with the Ultimate ASI Loader:** `update\game\fragments.rpf` (copy `game\fragments.rpf` there first if it is not
-     there);
-   - **without it:** `game\fragments.rpf` itself, after a backup.
+Two more mods go in with it if you tick them. Each has a link to its page and a field for the file you download there:
 
-   Open it in MagicRDR and replace each entry of the same name with the file from the zip's `models` folder (29 files). **This step is not optional:** without it the pocket watch shows a 1 m test cube and the
-   guns' parts, muzzles and hands sit for guns you do not have.
+- [Reality Redemption](https://www.nexusmods.com/reddeadredemption/mods/219) goes in first: its own installer opens and you
+  click through it. It also asks for [ScriptHookRDR](https://www.nexusmods.com/reddeadredemption/mods/164), which gets a
+  field of its own.
+- [Gun Barrel Smoke](https://www.nexusmods.com/reddeadredemption/mods/430) by Omarock goes in last: smoke at the barrel that
+  shows in VR.
+
+Windows may warn that the file is from an unknown publisher (it is not signed): **More info**, then **Run anyway**.
+
+With the [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases)
+([Reality Redemption](https://www.nexusmods.com/reddeadredemption/mods/219) brings it) the models go into
+`update\game\` and the game's own files stay untouched. Without it they are added at the end of the game's own archives.
+Nothing in an archive is overwritten except its table of contents, which is kept beside it (`*.ju-undo`).
+
+**Uninstall:** `John_Unchained_Uninstall.exe` in the game folder puts the archives and files back as they were. A game
+update or "verify files" can also undo the models: open the setup again and click **Update / repair**.
+
+**Settings:** `RDRVR_Launcher\RDRVR_Launcher.exe` (it also opens as the game starts), tab **John Unchained**.
+
+By hand instead: the zip on the same page (its `README.txt` and `MODELS.txt` have the steps).
 
 ## Building
 
 As RDRVR (below), plus `tools/watch_dial/build_watch_dial.ps1` (needs `vcpkg install zstd:x64-windows-static`) for the
-pocket watch's dial tool. `tools/package.ps1` makes the release zip.
+pocket watch's dial tool. `tools/package.ps1` makes the release zip, and `tools/setup` (Rust:
+`cargo build --release`, then `package_setup.ps1`) the one-file setup from it. `tools/launcher/make_ju_schema.py` makes the
+launcher's John Unchained tab.
 
 ---
 

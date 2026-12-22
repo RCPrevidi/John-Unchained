@@ -47,6 +47,7 @@
 #include "core/frame_probe.h"
 #include "core/playback.h"
 #include "core/gpu_timer.h"
+#include "core/knife_fight.h"
 #include "core/log.h"
 #include "core/render_settings.h"
 #include "core/prepass_arrays.h"
@@ -78,6 +79,7 @@
 #include "core/world_coll.h"
 #include "core/fps_move.h"
 #include "core/traversal.h"
+#include "core/ladder.h"
 #include "core/xr.h"
 #include "core/zone_rings.h"
 #include "core/round_draw.h"
@@ -190,6 +192,7 @@ DWORD WINAPI bootstrap_thread(void*) {
     gun_melee::init();
     strike::init();
     offhand::init();  // [Hands] OffHandItems
+    knife_fight::init();
     watch::init();
     flywheel::init();
     whistle::init();
@@ -243,6 +246,7 @@ DWORD WINAPI bootstrap_thread(void*) {
         render_settings::install();
         bgfocus::install();  // [Debug] BackgroundFocus (test only: the bench's no-focus cycles)
         fps_move::install();
+        ladder::install();
         traversal::install();
         climb::init();
         npc_grab::init();

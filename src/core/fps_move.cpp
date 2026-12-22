@@ -768,6 +768,7 @@ void fall_damage_tick(double now) {
 }
 
 std::atomic<float> g_npc_scale{0.5f};
+std::atomic<double> g_shield_until{-1e12};
 std::atomic<bool> g_npc_dirty{false};
 uintptr_t s_nd_comp = 0;
 float s_nd_orig = 1.0f, s_nd_ours = std::numeric_limits<float>::quiet_NaN();
@@ -777,7 +778,9 @@ std::atomic<float> g_nd_game{-1.0f}, g_nd_now{-1.0f};
 void npc_damage_tick(double now) {
     if (now < s_nd_next && !g_npc_dirty.exchange(false)) return;
     s_nd_next = now + 1000.0;
-    const float scale = g_npc_scale.load(std::memory_order_relaxed);
+    const double shield = g_shield_until.load(std::memory_order_relaxed);
+    if (now < shield && shield < s_nd_next) s_nd_next = shield;
+    const float scale = now < shield ? 0.0f : g_npc_scale.load(std::memory_order_relaxed);
     const uintptr_t actor = player_actor();
     uintptr_t comp = 0;
     if (!actor || !rd(actor + 0x60, &comp) || !comp) return;
@@ -1439,6 +1442,12 @@ void dash(float vx, float vz, float ms, double now) {
     g_dash_vz.store(vz, std::memory_order_relaxed);
     g_dash_until.store(now + ms, std::memory_order_relaxed);
     log::info("[strike] the lunge: %.1f m/s for %.0f ms", std::sqrt(vx * vx + vz * vz), ms);
+}
+void dash_end() { g_dash_until.store(0.0, std::memory_order_relaxed); }
+void shield(double until_ms) {
+    if (!std::isfinite(until_ms)) return;
+    g_shield_until.store(until_ms, std::memory_order_relaxed);
+    g_npc_dirty.store(true, std::memory_order_relaxed);
 }
 void air_push(float vx, float vz, double now, float ms) {
     if (!g_hooked.load(std::memory_order_relaxed) || !std::isfinite(vx) || !std::isfinite(vz)) return;
