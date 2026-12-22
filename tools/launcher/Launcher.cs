@@ -1,6 +1,4 @@
-// RDRVR Launcher: the window. Four tabs: Graphics (the mod's render settings and the in-headset menu's presets),
 // Mod settings (every setting of the in-headset menu's tabs, from menu_schema.json: tools/launcher/README.md says how
-// it is made from src/core/menu.cpp), John Unchained (our own settings, from ju_schema.json) and Controls (the picture, Controls.cs). Save writes the changed keys to the
 // user file (Core.cs); Play saves, then starts the game the normal way.
 //   RDRVR_Launcher.exe                          the window
 //   RDRVR_Launcher.exe --at-start <pid> <s>     opened by the mod at the game's start (AtStart, Core.cs): Play saves and
@@ -93,8 +91,8 @@ public class Tab {
 }
 
 public static class Schema {
-    public static List<Tab> Tabs = new List<Tab>();    // the in-headset menu's (menu_schema.json): the Mod settings tab
-    public static List<Tab> JuTabs = new List<Tab>();  // John Unchained's own (ju_schema.json, make_ju_schema.py): its tab
+    public static List<Tab> Tabs = new List<Tab>();
+    public static List<Tab> JuTabs = new List<Tab>();
     public static string Source = "";
     public static List<KeyValuePair<string, string>> Weapons = new List<KeyValuePair<string, string>>();  // (token, label) by the menu's index
 

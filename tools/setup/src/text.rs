@@ -1,6 +1,3 @@
-//! The game's text tables (`strings/*.strtbl`): one text changed, the rest kept.
-//! u32 languages, u32 offset per language, ...; per language: u32 count, then entries of u32 key hash, 6 bytes,
-//! u32 characters (the closing 0 included), UTF-16 text, 10 bytes.
 
 use crate::rpf::{joaat, Archive, Edit, Res};
 use std::collections::HashMap;
@@ -11,7 +8,6 @@ fn le(b: &[u8], o: usize) -> Res<usize> {
 
 struct Table {
     offsets: Vec<usize>,
-    /// per language: key hash -> (entry's place, characters)
     keys: Vec<HashMap<u32, (usize, usize)>>,
 }
 
@@ -58,7 +54,6 @@ pub fn set(t: &[u8], lang: usize, key: &str, text: &str) -> Res<Vec<u8>> {
     Ok(o)
 }
 
-/// text_changes.tsv (table, language, key, text) worked into the archive's own tables.
 pub fn edits(a: &Archive, tsv: &str) -> Res<Vec<Edit>> {
     let mut out: Vec<Edit> = vec![];
     for l in tsv.trim_start_matches('\u{feff}').lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {

@@ -1,14 +1,3 @@
-//! The game's archives (RPF6): new versions of some files put into an archive, with an exact undo.
-//!
-//! What MagicRDR is used for by hand. The game's archive is a small encrypted table (one 20-byte record per file:
-//! name hash, length, place, flags) followed by the files. A file is replaced by ADDING the new one at the archive's
-//! end and pointing its record at it; the old file's bytes stay where they were. So nothing of the player's is ever
-//! overwritten except the table, and the undo is: put the old table back, cut the added end off.
-//!
-//! Before the first byte is written the old table goes into `<archive>.ju-undo` (the journal). A power cut at any
-//! moment leaves either the untouched archive or one the next run puts back from the journal.
-//!
-//! The archive key is never in this program: it is found in the player's own RDR.exe.
 
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes256, Block};
@@ -21,7 +10,7 @@ use std::path::{Path, PathBuf};
 pub type Res<T> = Result<T, String>;
 
 const ALIGN: u64 = 2048;
-const KEY_HINT: usize = 0x2293500; // v1.0.40
+const KEY_HINT: usize = 0x2293500;
 const ENCRYPTED: u32 = 0xffff_fffd;
 const RECORD: usize = 20;
 
@@ -44,7 +33,6 @@ pub fn sha(b: &[u8]) -> String {
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The game's name hash (Jenkins one-at-a-time, lower case).
 pub fn joaat(s: &str) -> u32 {
     let mut h = 0u32;
     for c in s.to_ascii_lowercase().bytes() {
@@ -57,7 +45,6 @@ pub fn joaat(s: &str) -> u32 {
     h.wrapping_add(h << 15)
 }
 
-// ---- the key
 
 #[derive(Clone)]
 pub struct Key(Aes256);
@@ -66,7 +53,6 @@ impl Key {
     pub fn new(k: &[u8]) -> Key {
         Key(Aes256::new_from_slice(k).expect("32 bytes"))
     }
-    /// 16 rounds of AES-256-ECB, as the game does it (a tail shorter than a block stays as it is).
     pub fn decrypt(&self, buf: &mut [u8]) {
         for c in buf.chunks_exact_mut(16) {
             let mut b = Block::default();
@@ -87,19 +73,16 @@ impl Key {
             c.copy_from_slice(&b);
         }
     }
-    /// The right key turns a table's first block into the root folder's record.
     fn fits(cand: &[u8], first: &[u8; 16]) -> bool {
         let mut b = *first;
         Key::new(cand).decrypt(&mut b);
         b[..12] == [0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 1]
     }
-    /// Found in the game's exe by trying it on an archive's first table block.
     pub fn find(exe: &[u8], first: &[u8; 16]) -> Option<Key> {
         let at = |o: usize| exe.get(o..o + 32).filter(|k| Key::fits(k, first)).map(Key::new);
         if let Some(k) = at(KEY_HINT) {
             return Some(k);
         }
-        // another game build: every 4th byte, skipping what cannot be a random key (few distinct bytes)
         (0..exe.len().saturating_sub(31)).step_by(4).find_map(|o| {
             let mut seen = [0u64; 4];
             for &v in &exe[o..o + 32] {
@@ -110,12 +93,10 @@ impl Key {
     }
 }
 
-// ---- the archive
 
 pub struct Archive {
     pub path: PathBuf,
     header: [u8; 16],
-    /// the table as stored in the file
     stored: Vec<u8>,
     table: Vec<u8>,
     encrypted: bool,
@@ -139,14 +120,12 @@ fn read_table(path: &Path) -> Res<([u8; 16], Vec<u8>, u64)> {
     Ok((h, t, size))
 }
 
-/// An archive's first table block, for `Key::find`; None for one stored without encryption (it needs no key).
 pub fn first_block(path: &Path) -> Res<Option<[u8; 16]>> {
     let (h, t, _) = read_table(path)?;
     Ok((be(&h, 12) == ENCRYPTED).then(|| t[..16].try_into().unwrap()))
 }
 
 pub struct Edit {
-    /// e.g. `fragments/revolver_cattleman01x.wft`
     pub path: String,
     pub data: Vec<u8>,
 }
@@ -175,8 +154,6 @@ impl Archive {
     fn rec(&self, i: usize) -> [u32; 5] {
         std::array::from_fn(|k| be(&self.table, RECORD * i + 4 * k))
     }
-    /// The record of a file by its path. Names are matched by hash: some archives' name lists are not where the header
-    /// says (Reality Redemption's).
     fn find(&self, path: &str) -> Res<usize> {
         let mut dir = 0usize;
         let parts: Vec<&str> = path.split('/').collect();
@@ -210,7 +187,6 @@ impl Archive {
         f.read_exact(&mut v).map_err(io(&self.path))?;
         Ok(v)
     }
-    /// A file's stored bytes. `plain`: it must be stored uncompressed, no resource (the text tables).
     pub fn read(&self, path: &str, plain: bool) -> Res<Vec<u8>> {
         let i = self.find(path)?;
         if plain && self.rec(i)[3] & 0xc000_0000 != 0 {
@@ -219,13 +195,11 @@ impl Archive {
         self.read_rec(i)
     }
 
-    /// The edit as this archive stores that file: wrapped when the entry is a compressed one.
     pub fn packed(&self, e: Edit) -> Res<Edit> {
         let c = self.rec(self.find(&e.path)?)[3];
         Ok(if c & 0xc000_0000 == 0x4000_0000 { Edit { data: zstd_wrap(&e.data)?, path: e.path } } else { e })
     }
 
-    /// Which of the edits the archive does not hold already; every one is checked against its entry.
     pub fn missing<'a>(&self, edits: &'a [Edit]) -> Res<Vec<&'a Edit>> {
         let mut out = vec![];
         for e in edits {
@@ -246,7 +220,6 @@ impl Archive {
             return Err(format!("{}: the archive has no room for it", e.path));
         }
         if c & 0x8000_0000 != 0 {
-            // a resource: its own header (RSC05, type, flags) must be of the entry's kind
             if e.data.len() < 12 || &e.data[..4] != b"RSC\x05" {
                 return Err(format!("{}: our file is not a game resource", e.path));
             }
@@ -264,8 +237,6 @@ impl Archive {
     }
 }
 
-// ---- compressed entries: the game keeps them as zstd (their record has 0x40000000 and the unpacked length). A small file
-// goes in as a zstd frame that stores it unpacked: one raw block, the header of the game's own kind (length in 2 bytes)
 
 const ZSTD: [u8; 5] = [0x28, 0xb5, 0x2f, 0xfd, 0x60];
 fn zstd_wrap(d: &[u8]) -> Res<Vec<u8>> {
@@ -274,24 +245,20 @@ fn zstd_wrap(d: &[u8]) -> Res<Vec<u8>> {
     }
     let mut v = ZSTD.to_vec();
     v.extend(((d.len() - 256) as u16).to_le_bytes());
-    v.extend(&((d.len() as u32) << 3 | 1).to_le_bytes()[..3]); // last block, raw, its length
+    v.extend(&((d.len() as u32) << 3 | 1).to_le_bytes()[..3]);
     v.extend(d);
     Ok(v)
 }
-/// The unpacked length of such a frame.
 fn zstd_wrapped(d: &[u8]) -> Option<u32> {
     let n = d.len().checked_sub(10)?;
     (d[..5] == ZSTD && u16::from_le_bytes([d[5], d[6]]) as usize + 256 == n).then_some(n as u32)
 }
 
-// ---- the journal
 
 #[derive(Serialize, Deserialize)]
 struct Journal {
     note: String,
-    /// "writing" until the archive is finished and checked, then "done"
     state: String,
-    /// this setup made the archive (a copy of the game's own in update\game): the undo deletes it
     created: bool,
     old_size: u64,
     old_table: String,
@@ -337,13 +304,9 @@ fn unhex(s: &str) -> Res<Vec<u8>> {
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum State {
-    /// no journal: nothing of ours recorded here
     Clean,
-    /// exactly as we left it: the undo is exact
     Ours,
-    /// our write was cut off part-way
     Interrupted,
-    /// another tool or a game update changed it after us
     ChangedSince,
 }
 
@@ -359,7 +322,6 @@ pub fn state(archive: &Path) -> Res<State> {
     Ok(if size == j.new_size && sha(&t) == j.new_table_sha256 { State::Ours } else { State::ChangedSince })
 }
 
-/// Puts the archive back exactly as it was before us. ChangedSince: nothing is touched.
 pub fn undo(archive: &Path) -> Res<State> {
     let st = state(archive)?;
     if st == State::Clean || st == State::ChangedSince {
@@ -392,7 +354,6 @@ pub fn undo(archive: &Path) -> Res<State> {
     Ok(st)
 }
 
-/// A journal that no longer fits its archive is set aside (kept), so a new one can be made.
 fn retire_journal(archive: &Path) -> Res<()> {
     let p = journal_path(archive);
     for n in 1.. {
@@ -422,10 +383,8 @@ fn copy_file(from: &Path, to: &Path, progress: &mut dyn FnMut(f32)) -> Res<()> {
     b.sync_all().map_err(io(to))
 }
 
-/// Where the edits go and what they start from.
 pub struct Target {
     pub archive: PathBuf,
-    /// the game's own archive, copied to `archive` first when `archive` does not exist
     pub stock: PathBuf,
 }
 
@@ -435,8 +394,6 @@ impl Target {
     }
 }
 
-/// Puts the edits in. Returns how many were new (0: all there already, nothing written). An earlier run of ours is
-/// undone first, so upgrades never pile up.
 pub fn apply(t: &Target, key: &Key, edits: &[Edit], progress: &mut dyn FnMut(f32)) -> Res<usize> {
     let ar = &t.archive;
     match state(ar)? {
@@ -452,7 +409,6 @@ pub fn apply(t: &Target, key: &Key, edits: &[Edit], progress: &mut dyn FnMut(f32
     if state(ar)? == State::Ours {
         undo(ar)?;
     }
-    // everything is worked out and checked before anything is written
     let base = Archive::open(t.base(), key)?;
     let todo = base.missing(edits)?;
     let mut table = base.table.clone();
@@ -504,7 +460,6 @@ pub fn apply(t: &Target, key: &Key, edits: &[Edit], progress: &mut dyn FnMut(f32
             fs::rename(&part, ar).map_err(io(ar))?;
         }
         let mut f = OpenOptions::new().read(true).write(true).open(ar).map_err(io(ar))?;
-        // the files first; the table, which makes the game see them, only once they are safely on the disk
         for (n, (_, at, e)) in plan.iter().enumerate() {
             f.seek(SeekFrom::Start(*at)).map_err(io(ar))?;
             f.write_all(&e.data).map_err(io(ar))?;
@@ -516,7 +471,6 @@ pub fn apply(t: &Target, key: &Key, edits: &[Edit], progress: &mut dyn FnMut(f32
         f.write_all(&stored).map_err(io(ar))?;
         f.sync_all().map_err(io(ar))?;
         drop(f);
-        // read it back: only our records differ, each file reads back
         let now = Archive::open(ar, key)?;
         for i in 0..base.count() {
             if now.rec(i) != base.rec(i) && !plan.iter().any(|p| p.0 == i) {
@@ -556,7 +510,6 @@ pub mod tests {
         v.extend(std::iter::repeat(fill).take(n));
         v
     }
-    /// A small archive with one folder: files (name, bytes, is a resource).
     pub fn make(path: &Path, dir: &str, files: &[(&str, Vec<u8>, bool)], encrypted: bool) {
         let n = files.len() + 2;
         let tl = (n * 20).div_ceil(16) * 16;
@@ -618,7 +571,6 @@ pub mod tests {
             assert_eq!(a.size % ALIGN, 0);
             let done = fs::read(&t.archive).unwrap();
             assert_eq!(apply(&t, &k, &edits(), &mut |_| {}).unwrap(), 0, "a second run writes nothing");
-            // an upgrade starts from the original again: the archive does not grow
             let mut e2 = edits();
             e2[0].data = res(138, 7, 20000);
             assert_eq!(apply(&t, &k, &e2, &mut |_| {}).unwrap(), 2);
@@ -634,7 +586,7 @@ pub mod tests {
         let (t, k) = (at(&d), Key::new(&key_bytes()));
         make(&t.archive, "tune", &[("a.fx", vec![7; 400], false), ("b.fx", vec![8; 400], false)], false);
         let mut f = fs::read(&t.archive).unwrap();
-        f[16 + 20 * 2 + 12] |= 0x40; // the first file's record: compressed
+        f[16 + 20 * 2 + 12] |= 0x40;
         fs::write(&t.archive, &f).unwrap();
         let a = Archive::open(&t.archive, &k).unwrap();
         let new = |p: &str| Edit { path: p.into(), data: vec![9; 5000] };
@@ -672,13 +624,13 @@ pub mod tests {
         j.state = "writing".into();
         for stage in 0..4 {
             let mut f = match stage {
-                0 => before.clone(),                                     // the journal only
-                1 => [&before[..], &after[before.len()..][..3000]].concat(), // part of the files
-                2 => [&before[..], &after[before.len()..]].concat(),     // all files, the old table
+                0 => before.clone(),
+                1 => [&before[..], &after[before.len()..][..3000]].concat(),
+                2 => [&before[..], &after[before.len()..]].concat(),
                 _ => after.clone(),
             };
             if stage == 3 {
-                f[16..40].copy_from_slice(&before[16..40]); // half a table
+                f[16..40].copy_from_slice(&before[16..40]);
             }
             fs::write(&t.archive, &f).unwrap();
             save_journal(&t.archive, &j).unwrap();

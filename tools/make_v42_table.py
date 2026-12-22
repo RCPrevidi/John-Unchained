@@ -1,11 +1,3 @@
-"""Write src/core/anchors_v42.inc: the original RDRVR's anchor table for RDR.exe v1.0.42, in this tree's row order.
-
-This tree's anchors.inc is the v1.0.40 table. The dll carries both and picks one by the running exe's TimeDateStamp and
-SizeOfImage (anchors.cpp). The v1.0.42 rows are taken unchanged from upstream's generated anchors.inc (made by
-tools/gen_anchors.py on v1.0.42); a row this tree added that upstream lacks is written absent (rva 0).
-
-    python tools/make_v42_table.py <upstream anchors.inc>     (git show fc3dfde:src/core/anchors.inc > file)
-"""
 import pathlib
 import re
 import sys

@@ -1,4 +1,3 @@
-//! The window: what was found, one big button, a progress bar, what was done.
 
 use crate::extras::{self, Extras, Smoke};
 use crate::install::{self, Look, Say};
@@ -17,16 +16,13 @@ enum Msg {
     End(Result<(), String>),
 }
 
-/// One of the other mods: its tick and where its download is.
 #[derive(Default)]
 struct Mod {
     on: bool,
     path: String,
-    /// the player touched it: nothing is filled in over that
     mine: bool,
 }
 impl Mod {
-    /// A download that turned up goes into the field, until the player writes there.
     fn found(&mut self, p: &Option<PathBuf>, tick: bool) {
         if let (Some(p), false) = (p, self.mine) {
             let p = p.display().to_string();
@@ -40,7 +36,6 @@ impl Mod {
         let p = self.path.trim().trim_matches('"');
         (!p.is_empty()).then(|| PathBuf::from(p)).filter(|p| p.exists())
     }
-    /// The page, the field, Browse.
     fn field(&mut self, ui: &mut egui::Ui, busy: bool, name: &str, url: &str) {
         ui.horizontal(|ui| {
             ui.add_space(18.0);
@@ -68,7 +63,6 @@ impl Mod {
 
 struct App {
     redhook: Mod,
-    /// RedHook could not be downloaded: the field for it shows
     by_hand: bool,
     reality: Mod,
     hook: Mod,
@@ -120,7 +114,6 @@ pub fn show(game: Option<PathBuf>, start: Option<Job>, given: Extras) {
         }),
     );
     if let Err(e) = r {
-        // no window possible (a very old graphics driver): say so, with the way that needs none
         rfd::MessageDialog::new()
             .set_title("John Unchained")
             .set_description(format!("The setup's window could not open ({e}).\nIn a command prompt, run this file with: --install --quiet\nThe result is in {}", crate::log_path().display()))
@@ -128,7 +121,6 @@ pub fn show(game: Option<PathBuf>, start: Option<Job>, given: Extras) {
     }
 }
 
-/// Starts this program again with administrator rights, going straight to the job.
 fn elevate(job: Job, game: &Path, extras: &Extras) -> bool {
     let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let Ok(me) = std::env::current_exe() else { return false };
@@ -148,7 +140,6 @@ fn open(what: &str) {
 }
 
 impl App {
-    /// Ticks and files named on the command line (this program started again as administrator).
     fn given(&mut self, e: &Extras) {
         let smoke = if let Smoke::From(p) = &e.smoke { Some(p) } else { None };
         for (m, p) in [(&mut self.redhook, e.redhook.as_ref()), (&mut self.reality, e.reality.as_ref()), (&mut self.hook, e.hook.as_ref()), (&mut self.smoke, smoke)] {
@@ -164,7 +155,6 @@ impl App {
         self.hook.found(&self.look.hook_download, false);
         self.smoke.found(&self.look.smoke_download, true);
     }
-    /// What is ticked and there.
     fn extras(&self) -> Extras {
         Extras {
             redhook: self.redhook.file().filter(|_| self.by_hand),
@@ -217,7 +207,7 @@ impl App {
                     self.worker = None;
                     self.refresh();
                     self.by_hand |= !self.look.redhook && self.end.as_ref().is_some_and(|e| e.as_ref().is_err_and(|e| e.starts_with("RedHook could not")));
-                    self.reality.on &= !self.look.reality; // (done: the next click does not do it again)
+                    self.reality.on &= !self.look.reality;
                 }
             }
         }
@@ -232,7 +222,7 @@ impl App {
 fn row(ui: &mut egui::Ui, ok: Color32, name: &str, what: &str) {
     ui.horizontal_wrapped(|ui| {
         let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
-        ui.painter().circle_filled(r.center(), 4.0, ok); // (drawn: the font has no dot)
+        ui.painter().circle_filled(r.center(), 4.0, ok);
         ui.label(RichText::new(name).strong());
         ui.label(what);
     });
@@ -324,7 +314,6 @@ impl eframe::App for App {
                 if self.smoke.on {
                     self.smoke.field(ui, busy, "Gun Barrel Smoke", extras::SMOKE_URL);
                 }
-                // notice a download still missing
                 let waits = hook || (self.by_hand && !l.redhook && self.redhook.file().is_none()) || need(&self.reality, false) || need(&self.smoke, l.smoke && !self.reality.on);
                 if waits && !busy {
                     if self.looked.elapsed() > Duration::from_secs(2) {

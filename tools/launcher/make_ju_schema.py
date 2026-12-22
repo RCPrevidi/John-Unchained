@@ -1,6 +1,3 @@
-"""Makes ju_schema.json, the launcher's "John Unchained" tab (same item format as menu_schema.json).
-Defaults come from config/RDRVR.ini; a key missing there, listed twice, already on the Mod settings tab, or with a default
-outside its choices or range stops the script. Run it after adding a setting here:  python tools/launcher/make_ju_schema.py"""
 import json
 import os
 import re

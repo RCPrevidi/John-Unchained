@@ -1,12 +1,3 @@
-"""Generate src/core/locate_sig.inc: byte patterns for the game code and data that ladders, FpsMove and the knife's dashes use,
-from the read-only research\\RDR.exe (v1.0.40), so that locate.cpp finds them in another build of the game.
-
-LFUNC(name, rva, n, bytes, mask): a function, the parts that move when code moves masked out; unique in .text.
-LREF(name, rva, site rva, disp offset, end offset, n, bytes, mask): an instruction addressing a global, unique in .text.
-The structure offsets in these bytes are NOT masked: a build that lays the game's objects out differently is not matched.
-
-    python tools/gen_locate.py [RDR.exe]
-"""
 import array
 import bisect
 import pathlib

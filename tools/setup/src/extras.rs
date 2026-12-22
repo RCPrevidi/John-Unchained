@@ -1,9 +1,3 @@
-//! Other people's mods the setup can put in on request. Their makers do not allow the files to be passed on, so the player
-//! downloads them (page, field and Browse in the window) and the setup does the rest.
-//!   Reality Redemption   goes in FIRST, by its own installer, its two paths filled in; the player presses its buttons.
-//!                        That installer goes on only with ScriptHookRDR.dll in the game folder: the setup puts it there
-//!   Gun Barrel Smoke     goes in LAST, over whatever else is there: two small text files in tune_d11generic.rpf. Reality
-//!                        Redemption's own barrel smoke does not show in VR; this one does, and it takes the bullet trails away
 
 use crate::install::{check_closed, find_loader, find_named, free_space, io, unpack, Out, Say};
 use crate::rpf::{Archive, Edit, Res};
@@ -25,24 +19,20 @@ const SMOKE: [(&str, &str, &str); 2] = [
 
 #[derive(Default, Clone, Debug, PartialEq)]
 pub enum Smoke {
-    /// as it is: in stays in, out stays out
     #[default]
     Keep,
     Remove,
     From(PathBuf),
 }
-/// What the player ticked and where the downloads are.
 #[derive(Default, Clone, Debug, PartialEq)]
 pub struct Extras {
     pub reality: Option<PathBuf>,
-    /// ScriptHookRDR, which Reality Redemption's installer asks for
     pub hook: Option<PathBuf>,
     pub smoke: Smoke,
     pub redhook: Option<PathBuf>,
 }
 
 impl Extras {
-    /// For the same program started again (as administrator).
     pub fn to_args(&self) -> Vec<String> {
         let mut v = vec![];
         let mut p = |k: &str, p: &Path| v.extend([k.to_string(), p.display().to_string()]);
@@ -77,7 +67,6 @@ impl Extras {
     }
 }
 
-/// The folder in `d` (or up to `depth` below it) that has the file `name`.
 fn folder_with(d: &Path, name: &str, depth: u32) -> Option<PathBuf> {
     if d.join(name).is_file() {
         return Some(d.into());
@@ -98,9 +87,7 @@ pub fn find_smoke(dirs: &[PathBuf]) -> Option<PathBuf> {
     find_named(dirs, &["gun barrel smoke", "gun_barrel_smoke"], &|d| folder_with(d, SMOKE[0].0, 2).is_some())
 }
 
-// ---- Gun Barrel Smoke
 
-/// The two files out of the download, checked; nothing of the game is touched.
 pub fn read_smoke(from: &Path) -> Res<Vec<Edit>> {
     let tmp = std::env::temp_dir().join(format!("ju_smoke_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -127,18 +114,14 @@ pub fn read_smoke(from: &Path) -> Res<Vec<Edit>> {
     let _ = fs::remove_dir_all(&tmp);
     r
 }
-/// As this archive stores them (most are compressed in it).
 pub fn smoke_edits(a: &Archive, files: Vec<Edit>) -> Res<Vec<Edit>> {
     files.into_iter().map(|e| a.packed(e)).collect()
 }
 
-// ---- Reality Redemption
 
-/// Its archives and the loader that makes the game read them.
 pub fn has_reality(game: &Path) -> bool {
     ["mapres.rpf", "grassres.rpf", "vfx.rpf"].iter().all(|n| game.join(r"update\game").join(n).is_file()) && find_loader(game).is_some()
 }
-/// ScriptHookRDR.dll alone: its own loader is not needed beside the Ultimate ASI Loader, and has the mod's file name.
 pub fn install_hook(game: &Path, from: &Path, o: Out) -> Res<()> {
     let tmp = std::env::temp_dir().join(format!("ju_hook_{}", std::process::id()));
     let _ = fs::remove_dir_all(&tmp);
@@ -162,11 +145,9 @@ fn update_files(game: &Path) -> BTreeMap<PathBuf, (u64, Option<SystemTime>)> {
     let d = fs::read_dir(game.join(r"update\game")).into_iter().flatten().flatten();
     d.filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| (e.path(), (m.len(), m.modified().ok())))).collect()
 }
-/// What its installer reads at its start.
 fn settings(game: &Path, rr: &Path) -> String {
     format!("game_path = {}\r\nmod_path = {}\r\n", game.display(), rr.display())
 }
-/// (its Installer folder, its .rr file)
 fn parts(root: &Path) -> Option<(PathBuf, PathBuf)> {
     let inst = folder_with(root, REALITY_EXE, 3)?;
     let rr = [inst.parent()?, &inst].iter().find_map(|d| {
@@ -174,7 +155,6 @@ fn parts(root: &Path) -> Option<(PathBuf, PathBuf)> {
     })?;
     Some((inst, rr))
 }
-/// Before anything is changed: is there something to install, and room for it?
 pub fn check_reality(game: &Path, from: &Path) -> Res<()> {
     if from.is_dir() {
         parts(from).ok_or_else(|| format!("Reality Redemption's installer and .rr file are not in {}", from.display()))?;
@@ -231,7 +211,7 @@ pub fn install_reality(game: &Path, from: &Path, o: Out) -> Res<()> {
         Ok(())
     })();
     if tmp.is_dir() {
-        let _ = fs::remove_dir_all(&tmp); // (made above, by us)
+        let _ = fs::remove_dir_all(&tmp);
     }
     r
 }

@@ -1,5 +1,3 @@
-//! What the setup does to the game folder: the mod's files, RedHook, the models, the text, and the way back.
-//! The record it keeps (RDRVR_install.json) has the old installer's format, so either can upgrade the other's install.
 
 use crate::extras::{self, Extras, Smoke};
 use crate::rpf::{self, Archive, Edit, Key, Res, State, Target};
@@ -13,23 +11,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const REDHOOK_URL: &str = "https://www.nexusmods.com/reddeadredemption/mods/192?tab=files";
-/// K3rhos asked for it this way: from RedHook's own release page to the player, never inside our files.
 const REDHOOK_ZIP: &str = "https://github.com/K3rhos/RedHookSDK/releases/download/v0.8/RedHook.v0.8.zip";
 const REDHOOK_SHA: &str = "0e6b2a49ee27c8ff074747e045281082881477257d071f35e88dd5812cf4674f";
 pub const UNINSTALLER: &str = "John_Unchained_Uninstall.exe";
 const MANIFEST: &str = "RDRVR_install.json";
 const MARK: &[u8; 8] = b"JUSETUP1";
 const NO_WINDOW: u32 = 0x0800_0000;
-/// what earlier versions left at other places, and a test setting
 const LEFTOVERS: &[&str] = &["RDRVR_xr_runtime.txt", "RDRVR_Launcher.exe", "RDRVR_uninstall.ps1"];
-/// written while playing; removed by the uninstall
 const RUNTIME: &[&str] = &[
     "RDRVR.log", "RDRVR_status.json", "RDRVR_status.json.tmp", "RDRVR_cmd.txt", "RDRVR_cmd.txt.tmp", "RDRVR_text_dump.bin",
     "RDRVR_hud.rde", "RedHook.log", "RDRVR_framegraph_0.txt", "RDRVR_framegraph_1.txt", "RDRVR_framegraph_2.txt",
     "RDRVR_framegraph_3.txt", "RDRVR_xr_runtime.txt", "RDRVR_build_report.txt", "RDRVR_watch.bin",
 ];
 
-/// What the worker tells the window.
 pub enum Say {
     Line(String),
     Warn(String),
@@ -50,14 +44,12 @@ pub fn io(p: &Path) -> impl Fn(std::io::Error) -> String + '_ {
     }
 }
 
-// ---- the package: a zip after this program's own bytes, then its length (8 bytes) and a mark
 
 pub struct Package {
     pub version: String,
     files: BTreeMap<String, Vec<u8>>,
 }
 
-/// (this exe's bytes without the package, the package's length)
 fn split_exe() -> Res<(u64, u64)> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut f = File::open(&me).map_err(io(&me))?;
@@ -118,7 +110,6 @@ impl Package {
     }
 }
 
-// ---- finding the game
 
 fn steam_libraries() -> Vec<PathBuf> {
     use winreg::{enums::*, RegKey};
@@ -149,7 +140,6 @@ pub fn is_game(d: &Path) -> bool {
 pub fn find_game() -> Option<PathBuf> {
     use winreg::{enums::*, RegKey};
     let mut c = vec![];
-    // the uninstaller sits in the game folder; someone may put the setup there too
     if let Some(d) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
         c.push(d);
     }
@@ -169,7 +159,6 @@ pub fn find_game() -> Option<PathBuf> {
     c.into_iter().find(|d| is_game(d))
 }
 
-// ---- what is there
 
 #[derive(Default, Clone)]
 pub struct Look {
@@ -180,10 +169,8 @@ pub struct Look {
     pub reality_download: Option<PathBuf>,
     pub hook: bool,
     pub hook_download: Option<PathBuf>,
-    /// Gun Barrel Smoke, put in by this setup
     pub smoke: bool,
     pub smoke_download: Option<PathBuf>,
-    /// the Ultimate ASI Loader's file name in the game folder
     pub loader: Option<String>,
     pub installed: Option<String>,
     pub headset: Option<String>,
@@ -239,11 +226,9 @@ pub fn downloads() -> Vec<PathBuf> {
     v
 }
 
-/// RedHook as the player downloaded it: the newest archive or unpacked folder named so.
 pub fn find_redhook(dirs: &[PathBuf]) -> Option<PathBuf> {
     find_named(dirs, &["redhook"], &|d| redhook_in(d, 3).is_some())
 }
-/// The newest archive, or unpacked folder that `holds` it, with one of the names in its own.
 pub fn find_named(dirs: &[PathBuf], names: &[&str], holds: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     let mut hits = vec![];
     for e in dirs.iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
@@ -260,7 +245,6 @@ pub fn find_named(dirs: &[PathBuf], names: &[&str], holds: &dyn Fn(&Path) -> boo
     hits.sort();
     hits.pop().map(|h| h.1)
 }
-/// The folder inside `d` that holds RedHook.dll and its winmm.dll.
 fn redhook_in(d: &Path, depth: u32) -> Option<PathBuf> {
     if d.join("RedHook.dll").is_file() && d.join("winmm.dll").is_file() {
         return Some(d.into());
@@ -296,14 +280,12 @@ pub fn look(game: &Path) -> Look {
     }
 }
 
-// ---- the record
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Filed {
     file: String,
     sha256: String,
 }
-/// One value or a list: Windows PowerShell writes a list of one as the bare value.
 fn list<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
     use serde::de::Error;
     match serde_json::Value::deserialize(d)? {
@@ -333,10 +315,8 @@ fn load_manifest(game: &Path) -> Option<Manifest> {
     serde_json::from_str(s.trim_start_matches('\u{feff}')).ok()
 }
 
-// ---- the steps
 
 fn stamp() -> (String, String) {
-    // local time without a date library
     let o = Command::new("powershell").args(["-NoProfile", "-Command", "Get-Date -Format 'yyyyMMdd-HHmmss yyyy-MM-ddTHH:mm:ss'"]).creation_flags(NO_WINDOW).output();
     let s = o.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
     match s.split_once(' ') {
@@ -355,7 +335,6 @@ pub fn can_write(game: &Path) -> bool {
     ok
 }
 
-/// A running program's file cannot be opened for writing: this asks about THIS folder's game only.
 fn in_use(p: &Path) -> bool {
     p.is_file() && matches!(OpenOptions::new().write(true).open(p), Err(e) if e.raw_os_error() == Some(32))
 }
@@ -369,7 +348,6 @@ pub fn check_closed(game: &Path) -> Res<()> {
     Ok(())
 }
 
-/// The models' archive, the text's, the smoke's.
 fn targets(game: &Path, loader: bool) -> [Target; 3] {
     ["fragments.rpf", "strings_d11generic.rpf", "tune_d11generic.rpf"].map(|n| {
         let stock = game.join("game").join(n);
@@ -395,7 +373,6 @@ fn set_redhook_ini(game: &Path) -> Res<bool> {
     fs::write(&p, new).map_err(io(&p))?;
     Ok(true)
 }
-/// One key of an ini set; every other line kept.
 fn ini_set(old: &str, section: &str, key: &str, value: &str) -> String {
     let nl = if old.contains("\r\n") || old.is_empty() { "\r\n" } else { "\n" };
     let head = format!("[{section}]");
@@ -433,7 +410,6 @@ fn ini_set(old: &str, section: &str, key: &str, value: &str) -> String {
     s
 }
 
-/// A temporary file that goes with this.
 struct Gone(PathBuf);
 impl Drop for Gone {
     fn drop(&mut self) {
@@ -441,7 +417,6 @@ impl Drop for Gone {
     }
 }
 
-/// Windows' own tar.exe unpacks zip, 7z and (on Windows 11) rar.
 pub fn unpack(from: &Path, to: &Path) -> Res<()> {
     fs::create_dir_all(to).map_err(io(to))?;
     let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join(r"System32\tar.exe");
@@ -451,7 +426,6 @@ pub fn unpack(from: &Path, to: &Path) -> Res<()> {
     }
 }
 
-/// A file from the web by Windows' own curl.exe, and only if it is exactly the one expected.
 fn fetch(url: &str, sha: &str, to: &Path) -> Res<()> {
     let curl = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join(r"System32\curl.exe");
     let _ = fs::remove_file(to);
@@ -488,7 +462,7 @@ fn install_redhook(game: &Path, from: &Path, o: Out) -> Res<()> {
         for e in fs::read_dir(&dir).map_err(io(&dir))?.flatten().filter(|e| e.path().is_file()) {
             let to = game.join(e.file_name());
             if to.exists() {
-                continue; // never over a file the player has
+                continue;
             }
             fs::copy(e.path(), &to).map_err(io(&to))?;
             say!(o, "RedHook: {}", e.file_name().to_string_lossy());
@@ -520,10 +494,8 @@ fn put_file(to: &Path, data: &[u8]) -> Res<()> {
     Ok(())
 }
 
-/// Everything of ours out of the game's archives. True: something was.
 fn archives_back(game: &Path, o: Out) -> Res<bool> {
     let mut any = false;
-    // both places: the loader may have been added or removed since
     for t in targets(game, true).into_iter().chain(targets(game, false)) {
         match rpf::undo(&t.archive)? {
             State::Clean => {}
@@ -554,7 +526,6 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
         None => warn!(o, "This game version is not one the mod knows (1.0.40 or 1.0.42): it will show the game on a flat screen."),
     }
 
-    // -- everything that can say no, before anything is changed
     let web = std::env::temp_dir().join(format!("ju_redhook_{}.zip", std::process::id()));
     let _gone = Gone(web.clone());
     let mut redhook = ex.redhook.clone().filter(|p| !l.redhook && p.exists());
@@ -578,7 +549,6 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
         Smoke::From(p) => Some(extras::read_smoke(p)?),
         _ => None,
     };
-    // -- Reality Redemption before anything of ours: it writes whole archives, which ours then build on
     if let Some(from) = &ex.reality {
         let hook = ex.hook.clone().or(l.hook_download.clone()).filter(|p| p.exists());
         if !l.hook && hook.is_none() {
@@ -594,7 +564,6 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
     }
     let payload: Vec<(String, &Vec<u8>)> = pkg.under("payload/").map(|(k, v)| (k.replace('/', "\\"), v)).collect();
     let loader = l.loader.as_deref();
-    // (a second copy: Reality Redemption's, put over ours after an earlier install had moved the first to version.dll)
     let second = loader == Some("version.dll") && is_loader(&game.join("dinput8.dll"));
     let move_loader = loader == Some("dinput8.dll");
     if move_loader && game.join("version.dll").exists() {
@@ -635,10 +604,8 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
     drop(exe);
     Archive::open(mt.base(), &key)?.missing(&models)?;
     let tsv = pkg.files.get("text/text_changes.tsv").map(|v| String::from_utf8_lossy(v).into_owned()).unwrap_or_default();
-    // the text is an extra: a table it cannot read never stops the install
     let texts = Archive::open(tt.base(), &key).and_then(|a| text::edits(&a, &tsv));
 
-    // -- the archives first: if one fails, the mod's own files are still as they were
     if loader.is_some() {
         say!(o, "Ultimate ASI Loader found: the models go into update\\game, the game's own files stay untouched");
     } else {
@@ -655,7 +622,6 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
         Err(e) => warn!(o, "The game text was not changed ({e}). The mod works without it."),
     }
 
-    // -- the smoke, last of the archives; an extra too: it never stops the install
     match (smoke, &ex.smoke) {
         (Some(files), _) => {
             let put = Archive::open(st.base(), &key).and_then(|a| extras::smoke_edits(&a, files)).and_then(|e| rpf::apply(&st, &key, &e, &mut |_| {}));
@@ -669,7 +635,6 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
         _ => {}
     }
 
-    // -- RedHook, the loader's name
     if let Some(d) = &redhook {
         install_redhook(game, d, o)?;
     }
@@ -684,11 +649,9 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
         say!(o, "Renamed the Ultimate ASI Loader from dinput8.dll to version.dll (dinput8.dll is the mod's name)");
     }
 
-    // -- the mod's files; what they replace is kept
     let (stamp, iso) = stamp();
     let prev = load_manifest(game).unwrap_or_default();
     let mut m = Manifest { version: pkg.version.clone(), installed_at: iso, files: vec![], backups: prev.backups.clone() };
-    // a folder of its own for every install, also for two within one second
     let dir = (1..).map(|n| if n == 1 { format!("RDRVR_backup\\{stamp}") } else { format!("RDRVR_backup\\{stamp}-{n}") }).find(|d| !game.join(d).exists()).unwrap();
     let mut kept = vec![];
     for (n, (f, data)) in payload.iter().enumerate() {
@@ -710,7 +673,6 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
             b.files = kept.clone();
         }
         m.files.push(Filed { file: f.clone(), sha256: want });
-        // the record first: an install cut off here still uninstalls
         if n == 0 || kept.last() == Some(f) {
             save_manifest(game, &m, &prev)?;
         }
@@ -719,7 +681,6 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
     for f in LEFTOVERS {
         let _ = fs::remove_file(game.join(f));
     }
-    // the way out: this program without the package
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     let (own, _) = split_exe()?;
     let mut b = vec![0u8; own as usize];
@@ -748,7 +709,6 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
     Ok(())
 }
 
-/// `also`: an earlier install's files not replaced yet; they stay listed until this one is finished.
 fn save_manifest(game: &Path, m: &Manifest, also: &Manifest) -> Res<()> {
     let mut m = m.clone();
     for f in &also.files {
@@ -764,7 +724,6 @@ fn save_manifest(game: &Path, m: &Manifest, also: &Manifest) -> Res<()> {
     fs::rename(&tmp, &p).map_err(io(&p))
 }
 
-/// A path from the record, only if it stays inside the game folder.
 fn inside(game: &Path, f: &str) -> Option<PathBuf> {
     let ok = !f.is_empty() && !f.contains(':') && !f.starts_with(['\\', '/']) && !f.split(['\\', '/']).any(|p| p == "..");
     ok.then(|| game.join(f))
@@ -793,10 +752,9 @@ pub fn uninstall(game: &Path, o: Out) -> Res<()> {
     dirs.sort();
     dirs.dedup();
     for d in dirs {
-        let _ = fs::remove_dir(d); // only when empty
+        let _ = fs::remove_dir(d);
     }
     say!(o, "Removed the mod's files");
-    // the oldest copy of each file: what was there before the first install
     let mut back = std::collections::HashSet::new();
     for b in &m.backups {
         for f in &b.files {
@@ -810,7 +768,6 @@ pub fn uninstall(game: &Path, o: Out) -> Res<()> {
         }
     }
     for b in &m.backups {
-        // the copies go once they are back in place, nothing else in the folder does
         for f in &b.files {
             let (Some(from), Some(to)) = (inside(game, &format!("{}\\{f}", b.dir)), inside(game, f)) else { continue };
             if from.is_file() && to.is_file() {
@@ -835,7 +792,6 @@ pub fn uninstall(game: &Path, o: Out) -> Res<()> {
     Ok(())
 }
 
-/// v0.6's text script left a marker with its file's checksum and, sometimes, a backup beside it.
 fn old_text_undo(archive: &Path) -> Res<bool> {
     let with = |x: &str| PathBuf::from(format!("{}{x}", archive.display()));
     let (mark, bak) = (with(".ju-text"), with(".before-ju-text.bak"));
@@ -854,7 +810,6 @@ fn old_text_undo(archive: &Path) -> Res<bool> {
     Ok(true)
 }
 
-/// The uninstaller cannot delete itself while it runs: cmd does it a moment later.
 pub fn remove_self() {
     let Ok(me) = std::env::current_exe() else { return };
     if me.file_name() == Some(UNINSTALLER.as_ref()) {
@@ -926,7 +881,6 @@ mod tests {
         for loader in [false, true] {
             let g = fake_game(&format!("full{loader}"));
             if loader {
-                // Reality Redemption's: the loader under the mod's own name
                 let w: Vec<u8> = "Ultimate-ASI-Loader-x64".encode_utf16().flat_map(u16::to_le_bytes).collect();
                 fs::write(g.join("dinput8.dll"), w).unwrap();
             }
@@ -938,14 +892,14 @@ mod tests {
             let once = tree(&g);
             install(&g, &pkg("1", 9), &Extras::default(), &mut quiet()).unwrap();
             let mut twice = tree(&g);
-            twice.insert(MANIFEST.into(), once[MANIFEST].clone()); // its time differs
+            twice.insert(MANIFEST.into(), once[MANIFEST].clone());
             assert_eq!(once, twice, "installing again changes nothing");
             install(&g, &pkg("2", 8), &Extras::default(), &mut quiet()).unwrap();
             uninstall(&g, &mut quiet()).unwrap();
             fs::remove_file(g.join(UNINSTALLER)).unwrap();
             if loader {
                 let l = before.remove("dinput8.dll").unwrap();
-                before.insert("version.dll".into(), l); // stays under its proper name
+                before.insert("version.dll".into(), l);
             }
             assert_eq!(tree(&g), before);
             assert!(!g.join("RDRVR_Launcher").exists() && !g.join("RDRVR_backup").exists());
@@ -970,7 +924,6 @@ mod tests {
         let before = tree(&g);
         assert!(install(&g, &p, &Extras::default(), &mut quiet()).is_err());
         assert_eq!(tree(&g), before);
-        // the game "running": its exe held open without sharing
         use std::os::windows::fs::OpenOptionsExt;
         let hold = OpenOptions::new().read(true).share_mode(1).open(g.join("RDR.exe")).unwrap();
         assert!(install(&g, &pkg("1", 9), &Extras::default(), &mut quiet()).unwrap_err().contains("running"));

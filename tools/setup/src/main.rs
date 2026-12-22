@@ -1,9 +1,3 @@
-//! John Unchained's one-click setup. One file, one button: the mod, RedHook's settings, the models (what MagicRDR was
-//! needed for) and the game text; the same program, left in the game folder, takes it all out again.
-//!   john_unchained_setup.exe                                  the window
-//!   ... --install | --uninstall [--game <folder>] --quiet     no window; the text goes to %TEMP%\John_Unchained_setup.log,
-//!                                                             the exit code is 0 when it worked
-//!   ... --redhook <file> --smoke <file> | --no-smoke --reality <file> --scripthook <file>   the downloads of other mods to put in (extras.rs)
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod extras;
@@ -44,7 +38,6 @@ pub fn run(job: Job, game: &Path, extras: &Extras, out: &mut dyn FnMut(Say)) -> 
             }
             out(s)
         };
-        // a bug of ours must end as a message, never as a window that vanishes
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job {
             Job::Install => Package::load().and_then(|p| install::install(game, &p, extras, &mut o)),
             Job::Uninstall => install::uninstall(game, &mut o),

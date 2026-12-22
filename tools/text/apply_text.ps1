@@ -27,7 +27,6 @@ public static class JuText {
     static void PutBE(byte[] b, int o, uint v) { b[o] = (byte)(v >> 24); b[o + 1] = (byte)(v >> 16); b[o + 2] = (byte)(v >> 8); b[o + 3] = (byte)v; }
     static uint LE(byte[] b, int o) { return BitConverter.ToUInt32(b, o); }
 
-    // ---- the crypto: AES-256-ECB, 16 rounds, the key from the player's RDR.exe
     static byte[] Aes16(byte[] buf, byte[] key, bool enc) {
         using (var aes = new AesCryptoServiceProvider()) {
             aes.Mode = CipherMode.ECB; aes.Padding = PaddingMode.None; aes.KeySize = 256;
@@ -44,7 +43,6 @@ public static class JuText {
         using (var t = aes.CreateDecryptor(key, new byte[16])) {
             for (int r = 0; r < 16; r++) { byte[] o = new byte[16]; t.TransformBlock(b, 0, 16, o, 0); b = o; }
         }
-        // the root folder record: name hash 0, a 0, b 0x80000001
         byte[] root = { 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0, 0, 1 };
         for (int i = 0; i < 12; i++) if (b[i] != root[i]) return false;
         return true;
@@ -70,7 +68,6 @@ public static class JuText {
         }
     }
 
-    // ---- the archive (RPF6): header, table, names
     class Arc {
         public int N; public long NamesAt; public byte[] Enc; public byte[] Toc; public uint[][] Raw; public Dictionary<uint, string> Names;
     }
@@ -120,8 +117,6 @@ public static class JuText {
         } else if ((prefix + name).ToLowerInvariant() == want) hits.Add(i);
     }
 
-    // ---- the string table (.strtbl): u32 nlang, u32 offset[nlang], u32 512, u32 nkeys, keys; per language a block of
-    //      entries: u32 hash (joaat of the key), 6 fixed bytes, u32 nchars (NUL included), UTF-16LE text, 10 fixed bytes
     static Dictionary<uint, int[]>[] ParseTable(byte[] t, out uint[] offs) {
         int n = (int)LE(t, 0);
         offs = new uint[n];
@@ -163,8 +158,6 @@ public static class JuText {
     static string Sha(string path) {
         using (var s = SHA256.Create()) using (var f = File.OpenRead(path)) return BitConverter.ToString(s.ComputeHash(f)).Replace("-", "").ToLowerInvariant();
     }
-    // the marker: "sha256=<hex>" of the file this script wrote. Its file still that one = ours (a rerun rebuilds from the
-    // backup); changed since (a game update, another mod) = theirs now
     static bool StillOurs(string outp, string mark) {
         if (!File.Exists(mark) || !File.Exists(outp)) return false;
         foreach (string l in File.ReadAllLines(mark)) if (l.StartsWith("sha256=")) return l.Substring(7).Trim() == Sha(outp);
@@ -183,7 +176,6 @@ public static class JuText {
         string outp = Path.GetFullPath(outPath != "" ? outPath : Path.Combine(game, "update", "game", "strings_d11generic.rpf"));
         string bak = outp + ".before-ju-text.bak", mark = outp + ".ju-text";
         if (undo) {
-            // only this script's own file is removed (its marker says so): in game\ that file is the edited original
             if (!File.Exists(mark)) { Console.WriteLine("nothing of John Unchained's at " + outp); return 0; }
             if (File.Exists(outp) && !StillOurs(outp, mark)) {
                 Console.WriteLine(outp + " changed since John Unchained wrote it (a game update?): left alone");
@@ -198,7 +190,6 @@ public static class JuText {
         string bas = basePath; bool keepExisting = false;
         if (bas == "") {
             if (File.Exists(mark) && File.Exists(outp) && !StillOurs(outp, mark)) {
-                // changed since our run (a game update, another mod): it is the base now; an old backup is set aside, kept
                 if (File.Exists(bak)) {
                     string aside = bak + "." + DateTime.Now.ToString("yyyyMMdd-HHmmss");
                     File.Move(bak, aside);
@@ -215,7 +206,6 @@ public static class JuText {
         byte[] key = FindKey(exe, first);
         Arc a = Read(bas, key, out first);
 
-        // the edits: table <TAB> block <TAB> key <TAB> text (UTF-8,
         var order = new List<string>(); var edits = new Dictionary<string, List<string[]>>();
         int ln = 0;
         foreach (string raw in File.ReadAllLines(tsv, Encoding.UTF8)) {
@@ -231,7 +221,7 @@ public static class JuText {
         long size = new FileInfo(bas).Length, end = size;
         byte[] newToc = (byte[])a.Toc.Clone();
         var changed = new SortedDictionary<int, KeyValuePair<long, byte[]>>();
-        var placed = new List<KeyValuePair<long, byte[]>>();  // the tables in the order they are appended (rising offsets)
+        var placed = new List<KeyValuePair<long, byte[]>>();
         int texts = 0;
         foreach (string path in order) {
             int i = FindEntry(a, path);
@@ -244,7 +234,7 @@ public static class JuText {
                 texts++;
                 Console.WriteLine("  " + path + ": " + e[2] + " -> " + (e[3].Length > 70 ? e[3].Substring(0, 70) + "..." : e[3]));
             }
-            uint[] dummy; ParseTable(t, out dummy);  // the edited table must still parse exactly
+            uint[] dummy; ParseTable(t, out dummy);
             long off = (end + Align - 1) / Align * Align;
             PutBE(newToc, 20 * i, r[0]);
             PutBE(newToc, 20 * i + 4, (r[1] & 0x80000000) | (uint)t.Length);
@@ -281,7 +271,6 @@ public static class JuText {
             f.Position = 16; f.Write(encNew, 0, encNew.Length);
         }
 
-        // check the copy: its table decrypts, only the edited records differ, each table reads back, the rest identical
             byte[] f2; Arc b2 = Read(tmp, key, out f2);
             var diffRec = new List<int>();
             for (int i = 0; i < a.N; i++)
@@ -308,7 +297,7 @@ public static class JuText {
                     left -= k;
                 }
             }
-        } catch (Exception) {  // (any failure from the copy on: the half-made copy goes, nothing else was touched)
+        } catch (Exception) {
             if (File.Exists(tmp)) File.Delete(tmp);
             throw;
         }
