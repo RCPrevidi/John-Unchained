@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
-const RED: Color32 = Color32::from_rgb(178, 34, 28);
+pub const RED: Color32 = Color32::from_rgb(178, 34, 28);
 const GOOD: Color32 = Color32::from_rgb(120, 190, 110);
-const SOSO: Color32 = Color32::from_rgb(230, 175, 80);
+pub const SOSO: Color32 = Color32::from_rgb(230, 175, 80);
 
 enum Msg {
     Say(Say),
@@ -122,15 +122,29 @@ pub fn show(game: Option<PathBuf>, start: Option<Job>, given: Extras) {
 }
 
 fn elevate(job: Job, game: &Path, extras: &Extras) -> bool {
-    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let Ok(me) = std::env::current_exe() else { return false };
     let more: String = extras.to_args().iter().map(|a| format!(" \"{}\"", a.trim_end_matches('\\'))).collect();
     let args = format!("--game \"{}\" {}{more}", game.display().to_string().trim_end_matches('\\'), if job == Job::Install { "--install" } else { "--uninstall" });
-    let (verb, me, args) = (w("runas"), w(&me.display().to_string()), w(&args));
+    as_admin(&args)
+}
+pub fn as_admin(args: &str) -> bool {
+    let w = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let Ok(me) = std::env::current_exe() else { return false };
+    let (verb, me, args) = (w("runas"), w(&me.display().to_string()), w(args));
     let r = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), me.as_ptr(), args.as_ptr(), std::ptr::null(), 1)
     };
     r as usize > 32
+}
+
+pub fn wait_for(pid: u32, ms: u32) {
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if !h.is_null() {
+            WaitForSingleObject(h, ms);
+            windows_sys::Win32::Foundation::CloseHandle(h);
+        }
+    }
 }
 
 fn open(what: &str) {

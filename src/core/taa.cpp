@@ -16,6 +16,7 @@
 #include "core/hooks.h"
 #include "core/log.h"
 #include "core/prepass_arrays.h"
+#include "core/scope_picture.h"
 #include "core/state.h"
 
 namespace rdrvr::taa {
@@ -198,6 +199,7 @@ std::atomic<uint64_t> g_reset_taken{0};
 
 void* hk_AaSlot(void* pfx, void* a2, void* a3, uintptr_t latch) {
     if (pfx) count_cut(static_cast<const char*>(pfx), latch);
+    if (pfx) scope_picture::in_post(pfx);
     void* out = o_AaSlot(pfx, a2, a3, latch);
     char* p = static_cast<char*>(pfx);
     if (g_state != 1 || !p || at<int>(p, kTechApplied) != 2 || !out) return out;
@@ -393,6 +395,10 @@ void after_scene_wait(int pass) {
     char* p = postfx();
     void* vp = camera_lever::scene_viewport();
     if (!vp) return;
+    if (pass == 3) {
+        reinterpret_cast<Persp_t>(anchors::addr(Id::ViewportPerspective))(vp);
+        return;
+    }
     if (pass <= 1) t_index_base = at<int>(p, kJitterIndex);  // PreRender's sample for this tick
     reinterpret_cast<Persp_t>(anchors::addr(Id::ViewportPerspective))(vp);  // the projection without any jitter
     bool mono_update = pass == 0 && g_mono_pass.load(std::memory_order_relaxed) && camera_lever::mono_camera_changed();

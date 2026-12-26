@@ -37,6 +37,8 @@
 #include "core/gun_melee.h"
 #include "core/horseshoe.h"
 #include "core/offhand.h"
+#include "core/satchel.h"
+#include "core/map_board.h"
 #include "core/watch.h"
 #include "core/flywheel.h"
 #include "core/camera_lever.h"
@@ -67,6 +69,7 @@
 #include "core/render_res.h"
 #include "core/pso.h"
 #include "core/scope.h"
+#include "core/scope_picture.h"
 #include "core/vi_auto.h"
 
 namespace rdrvr::menu {
@@ -1596,6 +1599,15 @@ void page_holsters() {
             ImGui::Unindent();
         }
     }
+    if (bool sat = satchel::enabled(); check("Take your satchel in your hand", &sat,
+              "With an empty hand at the satchel on your belt or at the lasso, pull the trigger: your satchel hangs from that hand while you hold on. Your other "
+              "hand takes a throwable or a remedy off it with the grip. A remedy: pull the trigger to open it, bring it to your mouth to use it."))
+        satchel::set_enabled(sat, true);
+    if (bool mb = map_board::enabled(); check("Your map on a clipboard", &mb,
+              "Hold X with that hand empty: the map, where you are and your waypoint. Point at it with your other hand and pull the trigger to set a "
+              "waypoint, or point at the waypoint to take it off. With that hand at the board, flick its stick up and down to zoom. Its grip slides "
+              "the magnifying glass over the map; the trigger then marks what is in the middle of it."))
+        map_board::set_enabled(mb, true);
     bool fists = holster::unarmed_after_holster();
     if (check("Putting a gun away selects the fists", &fists,
               "As the game's weapon wheel does: the left trigger then raises your fists instead of drawing the last gun."))
@@ -1856,14 +1868,15 @@ void page_holsters() {
         ImGui::PushID(z);
         ImGui::Separator();
         bool en = true;
-        if (holster::zone_takes_weapons(z)) {
+        const bool bag_only = z == 2 && !satchel::belt_zone_on();
+        if (holster::zone_takes_weapons(z) && !bag_only) {
             en = holster::zone_enabled(z);
             if (check((zl + "##" + zl + " on").c_str(), &en, "This holster on or off.")) holster::set_zone_enabled(z, en, true);
         } else {
             ImGui::TextUnformatted(zl.c_str());
         }
         sub_begin(en);
-        if (wc && holster::zone_takes_weapons(z)) {  // its weapon (was the Weapons tab)
+        if (wc && holster::zone_takes_weapons(z) && !bag_only) {  // its weapon (was the Weapons tab)
             const int chosen = holster::zone_weapon(z);
             const bool any_z = any && holster::zone_any(z);
             // (a choice of another kind, an older AnyWeapon's, draws automatically: shown so)
@@ -1960,12 +1973,25 @@ void page_guns() {
         bool sc = scope::enabled();
         if (check("Look through a rifle's scope", &sc,
                   "Bring a scoped rifle's eyepiece to an eye (the Rolling Block, the Carcano; the Buffalo by its sights): that eye sees "
-                  "through the scope, magnified, in a round picture at the eyepiece, fading in and out as it comes and goes. Either "
-                  "eye; one hand is enough."))
+                  "the magnified view in the scope's lens. Either eye; one hand is enough."))
             scope::set_enabled(sc, true);
         if (sc && scope::picture_broken())
             ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "The scope's picture could not be made on this PC (see RDRVR.log): off until ticked again.");
         sub_begin(sc);
+        const bool lv = scope::lens_view();
+        const char* const kViewTip = "In the lens: the magnified picture in the scope's lens, everything around it as it is; the scene is drawn once more, "
+                                     "small, while you aim through it. The full eye: that eye goes black and sees only the scope's picture.";
+        ImGui::TextUnformatted("The view:");
+        ImGui::SameLine();
+        if (radio("In the lens", lv, kViewTip)) scope::set_lens_view(true, true);
+        ImGui::SameLine();
+        if (radio("The full eye", !lv, kViewTip)) scope::set_lens_view(false, true);
+        if (lv && scope_picture::failed())
+            ImGui::TextColored(ImVec4(1.0f, 0.6f, 0.3f, 1.0f), "The picture in the lens cannot be had here (see RDRVR.log): the full eye is used.");
+        bool stb = scope::steady() < 1.0f;
+        if (check("Steady the aim with your other hand's trigger", &stb,
+                  "While you look through a scope, hold the trigger of the hand that does not hold the grip: the rifle follows your hands slowly and calmly."))
+            scope::set_steady(stb ? 0.12f : 1.0f, true);
         const bool gz = scope::game_zoom();
         const char* const kMagTip = "Realistic: a period scope, about 4x. The game's zoom: the game's own sniper view, about 7.75x.";
         ImGui::TextUnformatted("Magnification:");

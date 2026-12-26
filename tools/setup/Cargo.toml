@@ -1,6 +1,6 @@
 [package]
 name = "john-unchained-setup"
-version = "0.7.1"
+version = "0.8.0"
 edition = "2021"
 description = "John Unchained's one-click setup"
 publish = false

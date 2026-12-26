@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/config.h"
+#include "core/hand_filter.h"
 #include "core/hands.h"
 #include "core/log.h"
 #include "core/xinput.h"
@@ -90,53 +91,12 @@ XrPath path(const char* s) {
 // time; the late latch locates the same time again, so the step is taken again from the state before it (prev), never
 // twice. Under g_mutex.
 std::atomic<bool> g_smooth{false};
-struct EuroState {
-    bool ok = false;
-    XrTime t = 0;
-    float p[3] = {};
-    float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
-    float v = 0.0f, w = 0.0f;  // the filtered speeds (m/s, rad/s)
-};
+using EuroState = hand_filter::State;
 struct Euro {
     EuroState prev, cur;
 };
 Euro g_euro[2][2];
-float euro_alpha(float fc, float dt) {
-    const float tau = 1.0f / (6.2831853f * fc);
-    return 1.0f / (1.0f + tau / dt);
-}
 std::atomic<float> g_steady_k[2] = {1.0f, 1.0f};
-EuroState euro_step(const EuroState& s, const float p[3], const float q[4], XrTime t, float k = 1.0f) {
-    EuroState o;
-    o.ok = true;
-    o.t = t;
-    const float dt = s.ok && t > s.t ? static_cast<float>(static_cast<double>(t - s.t) * 1e-9) : 0.0f;
-    if (dt <= 0.0f || dt > 0.25f) {  // the first sample, or after a gap: as located
-        std::memcpy(o.p, p, sizeof(o.p));
-        std::memcpy(o.q, q, sizeof(o.q));
-        return o;
-    }
-    const float dx = p[0] - s.p[0], dy = p[1] - s.p[1], dz = p[2] - s.p[2];
-    float dot = s.q[0] * q[0] + s.q[1] * q[1] + s.q[2] * q[2] + s.q[3] * q[3];
-    const float sg = dot < 0.0f ? -1.0f : 1.0f;
-    dot = std::fmin(1.0f, std::fabs(dot));
-    const float ad = euro_alpha(1.0f, dt);  // the speeds low-passed at 1 Hz
-    o.v = s.v + ad * (std::sqrt(dx * dx + dy * dy + dz * dz) / dt - s.v);
-    o.w = s.w + ad * (2.0f * std::acos(dot) / dt - s.w);
-    const float ap = euro_alpha(k * (1.0f + 10.0f * o.v), dt), aq = euro_alpha(k * (1.0f + 4.0f * o.w), dt);
-    for (int i = 0; i < 3; ++i) o.p[i] = s.p[i] + ap * (p[i] - s.p[i]);
-    float n = 0.0f;
-    for (int i = 0; i < 4; ++i) {
-        o.q[i] = s.q[i] + aq * (sg * q[i] - s.q[i]);
-        n += o.q[i] * o.q[i];
-    }
-    n = std::sqrt(n);
-    if (n > 1e-6f)
-        for (float& x : o.q) x /= n;
-    else
-        std::memcpy(o.q, q, sizeof(o.q));
-    return o;
-}
 void smooth(int h, int k, bool valid, float p[3], float q[4], XrTime t) {
     Euro& e = g_euro[h][k];
     const float sk = h >= 0 && h < 2 ? g_steady_k[h].load(std::memory_order_relaxed) : 1.0f;
@@ -145,10 +105,10 @@ void smooth(int h, int k, bool valid, float p[3], float q[4], XrTime t) {
         return;
     }
     if (e.cur.ok && t == e.cur.t) {
-        e.cur = euro_step(e.prev, p, q, t, sk);  // (the late latch: the same display time again)
+        e.cur = hand_filter::step(e.prev, p, q, t, sk);  // (the late latch: the same display time again)
     } else {
         e.prev = e.cur;
-        e.cur = euro_step(e.cur, p, q, t, sk);
+        e.cur = hand_filter::step(e.cur, p, q, t, sk);
     }
     std::memcpy(p, e.cur.p, sizeof(e.cur.p));
     std::memcpy(q, e.cur.q, sizeof(e.cur.q));
@@ -738,7 +698,7 @@ void set_hand_smoothing(bool on, bool save) {
 }
 void set_support_steady(int ctrl, float k) {
     if (ctrl < 0 || ctrl > 1 || !std::isfinite(k)) return;
-    g_steady_k[ctrl].store(std::fmin(1.0f, std::fmax(0.1f, k)), std::memory_order_relaxed);
+    g_steady_k[ctrl].store(std::fmin(1.0f, std::fmax(0.02f, k)), std::memory_order_relaxed);
 }
 void pulse(int h, float amplitude, int ms) {
     if (h < 0 || h > 1 || ms <= 0) return;

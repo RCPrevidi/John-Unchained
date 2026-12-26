@@ -12,7 +12,6 @@
 // the scope's: the right eye there with [Scope] SinglePassSwap (on since GOAL-single-pass-default.md item 4: the eyes'
 // order swapped while scoped, both eyes black 4 frames at each change; off, the right eye is refused in single pass).
 // Binoculars ("scope binoculars on", test only): both eyes, two-pass only. Off by default.
-//
 // Threads: frame_begin and pass_camera on the render thread (SceneRender, a stereo frame with the eyes from the XR
 // views); frame_layer on the presenting thread (the XR frame's end); command on the test channel's.
 
@@ -29,6 +28,11 @@ bool game_zoom();                      // [Scope] Magnification: false realistic
 void set_game_zoom(bool on, bool save);
 bool other_dark();                     // [Scope] OtherEye: false open, true dark while scoped
 void set_other_dark(bool on, bool save);
+bool looking();
+float steady();
+void set_steady(float k, bool save);
+bool lens_view();
+void set_lens_view(bool on, bool save);
 
 struct FrameIn {
     float cam[16];       // the frame's game camera as the passes draw it (rows right, up, back, position): world_to_local's
@@ -48,6 +52,7 @@ bool wanted();
 // The render thread, an eye's pass of that frame: true with the scope's camera for that eye (rows, place; the 4th
 // column of each row taken from `cam` as given) and its tangents (l r u d: square, the scope's true field)
 bool pass_camera(int eye, float cam[16], float tan[4]);
+bool lens_camera(float cam[16], float* tan, int* size, int* every);
 
 // The presenting thread, at XR frame xr_frame's end: what the scope adds. False: nothing (no fade, no picture).
 struct Layer {
@@ -58,6 +63,7 @@ struct Layer {
     float size[2] = {0.0f, 0.0f};
     bool reticle = true;
     bool hide[2] = {false, false};     // the eye's other quads (the rings, the highlights, the reticles) kept out of it
+    bool lens = false;
     uint32_t image = 1024;             // the quads' image size ([Scope] ImageSize)
 };
 bool frame_layer(uint64_t xr_frame, Layer* out);

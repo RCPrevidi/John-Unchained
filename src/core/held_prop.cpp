@@ -36,7 +36,8 @@ const char* const kObjName[kSlots] = {"rdrvr_round",     "rdrvr_second_gun", "rd
                                       "rdrvr_shell_4",   "rdrvr_shell_5",    "rdrvr_shell_6",   "rdrvr_shell_7",
                                       "rdrvr_shell_8",   "rdrvr_shell_9",    "rdrvr_shell_10",  "rdrvr_shell_11",
                                       "rdrvr_shell_12",  "rdrvr_shell_13",   "rdrvr_free_30",   "rdrvr_free_31",
-                                      "rdrvr_bayonet"};
+                                      "rdrvr_bayonet",   "rdrvr_satchel_0",  "rdrvr_satchel_1", "rdrvr_satchel_2",
+                                      "rdrvr_satchel_3"};
 static_assert(kPoolFirst + kPoolMax <= kSlots, "the pool's slots");
 bool in_pool(int i) { return i >= kPoolFirst && i < kPoolFirst + kPoolMax; }
 // the slots hogtie.cpp's clear takes away: 2026-11-04 every one but the census's, as optimumbox's (the user, 0.8.12 on

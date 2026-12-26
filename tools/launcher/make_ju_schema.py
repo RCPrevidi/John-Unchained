@@ -21,7 +21,9 @@ BLADE, KNIFE = ('enabled only when ' + r for r in ('[Gestures] KnifeBladeHits=1'
 TABS = [
     ('Hands and body', [
         H('Climbing and moving'),
-        B('Controls.HandLadders', 'Climb ladders with your hands', "Grip a ladder and your hand takes the nearest rung; climb hand over hand, jump to get over the top."),
+        B('Controls.HandLadders', 'Climb ladders with your hands', "Grip a ladder and your hand takes the nearest rung; climb hand over hand."),
+        B('Controls.LadderVault', 'Go over the top of a ladder by yourself', 'John climbs over the edge once his waist is over your hand on the last rung. Off, press jump there.'),
+        B('Controls.ClimbTrigger', 'Walls need the grip and the trigger', 'Ladders always take the grip alone. Off, the grip alone climbs walls too.'),
         B('Controls.GameLadders', "The game's own ladder climb for John", 'Off, John never snaps onto a ladder by himself.'),
         B('XR.RoomScalePlatform', 'Rafts and trains carry your view', 'Standing on something that moves, its motion carries you too.'),
         B('XR.StandUpFixesHeight', 'Fix the height when you stand up', 'If the view was centred while you sat, standing up for 2 seconds sets the height again.'),
@@ -37,6 +39,7 @@ TABS = [
         B('Hands.HandSwap', 'Swap a gun from hand to hand'),
         B('Hands.HandSwapSidearms', 'Swap pistols and revolvers too', '', 'enabled only when HandSwap=1'),
         N('Hands.SupportSteady', 'Steadier aim with a second hand on a sidearm', 0.1, 1, 0.05, '100 % = no steadying; lower = steadier.', percent=True),
+        C('Hands.CannonTurnSpeed', 'How heavy a cannon is to turn', [('18', 'Lighter'), ('12', 'Heavy'), ('8', 'Very heavy'), ('0', 'As light as a Gatling')]),
         N('Hands.LongGunSize', 'Long guns drawn at this size', 0.7, 1.5, 0.05, 'Only the drawing; the shot stays the same.', percent=True),
         B('Hands.MountedGunReticle', 'A dot where a mounted gun points'),
         H("John's body"),
@@ -100,6 +103,8 @@ TABS = [
     ]),
     ('Horse', [
         H('Reins'),
+        B('Horse.GrabHorse', 'Grab a horse and hold on', 'Grip and trigger with an empty hand. A galloping horse carries John along.'),
+        B('Horse.MountByHands', 'Two hands at the saddle horn mount the horse'),
         B('Horse.Reins', 'Hold the reins with your hands'),
         B('Horse.ReinsFlick', 'Flick the reins to go faster', '', REINS),
         B('Horse.ReinsStick', 'The left stick helps to steer', '', REINS),
@@ -116,6 +121,9 @@ TABS = [
     ('Watch and sounds', [
         H('Pocket watch'),
         B('Holsters.PocketWatch', 'The pocket watch'),
+        B('Holsters.SatchelInHand', "Your satchel at the lasso's holster", 'Pull the trigger there with an empty hand. The other hand takes things off it.'),
+        B('Holsters.ThrowablesHolster', 'A holster for the throwables as well', '', 'enabled only when [Holsters] SatchelInHand=1'),
+        B('Holsters.MapBoard', 'Your map on a clipboard', 'Hold X with that hand empty. Point with the other hand, trigger = waypoint.'),
         B('Holsters.WatchSummon', 'Call the watch to your hand', '', WATCH),
         B('Holsters.WatchMoney', 'Your money shown with the watch', '', WATCH),
         B('Holsters.WatchButtons', 'Map and satchel buttons while you hold it', 'A or X = map, B or Y = satchel.', WATCH),
@@ -126,6 +134,13 @@ TABS = [
         N('Spurs.RunVolume', 'Spurs, running', 0, 1, 0.005, '', 'enabled only when [Spurs] Enabled=1', True, '%.4f'),
         B('Casings.Enabled', 'Spent cases heard on the ground'),
         N('Casings.Volume', 'Cases volume', 0, 1, 0.05, '', 'enabled only when [Casings] Enabled=1', True),
+    ]),
+    ('Difficulty and updates', [
+        H('Difficulty'),
+        N('Controls.NpcDamage', 'Damage John takes from people', 0, 1, 0.05, "100 % = the game's.", percent=True),
+        N('Controls.FallDamage', 'Damage John takes from falls', 0, 1, 0.05, "100 % = the game's.", percent=True),
+        H('New versions'),
+        B('Launcher.AutoUpdate', 'Update John Unchained by itself', 'Each time this window opens it asks GitHub for a newer version and puts it in. Your settings stay. Nothing about you or your PC is sent.'),
     ]),
 ]
 

@@ -48,7 +48,9 @@ T& global(Id id) {
     return *reinterpret_cast<T*>(anchors::addr(id));
 }
 
-thread_local int t_pass = 0;               // 1 = first pass of a double frame, 2 = second
+thread_local int t_pass = 0;
+thread_local bool t_data_waited = false;
+bool later_pass() { return t_pass >= 2; }
 thread_local bool t_in_dvl1 = false;         // (item 8b's walk census) inside DVL call 1 of a double frame's pass
 thread_local bool t_ui_wait_taken = false;  // RenderFrame's UI wait was taken between the passes this frame
 thread_local bool t_double = false;         // this RenderFrame is a double frame (until its own post run ends)
@@ -104,12 +106,13 @@ bool hk_SemWait(void* sem, int timeout) {
     uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
     if (ret == g_wait_ret) {
         bool got = true;
-        if (t_pass == 2)
+        if (t_pass == 2 || (t_pass == 1 && t_data_waited))
             g_skipped_waits.fetch_add(1, std::memory_order_relaxed);  // the first pass already waited for this frame's data
         else if (frame_probe::on())
             got = timed_wait(sem, timeout, frame_probe::kDataWait);
         else
             got = o_SemWait(sem, timeout);
+        t_data_waited = t_pass == 3;
         // The frame's data is in (PreRender's TAA update for the tick is done) and the viewport holds the pass's camera.
         taa::after_scene_wait(t_pass);
         return got;
@@ -130,7 +133,7 @@ bool hk_SemWait(void* sem, int timeout) {
 }
 
 bool hk_SemRelease(void* sem) {
-    if (t_pass == 1 && reinterpret_cast<uintptr_t>(_ReturnAddress()) == g_release_ret) {
+    if ((t_pass == 1 || t_pass == 3) && reinterpret_cast<uintptr_t>(_ReturnAddress()) == g_release_ret) {
         g_skipped_releases.fetch_add(1, std::memory_order_relaxed);
         return true;  // the second pass releases, once
     }
@@ -159,6 +162,7 @@ std::atomic<uint64_t> g_shadow_union[kShadowKinds], g_shadow_skipped[kShadowKind
 enum class ShadowAct { Original, Skip, Union };
 ShadowAct shadow_act(int k, uintptr_t ret) {
     if (ret != g_shadow_ret[k] || t_pass == 0) return ShadowAct::Original;
+    if (t_pass == 3) return ShadowAct::Skip;
     const bool share = g_on[kShadows].load(std::memory_order_relaxed);
     if (!share && !g_on[kShadowUnion].load(std::memory_order_relaxed)) return ShadowAct::Original;
     if (t_pass == 2 && share && t_shadow_done[k]) return ShadowAct::Skip;
@@ -229,7 +233,10 @@ std::atomic<uint64_t> g_grass_level_draws{0};
 
 void forest_draw(void* forest, char mode);
 
+std::atomic<uint32_t> g_x_forest_skip{0};
+
 void hk_ForestDraw(void* forest, char mode) {
+    if (t_pass == 3 && mode >= 0 && mode < 32 && (g_x_forest_skip.load(std::memory_order_relaxed) >> mode & 1)) return;
     if (mode == 0 && fcensus::on()) fcensus::forest_e1();  // ([Stereo] RouteFCensus, item 8h' step 1, test only: point F, first)
     if (mode == 0 && t_in_dvl1) {  // ([Stereo] PrepassGpuStages' walk census, item 8b: e1's end, the call's first mode 0 only)
         t_in_dvl1 = false;
@@ -272,7 +279,7 @@ void hk_ForestDraw(void* forest, char mode) {
 
 void forest_draw(void* forest, char mode) {
     char* g = global<char*>(Id::GrassManager);
-    if (t_pass == 1 && mode == 0 && g && g_on[kGrass].load(std::memory_order_relaxed)) {
+    if ((t_pass == 1 || t_pass == 3) && mode == 0 && g && g_on[kGrass].load(std::memory_order_relaxed)) {
         int runs = at<int>(g, kGrassRuns), instances = at<int>(g, kGrassInstances);
         o_ForestDraw(forest, mode);
         at<int>(g, kGrassRuns) = runs;
@@ -285,7 +292,7 @@ void forest_draw(void* forest, char mode) {
 
 // FUN_14062b480, first thing in SceneRender: advances light animations and flicker phases by the frame's dt.
 void hk_LightsUpdate(void* lights) {
-    if (t_pass == 2 && g_on[kLights].load(std::memory_order_relaxed)) {
+    if (later_pass() && g_on[kLights].load(std::memory_order_relaxed)) {
         g_applied[kLights].fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -298,7 +305,7 @@ void hk_LightsUpdate(void* lights) {
 // crashed on the first double frame (2026-10-04, cycle 12). In pass 2 the factor it computes from the first pass's
 // still-pending timers is put back.
 void hk_ForestFrame(void* forest, void* renderer) {
-    if (t_pass == 2 && forest && g_on[kForest].load(std::memory_order_relaxed)) {
+    if (later_pass() && forest && g_on[kForest].load(std::memory_order_relaxed)) {
         float factor = at<float>(forest, kForestFactor);
         o_ForestFrame(forest, renderer);
         at<float>(forest, kForestFactor) = factor;
@@ -421,7 +428,7 @@ char g_rain_reset = 0;
 std::atomic<uint64_t> g_rain_steps{0}, g_rain_draws{0}, g_rain_restored{0}, g_pfxmap_calls{0};
 
 void hk_RainUpdate() {
-    if (t_pass == 2 && g_on[kRain].load(std::memory_order_relaxed)) {
+    if (later_pass() && g_on[kRain].load(std::memory_order_relaxed)) {
         g_applied[kRain].fetch_add(1, std::memory_order_relaxed);
         return;  // stepped in pass 1; pass 2 draws that state
     }
@@ -448,7 +455,7 @@ void hk_RainDraw(void* rain) {
 }
 
 void hk_PfxMap(void* map) {
-    if (t_pass == 2 && g_on[kPfxMap].load(std::memory_order_relaxed)) {
+    if (later_pass() && g_on[kPfxMap].load(std::memory_order_relaxed)) {
         g_applied[kPfxMap].fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -469,7 +476,7 @@ using PedDamage_t = void (*)(void* mgr);
 PedDamage_t o_PedDamage = nullptr;
 
 void hk_PedDamage(void* mgr) {
-    if (t_pass == 2 && g_on[kDamage].load(std::memory_order_relaxed)) {
+    if (later_pass() && g_on[kDamage].load(std::memory_order_relaxed)) {
         g_applied[kDamage].fetch_add(1, std::memory_order_relaxed);
         return;
     }
@@ -488,7 +495,7 @@ using CloudScroll_t = uintptr_t (*)(float* scroll, void* params, uintptr_t no_ad
 CloudScroll_t o_CloudScroll = nullptr;
 
 uintptr_t hk_CloudScroll(float* scroll, void* params, uintptr_t no_advance, void* textures) {
-    if (t_pass == 2 && (no_advance & 0xff) == 0 && g_on[kClouds].load(std::memory_order_relaxed)) {
+    if (later_pass() && (no_advance & 0xff) == 0 && g_on[kClouds].load(std::memory_order_relaxed)) {
         g_applied[kClouds].fetch_add(1, std::memory_order_relaxed);
         no_advance = (no_advance & ~static_cast<uintptr_t>(0xff)) | 1;
     }
@@ -997,6 +1004,24 @@ void shadow_status(char* out, size_t len) {
 bool shadows_wanted() { return g_on[kShadows].load(std::memory_order_relaxed) || g_on[kShadowUnion].load(std::memory_order_relaxed); }
 
 int post_slot() { return t_pass == 1 ? 0 : t_double ? 1 : 2; }
+
+char g_x_gust[kGustBytes], g_x_sunvis[kSunVisBytes], g_x_rain[kRainSmootherBytes], g_x_rain_reset = 0;
+void set_extra_forest_skip(uint32_t mask) { g_x_forest_skip = mask; }
+void begin_extra() {
+    std::memcpy(g_x_gust, reinterpret_cast<void*>(anchors::addr(Id::GustWind)), kGustBytes);
+    std::memcpy(g_x_sunvis, reinterpret_cast<void*>(anchors::addr(Id::SunVisEma)), kSunVisBytes);
+    std::memcpy(g_x_rain, reinterpret_cast<void*>(anchors::addr(Id::RainSmoother)), kRainSmootherBytes);
+    g_x_rain_reset = global<char>(Id::RainResetFlag);
+    t_data_waited = false;
+    t_pass = 3;
+}
+void end_extra() {
+    t_pass = 0;
+    std::memcpy(reinterpret_cast<void*>(anchors::addr(Id::GustWind)), g_x_gust, kGustBytes);
+    std::memcpy(reinterpret_cast<void*>(anchors::addr(Id::SunVisEma)), g_x_sunvis, kSunVisBytes);
+    std::memcpy(reinterpret_cast<void*>(anchors::addr(Id::RainSmoother)), g_x_rain, kRainSmootherBytes);
+    global<char>(Id::RainResetFlag) = g_x_rain_reset;
+}
 
 void begin_frame(void*) {
     if (g_rays_state == 0 && g_on[kGodRays].load(std::memory_order_relaxed))

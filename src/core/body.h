@@ -56,12 +56,14 @@ bool item_correction(int g, float A[9], float a[3], bool* ik, double* ad = nullp
 // an item hung on the game's other hand than g (the sample's side): the aim's g = 1, so an item on the game's left hand
 // keeps the old live read. Left-handed the game still hangs the gun on its right hand (the
 // transplant is g = 1's correction), so the fix applies there too [I: static reading, research/run28/aimfix.md].
+uint64_t frame_number();
 bool item_gun(int g, float A[9], float a[3], bool* ik, float gun[16], uintptr_t* W, uint64_t* frame = nullptr);
 // Item 1b's check (read only): the gun in hand's root (bone 0, or its rigid record) as last drawn in an eye's pass (not
 // the shadow pre-pass), [0] after the hand's correction and before the steadying, [1] after it (as seen), both before
 // GunKick: axes as columns (R[s][k * 3 + j]: axis j's k), the origin (world); the body frame; whether that draw matched
 // an older build's sample than the newest. False with none in 250 ms. Any thread.
 bool drawn_gun(float R[2][9], float o[2][3], uint64_t* frame, bool* older, double* age_ms);
+void set_drawn_gun_scope(bool on);
 void set_drawn_gun_capture(bool on);  // drawn_gun's capture on (the session: "aim barrelstep on"); off, the draws are untouched
 void held_match_counts(uint64_t* newest, uint64_t* older);  // the held draws matched to the newest build's sample, to an older
 // (2026-10-28, round 38 check 2: "works for the main gun, second guns reticle still all over the place") The second gun

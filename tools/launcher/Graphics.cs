@@ -350,6 +350,23 @@ public static class SelfTest {
 
     public static int Run(string dir) {
         Directory.CreateDirectory(dir);
+        Func<string, string, bool, string> ask = (name, body, on) => {
+            string cmd = Path.Combine(dir, name + ".cmd");
+            File.WriteAllText(cmd, "@echo off\r\n" + body + "\r\n");
+            Updater u = Updater.Ask(dir, on, cmd);
+            if (u == null) return null;
+            for (int i = 0; i < 100 && u.Found == null; ++i) System.Threading.Thread.Sleep(50);
+            return u.Found;
+        };
+        string got = ask("new", "echo 0.9.0\r\nexit 10", true);
+        Check("updater: a newer version told", got == "0.9.0", got);
+        got = ask("none", "exit 0", true);
+        Check("updater: none", got == "", got);
+        got = ask("odd", "echo something went wrong\r\nexit 3", true);
+        Check("updater: a failure is none", got == "", got);
+        Check("updater: switched off, nobody is asked", ask("off", "exit 10", false) == null, null);
+        Check("updater: no setup program in the folder, nobody is asked", Updater.Ask(dir, true) == null, null);
+        Check("updater: a folder with spaces and a last backslash", Updater.Quoted("C:\\My Games\\") == "\"C:\\My Games\"", Updater.Quoted("C:\\My Games\\"));
         string p = Path.Combine(dir, "t.ini");
         File.WriteAllBytes(p, System.Text.Encoding.ASCII.GetBytes("; header\r\n[XR]\r\nHud=wrist ; a note\r\n; a comment\r\nEyeShape=0\r\n\r\n[Render]\r\nHeatHaze=1\r\n"));
         IniFile f = new IniFile(p);

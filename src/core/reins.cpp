@@ -159,7 +159,7 @@ double g_still_ms = -1.0;
 bool g_whip_up = false;
 std::atomic<uint64_t> g_whips{0}, g_strokes_under{0}, g_goes{0};
 std::atomic<bool> g_road_speed_cfg{true};
-float g_jump_both = 2.0f;
+float g_jump_both = 1.0f;
 constexpr int kGaits = 32;
 float g_gait_v[kGaits] = {};
 bool g_gait_road[kGaits] = {};
@@ -351,7 +351,7 @@ void init() {
     g_sphere_drop = std::fmin(0.40f, std::fmax(0.0f, config::get_float("Horse", "ReinsSphereDrop", 0.15f)));
     g_spheres_need_trig = config::get_bool("Horse", "ReinsSpheresNeedTrigger", true);
     g_road_speed_cfg = config::get_bool("Horse", "ReinsRoadSpeed", true);
-    g_jump_both = std::fmin(4.0f, std::fmax(1.0f, config::get_float("Horse", "ReinsJumpBoth", 2.0f)));
+    g_jump_both = std::fmin(4.0f, std::fmax(1.0f, config::get_float("Horse", "ReinsJumpBoth", 1.0f)));
     g_down_slow = std::fmin(5000.0f, std::fmax(100.0f, config::get_float("Horse", "ReinsStepDownSlowMs", 1400.0f)));
     g_down_fast = std::fmin(g_down_slow, std::fmax(100.0f, config::get_float("Horse", "ReinsStepDownFastMs", 350.0f)));
     g_walk_stick = std::fmin(1.0f, std::fmax(0.15f, config::get_float("Horse", "ReinsWalkStick", 0.40f)));

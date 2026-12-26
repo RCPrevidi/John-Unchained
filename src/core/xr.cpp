@@ -41,6 +41,7 @@
 #include "core/post_target.h"
 #include "core/render_res.h"
 #include "core/scope.h"
+#include "core/scope_picture.h"
 #include "core/state.h"
 #include "core/xr_blit.h"
 #include "core/xr_image.h"
@@ -1551,6 +1552,8 @@ void end_open_frame(bool presenting = false) {
         sb.fmt = g_sc_fmt;
         sb.size = g_sc_size;
         sb.reticle = sl.reticle;
+        sb.lens = sl.lens;
+        if (sl.lens) sb.src = scope_picture::shown(&sb.src_size);
     }
     if (g_blit && g_filled.load() == 3 && !resized) {
         const xr_blit::Frame f{cw, ch, iw, ih, rect ? rw : 0, rect ? rh : 0};
@@ -1641,6 +1644,7 @@ void end_open_frame(bool presenting = false) {
         if (room - used >= 2 && zone_rings::reticle_frame(g_frame_views, g_session, g_space, &reticle2_quad, 1))  // run 10 item 8: dual wield
             layers[nlayers++] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&reticle2_quad);
     }
+    if (scope_on && sl.lens && nscope > 0) std::rotate(layers + scope_after - nscope, layers + scope_after, layers + nlayers);
     if (scope_on && (sl.hide[0] || sl.hide[1])) {  // (r55 item 11) the rings, the highlights and the reticles out of a scoped eye
         uint32_t keep = scope_after;
         for (uint32_t i = scope_after; i < nlayers; ++i) {
@@ -2646,6 +2650,15 @@ void set_hud_on_wrist(bool on) {
 }
 
 bool hud_shape_radar() { return g_hud_shape.load(); }
+bool hud_radar_ellipse(float ell[4]) {
+    uint32_t w = 0, h = 0;
+    ui_layer::size(&w, &h);
+    if (!w || !h) return false;
+    const float W = static_cast<float>(w), H = static_cast<float>(h), s = g_hud_nudge[2].load() * 0.01f;
+    ell[0] = (g_hud_radar[0] + g_hud_nudge[0].load() * 0.01f) * W, ell[1] = (g_hud_radar[1] + g_hud_nudge[1].load() * 0.01f) * H;
+    ell[2] = g_hud_radar[2] * W * s, ell[3] = g_hud_radar[3] * H * s;
+    return ell[2] > 8.0f && ell[3] > 8.0f;
+}
 void set_hud_shape_radar(bool radar) {
     if (g_hud_shape.exchange(radar) != radar) log::info("[xr] the wrist HUD: %s", radar ? "the radar's ellipse and the ammo counter" : "the whole rect");
     push_hud_shape(1.0f);

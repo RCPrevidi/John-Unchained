@@ -252,6 +252,8 @@ void set_yaw_ramp(float deg_per_frame);
 // advanced by (dx, dy, dz) every scene frame; all zero stops it and takes the offset off.
 void set_move_ramp(float dx, float dy, float dz);
 
+void set_extra(int size, int every, float half_tan);
+void extra_text(char* out, size_t len);
 // The viewport SceneRender is drawing on this thread, while it runs (render thread), or nullptr.
 void* scene_viewport();
 // [Stereo] PrepassViews: the private eye-2 viewport built in this frame's pass 1, or nullptr. Never current, except under

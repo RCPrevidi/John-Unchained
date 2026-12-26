@@ -26,6 +26,8 @@
 #include "core/log.h"
 #include "core/menu.h"
 #include "core/offhand.h"
+#include "core/satchel.h"
+#include "core/map_board.h"
 #include "core/watch.h"
 #include "core/pose.h"
 #include "core/climb.h"
@@ -485,6 +487,17 @@ bool pad(xinput::PadState* out) {
         r.buttons &= ~static_cast<uint32_t>(hands::kA | hands::kB);
     }
     {
+        static double tap_until = 0.0;
+        const int c = g_left_handed.load(std::memory_order_relaxed) ? 1 : 0;
+        const bool free_x = !chord && !game_menu_open() && !menu::visible() && watch::holder() < 0 && !round_draw::hand_placing_buttons() && !climb::holding();
+        bool tap = false;
+        const bool mine = map_board::button(c, (l.buttons & hands::kA) != 0, free_x, now, &tap);
+        if (tap) tap_until = now + 80.0;
+        if (mine) l.buttons &= ~static_cast<uint32_t>(hands::kA);
+        else if (now < tap_until) l.buttons |= hands::kA;
+        if (map_board::stick_mine(1 - c, r.stick[1])) r.stick[0] = r.stick[1] = 0.0f;
+    }
+    {
         static bool wa_was = false, wb_was = false;
         const bool on = watch::holder() >= 0 && watch::buttons_enabled() && !chord && !game_menu_open();
         const bool a = on && ((l.buttons | r.buttons) & hands::kA) != 0;
@@ -720,6 +733,7 @@ bool pad(xinput::PadState* out) {
             s_climb_only[h] = !(holster::grip_wanted(ph) || actions::grip_wanted(ph) || aim::grip_throw_wanted(ph) || npc_grab::grip_wanted(ph) ||
                                 reins::grip_wanted(ph));
         }
+        if (g_grip_raw[h] && !g_grip_held_back[h] && climb::grip_taken(ph)) g_grip_held_back[h] = s_climb_only[h] = true;
         if (g_grip_held_back[h] && s_climb_only[h] && g_grip_raw[h] && !climb::grip_wanted(ph)) g_grip_held_back[h] = false;
         if (!g_grip_raw[h]) s_climb_only[h] = false;
         // [Physics] Grab: an empty hand's press held back until the grab is known (kept if a prop is held, the game's
@@ -769,7 +783,7 @@ bool pad(xinput::PadState* out) {
         // (the trigger holding the wheel is not the game's: controller c's, wherever the mirror and the swap put it; nor a
         // trigger pressed at a holster where the wheel may open: its first frame drew the last weapon, cycle HP29)
         for (int c = 0; c < 2; ++c) {
-            if (!taken_trig[c] && !(trig[c] && tz[c] >= 0)) continue;
+            if (!taken_trig[c] && !(trig[c] && tz[c] >= 0) && !climb::trigger_wanted(c) && !satchel::trigger_mine(c) && !map_board::trigger_mine(c)) continue;
             int at = g_left_handed.load(std::memory_order_relaxed) ? 1 - c : c;
             if (trig_swap_applied) at = 1 - at;
             (at == 0 ? l : r).trigger = 0.0f;
@@ -802,7 +816,7 @@ bool pad(xinput::PadState* out) {
             const holster::TwoGrab tg = holster::two_hand_grab();
             const bool claimed = holster::grip_wanted(fc) || actions::grip_wanted(fc) || aim::grip_throw_wanted(fc) || npc_grab::grip_wanted(fc) ||
                                  reins::grip_wanted(fc) || climb::grip_wanted(fc) || physics::grip_wanted(fc) || holster::wheel_zone(fc) >= 0 ||
-                                 offhand::held(fc) || watch::held(fc) || (tg.held && tg.ctrl == fc) ||
+                                 offhand::held(fc) || watch::held(fc) || satchel::busy(fc) || map_board::hand_pose(fc) != 0 || (tg.held && tg.ctrl == fc) ||
                                  wheel::wheel_mode();
             if (armed < 0) {
                 if (fh.trigger > 0.5f && fh.grip > 0.6f && !claimed) {
@@ -1032,7 +1046,8 @@ bool pad(xinput::PadState* out) {
     {
         static double since = 0.0, said = -1e12;
         const bool want = ctrl_trig[0] > 0.5f && ctrl_trig[1] > 0.5f && have_st && st.weapon < 0 &&
-                          !(st.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) && !g_fist_armed.load(std::memory_order_relaxed);
+                          !(st.flags & (RDRVR_ACTOR_MOUNTED | RDRVR_ACTOR_DRIVING)) && !g_fist_armed.load(std::memory_order_relaxed) &&
+                          !climb::trigger_wanted(0) && !climb::trigger_wanted(1);
         if (!want) since = 0.0;
         else if (since == 0.0) since = now;
         if (want && now - since >= 400.0 && now - said >= 5000.0) {

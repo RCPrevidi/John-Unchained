@@ -15,6 +15,7 @@ const REDHOOK_ZIP: &str = "https://github.com/K3rhos/RedHookSDK/releases/downloa
 const REDHOOK_SHA: &str = "0e6b2a49ee27c8ff074747e045281082881477257d071f35e88dd5812cf4674f";
 pub const UNINSTALLER: &str = "John_Unchained_Uninstall.exe";
 const MANIFEST: &str = "RDRVR_install.json";
+const SHIPPED_INI: &str = r"RDRVR_Launcher\RDRVR.shipped.ini";
 const MARK: &[u8; 8] = b"JUSETUP1";
 const NO_WINDOW: u32 = 0x0800_0000;
 const LEFTOVERS: &[&str] = &["RDRVR_xr_runtime.txt", "RDRVR_Launcher.exe", "RDRVR_uninstall.ps1"];
@@ -22,6 +23,7 @@ const RUNTIME: &[&str] = &[
     "RDRVR.log", "RDRVR_status.json", "RDRVR_status.json.tmp", "RDRVR_cmd.txt", "RDRVR_cmd.txt.tmp", "RDRVR_text_dump.bin",
     "RDRVR_hud.rde", "RedHook.log", "RDRVR_framegraph_0.txt", "RDRVR_framegraph_1.txt", "RDRVR_framegraph_2.txt",
     "RDRVR_framegraph_3.txt", "RDRVR_xr_runtime.txt", "RDRVR_build_report.txt", "RDRVR_watch.bin",
+    "RDRVR_map.bin",
 ];
 
 pub enum Say {
@@ -348,6 +350,17 @@ pub fn check_closed(game: &Path) -> Res<()> {
     Ok(())
 }
 
+pub fn check_free(game: &Path) -> Res<()> {
+    check_closed(game)?;
+    if in_use(&game.join(r"RDRVR_Launcher\RDRVR_Launcher.exe")) || in_use(&game.join("dinput8.dll")) {
+        return Err("The launcher or the game is still open. Close it and try again.".into());
+    }
+    Ok(())
+}
+pub fn installed_version(game: &Path) -> Option<String> {
+    load_manifest(game).map(|m| m.version)
+}
+
 fn targets(game: &Path, loader: bool) -> [Target; 3] {
     ["fragments.rpf", "strings_d11generic.rpf", "tune_d11generic.rpf"].map(|n| {
         let stock = game.join("game").join(n);
@@ -372,6 +385,32 @@ fn set_redhook_ini(game: &Path) -> Res<bool> {
     }
     fs::write(&p, new).map_err(io(&p))?;
     Ok(true)
+}
+fn ini_keys(s: &str) -> Vec<(String, String, String)> {
+    let mut sec = String::new();
+    let mut v = vec![];
+    for l in s.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        if let Some(n) = l.strip_prefix('[').and_then(|l| l.split(']').next()) {
+            sec = n.trim().to_string();
+        } else if let (false, Some((k, x))) = (l.starts_with([';', '#']), l.split_once('=')) {
+            let x = x.split(" ;").next().unwrap_or("").split("\t;").next().unwrap_or("").trim();
+            v.push((sec.clone(), k.trim().to_string(), x.to_string()));
+        }
+    }
+    v
+}
+fn carry_ini(ours: &str, theirs: &str, new: &str) -> Option<(String, usize)> {
+    let same = |a: &(String, String, String), b: &(String, String, String)| a.0.eq_ignore_ascii_case(&b.0) && a.1.eq_ignore_ascii_case(&b.1);
+    let (o, n) = (ini_keys(ours), ini_keys(new));
+    let (mut s, mut c) = (new.to_string(), 0);
+    for t in ini_keys(theirs) {
+        let changed = o.iter().find(|x| same(x, &t)).is_some_and(|x| x.2 != t.2);
+        if changed && n.iter().any(|x| same(x, &t) && x.2 != t.2) {
+            s = ini_set(&s, &t.0, &t.1, &t.2);
+            c += 1;
+        }
+    }
+    (c > 0).then_some((s, c))
 }
 fn ini_set(old: &str, section: &str, key: &str, value: &str) -> String {
     let nl = if old.contains("\r\n") || old.is_empty() { "\r\n" } else { "\n" };
@@ -447,7 +486,7 @@ fn fetch(url: &str, sha: &str, to: &Path) -> Res<()> {
 }
 
 fn install_redhook(game: &Path, from: &Path, o: Out) -> Res<()> {
-    let tmp = std::env::temp_dir().join(format!("ju_redhook_{}", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("ju_redhook_{}_{}", std::process::id(), rpf::joaat(&game.display().to_string())));
     let _ = fs::remove_dir_all(&tmp);
     let dir = if from.is_dir() {
         redhook_in(from, 3)
@@ -526,7 +565,9 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
         None => warn!(o, "This game version is not one the mod knows (1.0.40 or 1.0.42): it will show the game on a flat screen."),
     }
 
-    let web = std::env::temp_dir().join(format!("ju_redhook_{}.zip", std::process::id()));
+    static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let nth = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let web = std::env::temp_dir().join(format!("ju_redhook_{}_{nth}.zip", std::process::id()));
     let _gone = Gone(web.clone());
     let mut redhook = ex.redhook.clone().filter(|p| !l.redhook && p.exists());
     if !l.redhook && redhook.is_none() {
@@ -562,7 +603,17 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
         extras::install_reality(game, from, o)?;
         l = look(game);
     }
-    let payload: Vec<(String, &Vec<u8>)> = pkg.under("payload/").map(|(k, v)| (k.replace('/', "\\"), v)).collect();
+    let mut payload: Vec<(String, &Vec<u8>)> = pkg.under("payload/").map(|(k, v)| (k.replace('/', "\\"), v)).collect();
+    let ini = pkg.files.get("payload/RDRVR.ini");
+    if let Some(i) = ini {
+        payload.push((SHIPPED_INI.into(), i));
+    }
+    let read = |p: &str| fs::read(game.join(p)).ok().and_then(|b| String::from_utf8(b).ok());
+    let mut merged = ini.and_then(|i| carry_ini(&read(SHIPPED_INI)?, &read("RDRVR.ini")?, std::str::from_utf8(i).ok()?));
+    if let Some((_, n)) = &merged {
+        say!(o, "RDRVR.ini: your {n} own change{} carried over", if *n == 1 { "" } else { "s" });
+    }
+    let merged = merged.take().map(|(s, _)| s.into_bytes());
     let loader = l.loader.as_deref();
     let second = loader == Some("version.dll") && is_loader(&game.join("dinput8.dll"));
     let move_loader = loader == Some("dinput8.dll");
@@ -658,9 +709,10 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
         let to = game.join(f);
         o(Say::Progress(0.85 + 0.10 * n as f32 / payload.len() as f32, "Copying the mod".into()));
         let want = rpf::sha(data);
+        let data = merged.as_ref().filter(|_| f == "RDRVR.ini").unwrap_or(data);
         if let Ok(old) = fs::read(&to) {
             let h = rpf::sha(&old);
-            if h != want && !prev.files.iter().any(|x| x.file.eq_ignore_ascii_case(f) && x.sha256 == h) {
+            if h != want && old != *data && !prev.files.iter().any(|x| x.file.eq_ignore_ascii_case(f) && x.sha256 == h) {
                 put_file(&game.join(&dir).join(f), &old)?;
                 kept.push(f.clone());
                 say!(o, "Kept your {f} in {dir}");
@@ -693,12 +745,17 @@ pub fn install(game: &Path, pkg: &Package, ex: &Extras, o: Out) -> Res<()> {
     save_manifest(game, &m, &Manifest::default())?;
     say!(o, "Mod files: {} copied and checked", payload.len());
 
-    o(Say::Progress(0.97, "Making the pocket watch's dial".into()));
+    o(Say::Progress(0.97, "Making the pocket watch's dial and the map board's map".into()));
     let dial = game.join(r"RDRVR_Converter\rdrvr_watch_dial.exe");
     if dial.is_file() {
         match Command::new(&dial).arg(game).creation_flags(NO_WINDOW).output() {
             Ok(r) if r.status.success() => say!(o, "Pocket watch: dial made from your own game files"),
             _ => warn!(o, "The pocket watch's dial was not made; the watch shows none. Everything else works."),
+        }
+        if game.join("RDRVR_map.bin").is_file() {
+            say!(o, "Map board: map made from your own game files");
+        } else {
+            warn!(o, "The map board's map was not made, so there is no map board. Everything else works.");
         }
     }
     if l.headset.is_none() {
@@ -969,6 +1026,31 @@ mod tests {
         let m: Manifest = serde_json::from_str(one.trim_start_matches('\u{feff}')).unwrap();
         assert_eq!((m.files.len(), m.backups[0].files.len()), (1, 1));
         assert!(inside(Path::new("C:\\g"), "..\\x").is_none() && inside(Path::new("C:\\g"), "C:\\x").is_none());
+    }
+    #[test]
+    fn an_update_keeps_the_players_own_ini_changes() {
+        let ours = "[A]\r\nx=1 ; note\r\ny=2\r\n[B]\r\nx=5\r\n; y=9\r\n";
+        let new = "; v2\r\n[A]\r\nx=1\r\ny=3\r\nz=7\r\n[B]\r\nx=6\r\n";
+        assert_eq!(carry_ini(ours, ours, new), None, "untouched: the new one as it is");
+        let theirs = "[A]\r\nx = 1\r\ny=2\r\nmine=1\r\n[b]\r\nX=0.5 ; mine\r\n";
+        let (s, n) = carry_ini(ours, theirs, new).unwrap();
+        assert_eq!((s.as_str(), n), ("; v2\r\n[A]\r\nx=1\r\ny=3\r\nz=7\r\n[b]\r\nX=0.5\r\n".replace("[b]\r\nX=", "[B]\r\nX=").as_str(), 1));
+        assert_eq!(carry_ini("", theirs, new), None, "nothing to compare with");
+        let g = fake_game("carry");
+        let mut p = pkg("1", 9);
+        p.files.insert("payload/RDRVR.ini".into(), ours.as_bytes().to_vec());
+        install(&g, &p, &Extras::default(), &mut |_| {}).unwrap();
+        fs::write(g.join("RDRVR.ini"), theirs).unwrap();
+        for v in ["2", "3"] {
+            p.version = v.into();
+            p.files.insert("payload/RDRVR.ini".into(), new.replace("v2", v).into_bytes());
+            install(&g, &p, &Extras::default(), &mut |_| {}).unwrap();
+            let s = fs::read_to_string(g.join("RDRVR.ini")).unwrap();
+            assert!(s.contains(&format!("; {v}")) && s.contains("[B]\r\nX=0.5") && s.contains("y=3"), "{s}");
+            assert_eq!(installed_version(&g).as_deref(), Some(v));
+        }
+        uninstall(&g, &mut |_| {}).unwrap();
+        assert!(!g.join(SHIPPED_INI).exists());
     }
     #[test]
     fn ini_keeps_the_rest() {

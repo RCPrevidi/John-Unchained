@@ -26,7 +26,8 @@ Install by hand
     Install.cmd -GameDir "D:\SteamLibrary\steamapps\common\Red Dead Redemption"
 - Quit the game first. Files it would replace are backed up to RDRVR_backup in the game folder. No game file is
   changed.
-- At the end it makes the pocket watch's dial (RDRVR_watch.bin) from your own game files.
+- At the end it makes the pocket watch's dial (RDRVR_watch.bin) and the clipboard's map (RDRVR_map.bin) from your own
+  game files.
 3. REQUIRED: put the models in with MagicRDR (https://github.com/Foxxyyy/Magic-RDR/releases). Back up the archive
    your set-up reads: update\game\fragments.rpf with the Ultimate ASI Loader (recommended), else game\fragments.rpf; open it in MagicRDR, and replace each entry of the same name with the file from this
    zip's models folder (29 files: the guns, the knives, the pocket watch). MODELS.txt has the steps, and the settings to

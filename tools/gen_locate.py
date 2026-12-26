@@ -11,9 +11,11 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / 'research' / 'RDR.exe'
 FUNCS = {'MoverUpdate': 0x554f60, 'LadderNearest': 0x6190d0, 'LadderNormal': 0x5695d0,
          'LadderSearch': 0x568b60, 'PostChain': 0x6793e0,
-         'LadderLists': 0x568d21, 'ColliderVel': 0x8db1c4}
+         'LadderLists': 0x568d21, 'ColliderVel': 0x8db1c4,
+         'MapSet': 0x604e50, 'MapClear': 0x605250}
 GLOBALS = {'World': 0x2ab6020, 'RungSpacing': 0x22d1e90, 'PhysLevel': 0x2ac3120, 'PhysSim': 0x2ac3128,
            'ScriptUseContexts': 0x2ab57b8,
+           'MapMgr': 0x2c36648, 'MapSel': 0x226e37c, 'MapIcons': 0x2bf2520,
            'CurveEval': 0x8c0790}
 WANT = {'World': ('0x1c788', '0x1c794', '0x1d8b8')}
 LENS = (32, 48, 64, 96, 128)

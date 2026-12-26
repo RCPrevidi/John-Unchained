@@ -65,6 +65,9 @@
 #include "core/horseshoe.h"
 #include "core/offhand.h"
 #include "core/watch.h"
+#include "core/props.h"
+#include "core/satchel.h"
+#include "core/map_board.h"
 #include "core/flywheel.h"
 #include "core/controls.h"
 #include "core/test_channel.h"
@@ -195,6 +198,9 @@ DWORD WINAPI bootstrap_thread(void*) {
     offhand::init();  // [Hands] OffHandItems
     knife_fight::init();
     watch::init();
+    props::load();
+    satchel::init();
+    map_board::init();
     flywheel::init();
     whistle::init();
     hogtie::init();

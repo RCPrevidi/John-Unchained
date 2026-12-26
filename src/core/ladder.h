@@ -15,6 +15,7 @@ struct Rung {
     int index = 0, count = 0;
 };
 bool at(const float palm[3], const float eye[3], Rung* out);
+bool beside(const float palm[3]);
 std::string status();
 
 }

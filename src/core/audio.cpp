@@ -72,15 +72,22 @@ IXAudio2MasteringVoice* g_master = nullptr;
 IXAudio2SourceVoice* g_voice[kVoices] = {};
 uint32_t g_next = 0;
 
-constexpr int kFx = 14;
+constexpr int kFx = 24;
+constexpr int kFxKnife = 8, kFxSatchel = 14;
 constexpr int kFxSynth = 5;
 constexpr int kFxVoices = 4;
 const char* const kFxName[kFx] = {"whoosh", "kick", "stomp", "punch", "chop", "spin", "catch", "tick",
-                                  "knife_draw", "knife_flip", "knife_swing", "knife_thrust", "knife_hit", "knife_pull"};
+                                  "knife_draw", "knife_flip", "knife_swing", "knife_thrust", "knife_hit", "knife_pull",
+                                  "satchel_out", "satchel_away", "satchel_take", "cork", "tin", "drink", "chew", "map_out", "map_away", "map_mark"};
+const char* const kFxStandIn[kFx - kFxSatchel] = {"knife_draw", "knife_flip", "knife_flip", "tick", "tick", "whoosh", "tick", "whoosh", "knife_flip", "tick"};
 const char* const kFxKey[kFx] = {"SoundWhoosh", "SoundKick", "SoundStomp", "SoundPunch", "SoundChop", "SoundSpin", "SoundCatch", "SoundWatchTick",
-                                 "SoundDraw", "SoundFlip", "SoundSwing", "SoundThrust", "SoundHit", "SoundPull"};
+                                 "SoundDraw", "SoundFlip", "SoundSwing", "SoundThrust", "SoundHit", "SoundPull",
+                                 "SoundSatchelOut", "SoundSatchelAway", "SoundSatchelTake", "SoundCork", "SoundTin", "SoundDrink", "SoundChew",
+                                 "SoundMapOut", "SoundMapAway", "SoundMapMark"};
 const char* const kFxSection[kFx] = {"Strike", "Strike", "Strike", "Strike", "Strike", "Flywheel", "Flywheel", "Holsters",
-                                     "Knife", "Knife", "Knife", "Knife", "Knife", "Knife"};
+                                     "Knife", "Knife", "Knife", "Knife", "Knife", "Knife",
+                                     "Holsters", "Holsters", "Holsters", "Holsters", "Holsters", "Holsters", "Holsters",
+                                     "Holsters", "Holsters", "Holsters"};
 struct FxSound {
     std::vector<int16_t> pcm;
     std::string path;
@@ -90,7 +97,7 @@ struct FxSound {
 };
 constexpr int kFxAltMax = 8;
 FxSound g_fx[kFx];
-std::atomic<bool> g_fx_ready{false}, g_fx_on{false}, g_fly_fx_on{false}, g_watch_fx_on{false}, g_knife_fx_on{false};
+std::atomic<bool> g_fx_ready{false}, g_fx_on{false}, g_fly_fx_on{false}, g_watch_fx_on{false}, g_knife_fx_on{false}, g_satchel_fx_on{false};
 IXAudio2SourceVoice* g_fx_voice[kFxVoices] = {};
 uint32_t g_fx_next = 0;
 constexpr int kFxSpin = 5;
@@ -669,6 +676,10 @@ DWORD WINAPI audio_thread(void*) {
             }
         }
         if (!s.from_wav && i < kFxSynth) synth_fx(i, s.pcm);
+        if (!s.from_wav && i >= kFxSatchel) {
+            pcm.clear();
+            if (read_wav(resolve(std::string("RDRVR_fx_") + kFxStandIn[i - kFxSatchel] + ".wav"), pcm, wf) == WavRead::Ok) to_voice_format(pcm, wf, s.pcm, nullptr);
+        }
         const size_t dot = s.path.rfind('.');
         if (s.from_wav && dot != std::string::npos) {
             for (int k = 2; k <= kFxAltMax; ++k) {
@@ -697,8 +708,11 @@ DWORD WINAPI audio_thread(void*) {
     log::info("[audio] [Holsters] the pocket watch's tick: %s", g_fx[7].from_wav ? g_fx[7].path.c_str() : "none (no WAV: silent)");
     {
         int have = 0;
-        for (int i = 8; i < kFx; ++i) have += g_fx[i].from_wav ? 1 : 0;
-        log::info("[audio] [Knife] sounds: %d of %d WAVs found (a missing one is silent)", have, kFx - 8);
+        for (int i = kFxKnife; i < kFxSatchel; ++i) have += g_fx[i].from_wav ? 1 : 0;
+        log::info("[audio] [Knife] sounds: %d of %d WAVs found (a missing one is silent)", have, kFxSatchel - kFxKnife);
+        have = 0;
+        for (int i = kFxSatchel; i < kFx; ++i) have += g_fx[i].from_wav ? 1 : 0;
+        log::info("[audio] the satchel's and the map's sounds: %d of %d of their own (a missing one: another recording in its place)", have, kFx - kFxSatchel);
     }
     load_vars();
     uint32_t seen = g_req.load(std::memory_order_acquire);
@@ -707,7 +721,8 @@ DWORD WINAPI audio_thread(void*) {
         bool var_on = false;
         for (int f = 0; f < kVars; ++f) var_on = var_on || g_var_on[f].load(std::memory_order_relaxed);
         const bool want = m == 0 || m == 2 || g_fx_on.load(std::memory_order_relaxed) || g_fly_fx_on.load(std::memory_order_relaxed) ||
-                          g_watch_fx_on.load(std::memory_order_relaxed) || g_knife_fx_on.load(std::memory_order_relaxed) || var_on;
+                          g_watch_fx_on.load(std::memory_order_relaxed) || g_knife_fx_on.load(std::memory_order_relaxed) ||
+                          g_satchel_fx_on.load(std::memory_order_relaxed) || var_on;
         if (g_lost.exchange(false)) {
             engine_close();
             if (want) log::warn("[audio] the device was lost or changed: reopening");
@@ -820,6 +835,10 @@ void set_flywheel_fx_enabled(bool on) {
 }
 void set_watch_fx_enabled(bool on) {
     if (g_watch_fx_on.exchange(on) != on) log::info("[audio] [Holsters] the pocket watch's tick %s", on ? "on" : "off");
+    if (g_wake) SetEvent(g_wake);
+}
+void set_satchel_fx_enabled(bool on) {
+    g_satchel_fx_on = on;
     if (g_wake) SetEvent(g_wake);
 }
 void set_knife_fx_enabled(bool on) {

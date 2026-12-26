@@ -17,6 +17,7 @@
 #include "core/api.h"
 #include "core/diag.h"
 #include "core/dual_pass.h"
+#include "core/eye_shape.h"
 #include "core/fps_move.h"
 #include "core/frame_probe.h"
 #include "core/taa.h"
@@ -28,7 +29,9 @@
 #include "core/pose.h"
 #include "core/ring_probe.h"
 #include "core/prepass_arrays.h"
+#include "core/scene_targets.h"
 #include "core/scope.h"
+#include "core/scope_picture.h"
 #include "core/state.h"
 #include "core/xr.h"
 
@@ -1004,6 +1007,7 @@ void scope_frame(const float* cam_in);  // (r55 item 11; below)
 thread_local float t_frame_yaw = 0.0f;  // the test yaw latched once a frame: both passes and the union see the same
 
 void room_take_frame(const float* cam);
+void extra_pass(void* renderer, void* vp, const float* cam, void* a4, int eye);
 void hk_SceneRender(void* renderer, void* vp, const float* cam_game, void* a4) {
     const float* cam = fp_cam(cam_game);  // [Body] FirstPersonMoments: the anchor's camera while a script's holds the channel
     room_take_frame(cam);  // [XR] RoomScale (2026-10-27): off and nothing queued, one relaxed load (else g_recentre_mutex once a frame)
@@ -1140,6 +1144,7 @@ void hk_SceneRender(void* renderer, void* vp, const float* cam_game, void* a4) {
         std::memcpy(g_saved_vp, vp, kViewportSize);
         g_union_ok = (dual_pass::shadows_wanted() || prepass::union_cull_wanted()) && g_xr_pose.load(std::memory_order_relaxed) &&
                      build_union_vp(vp, cam);
+        extra_pass(renderer, vp, cam, a4, first);
         dual_pass::begin_frame(renderer);
         const double t1 = probe ? log::now_ms() : 0;
         if (probe) frame_probe::set_phase(frame_probe::kPhasePass1);
@@ -1172,6 +1177,49 @@ void hk_SceneRender(void* renderer, void* vp, const float* cam_game, void* a4) {
         frame_probe::add(frame_probe::kPre, t1 - timed.t0);
         frame_probe::add(frame_probe::kMono, log::now_ms() - t1);
     }
+}
+
+std::atomic<int> g_x_size{0}, g_x_every{1};
+std::atomic<float> g_x_tan{0.1f};
+std::atomic<uint64_t> g_x_done{0}, g_x_refused{0};
+std::atomic<double> g_x_ms{0.0};
+void extra_pass(void* renderer, void* vp, const float* cam, void* a4, int eye) {
+    int size = g_x_size.load(std::memory_order_relaxed), every = g_x_every.load(std::memory_order_relaxed);
+    static uint32_t turn = 0;
+    float lens_cam[16], lens_t = 0.0f;
+    const bool lens = g_xr_pose.load(std::memory_order_relaxed) && scope::lens_camera(lens_cam, &lens_t, &size, &every);
+    if (!size || !cam || !g_xr_pose.load(std::memory_order_relaxed) && !g_double.load(std::memory_order_relaxed)) return;
+    if (++turn % static_cast<uint32_t>(every)) return;
+    alignas(16) float c[16];
+    std::memcpy(c, cam, sizeof(c));
+    if (lens) {
+        for (int r = 0; r < 4; ++r)
+            for (int k = 0; k < 3; ++k) c[r * 4 + k] = lens_cam[r * 4 + k];
+    } else if (g_xr_pose.load(std::memory_order_relaxed)) {
+        alignas(16) float e[16];
+        if (!xr_eye_camera(c, eye, e)) return;
+        std::memcpy(c, e, sizeof(c));
+    }
+    const double t0 = log::now_ms();
+    if (!scene_targets::begin(renderer, size)) {
+        g_x_refused.fetch_add(1, std::memory_order_relaxed);
+        if (lens) scope_picture::give_up("the small scene pass was refused");
+        return;
+    }
+    const float t = lens ? lens_t : g_x_tan.load(std::memory_order_relaxed);
+    apply_tangents(vp, -t, t, t, -t);
+    void* outer = t_scene_vp;
+    t_scene_vp = vp;
+    dual_pass::begin_extra();
+    o_SceneRender(renderer, vp, c, a4);
+    dual_pass::end_extra();
+    t_scene_vp = outer;
+    scene_targets::end(renderer);
+    scope_picture::scene_drawn(size);
+    std::memcpy(vp, g_saved_vp, kViewportSize);
+    const double ms = log::now_ms() - t0, old = g_x_ms.load(std::memory_order_relaxed);
+    g_x_ms.store(old == 0 ? ms : old * 0.95 + ms * 0.05, std::memory_order_relaxed);
+    g_x_done.fetch_add(1, std::memory_order_relaxed);
 }
 
 // The shadow passes' union viewport (shadow_union_vp): the frame's viewport with the centre eye's camera and the union
@@ -2472,6 +2520,16 @@ void status_text(char* out, size_t len) {
     }
 }
 
+void set_extra(int size, int every, float half_tan) {
+    g_x_every = every < 1 ? 1 : every > 90 ? 90 : every;
+    g_x_tan = half_tan > 0.005f && half_tan < 2.0f ? half_tan : 0.1f;
+    g_x_ms = 0.0;
+    g_x_size = size < 64 ? 0 : size > 2048 ? 2048 : size;
+}
+void extra_text(char* out, size_t len) {
+    std::snprintf(out, len, "extra pass %d px every %d, half tangent %.3f: %llu drawn, %llu refused %s, recorded in %.2f ms", g_x_size.load(), g_x_every.load(),
+                  g_x_tan.load(), static_cast<unsigned long long>(g_x_done.load()), static_cast<unsigned long long>(g_x_refused.load()), scene_targets::why(), g_x_ms.load());
+}
 void* scene_viewport() { return t_scene_vp; }
 void set_after_push(AfterPush_t fn) { g_after_push.store(fn, std::memory_order_relaxed); }
 bool push_hook_installed() { return o_PushGlobals != nullptr; }  // (hooks::install leaves it null when the hook failed)

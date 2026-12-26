@@ -17,7 +17,10 @@
 #include "core/config.h"
 #include "core/dlss.h"
 #include "core/dual.h"
+#include "core/dual_pass.h"
 #include "core/log.h"
+#include "core/scope_lens.h"
+#include "core/scope_picture.h"
 #include "core/taa.h"
 #include "core/xr_blit.h"
 
@@ -75,10 +78,19 @@ struct Cfg {
     float dark = 1.0f;         // [Scope] OtherEyeDark: how dark the other eye goes with OtherEye=dark (1 black)
     uint32_t image = 1024;     // [Scope] ImageSize: the picture's quad image (square)
     bool reticle = true;       // [Scope] Reticle
+    float lens = 0.04f;
+    int every = 1;
+    float reach = 0.9f;
+    float cone = 50.0f;
 };
 std::mutex g_cfg_mx;
 Cfg g_cfg;
-std::atomic<bool> g_on{false}, g_game{false}, g_dark{false}, g_sp_swap{false}, g_bino{false};
+std::atomic<bool> g_on{false}, g_game{false}, g_dark{false}, g_sp_swap{false}, g_bino{false}, g_lens{true};
+constexpr float kLookReach = 0.45f;
+std::atomic<double> g_look_ms{-1e12};
+std::atomic<bool> g_lens_away{false};
+constexpr float kSteady = 0.12f;
+std::atomic<float> g_steady{kSteady};
 std::atomic<int> g_force{-2};  // "scope force": -2 auto (the eyepiece), -1 never, 0 / 1 that eye
 // (the review) the picture cannot be made (its swapchain or its pipeline failed: their one attempt, latched): the scope
 // refused rather than a blind eye, until it is turned on again or "scope reset" (a transient miss, a skipped blit or a
@@ -103,9 +115,13 @@ struct St {
     bool scoped = false;   // its camera is the scope's
     bool need_swap = false, swapped = false, armed = false;
     bool full_noted = false, leave_noted = false;  // (the change's log lines, once each)
+    Lens lens;
+    int lens_wait = 0;
     uint64_t last_xr = 0;  // the XR frame of the last call (a jump: frames without a stereo pass)
     int gun_miss = 0;      // frames in a row without the gun's sample while the scope is in or changing
     int last_want = -1;    // the previous frame's choice (held through a short loss of the gun's sample)
+    float other = 0.0f;
+    float close = 0.0f;
     int blink = 0;         // frames both eyes black (the eyes' order changed: single pass, SinglePassSwap)
     int zone_eye = -1;     // the eye in the entry zone while its EntryHoldMs runs (-1 none)
     int zone_miss = 0;     // frames without the gun's sample during that wait
@@ -147,6 +163,7 @@ struct Pub {
     float along[2] = {0, 0}, across[2] = {0, 0}, angle[2] = {0, 0};
     bool zone[2] = {false, false}, ahead[2] = {false, false};
     int pending = -1;
+    float moved = -1.0f;
     float speed = -1.0f;  // the waiting eye's speed against the eyepiece (m/s; -1 none)
     float eye_m[3] = {}, obj_m[3] = {}, mo[3] = {};
     bool mo_ok = false;
@@ -254,7 +271,40 @@ struct Gun {
     Place place{};
     float mo[3] = {};
     bool mo_ok = false;
+    uint64_t frame = 0;
+    float off_clip = -1.0f;
 };
+struct SpaceRec {
+    uint64_t frame = 0;
+    Space s;
+};
+SpaceRec g_spaces[8];
+Space space_of(const float* cam) {
+    Space s;
+    const float at[4][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    float w[4][3];
+    for (int i = 0; i < 4; ++i)
+        if (!camera_lever::local_to_world(cam, at[i], nullptr, w[i], nullptr)) return s;
+    for (int k = 0; k < 3; ++k) {
+        s.o[k] = w[0][k];
+        for (int i = 0; i < 3; ++i) s.ax[i][k] = w[i + 1][k] - w[0][k];
+    }
+    s.ok = true;
+    return s;
+}
+float gun_to_now(Gun* g, const Space& now, uint64_t frame) {
+    if (g->frame == frame) return 0.0f;
+    const SpaceRec& r = g_spaces[g->frame % 8];
+    if (r.frame != g->frame) return -1.0f;
+    float o[3], R[3][3];
+    if (!carry(r.s, now, g->o, false, o)) return -1.0f;
+    for (int i = 0; i < 3; ++i)
+        if (!carry(r.s, now, g->R[i], true, R[i]) || !norm3(R[i])) return -1.0f;
+    const float d[3] = {o[0] - g->o[0], o[1] - g->o[1], o[2] - g->o[2]};
+    std::memcpy(g->o, o, sizeof(o));
+    std::memcpy(g->R, R, sizeof(R));
+    return std::sqrt(dot3(d, d));
+}
 // (2026-11-01, the off-hand build step 4, S5) no scoped gun in hand: a scoped second gun's (DualWield's, not the copy nor
 // a carry), from its drawn root (body's drawn_second: captured only while one is out); its own muzzle offset
 bool second_frame(Gun* g) {
@@ -271,6 +321,7 @@ bool second_frame(Gun* g) {
     }
     std::memcpy(g->o, o, sizeof(g->o));
     g->weapon = ds.weapon;
+    g->frame = fr;
     int john = -1;
     const uintptr_t W = dual::secondary_W(&john);
     g->mo_ok = W && aim::weapon_muzzle_offset(W, g->mo);
@@ -280,19 +331,38 @@ bool gun_frame(Gun* g) {
     RdrvrActorState st{};
     if (!api::actor_state(&st)) {
         body::set_drawn_second_scope(false);
+        body::set_drawn_gun_scope(false);
         return false;
     }
-    if (!place_of(st.weapon, &g->place)) return second_frame(g);
+    const bool scoped = place_of(st.weapon, &g->place);
+    body::set_drawn_gun_scope(scoped);
+    if (!scoped) return second_frame(g);
     body::set_drawn_second_scope(false);  // (the review: a scoped gun in hand: no capture left on)
     float A[9], a[3], gm[16];
     bool ik = false;
     uintptr_t W = 0;
-    if (!body::item_gun(1, A, a, &ik, gm, &W) || !ik || !W) return false;
+    if (!body::item_gun(1, A, a, &ik, gm, &W, &g->frame) || !ik || !W) return false;
     for (int i = 0; i < 3; ++i) {
         for (int k = 0; k < 3; ++k) g->R[i][k] = A[k * 3] * gm[i * 4] + A[k * 3 + 1] * gm[i * 4 + 1] + A[k * 3 + 2] * gm[i * 4 + 2];
         if (!norm3(g->R[i])) return false;
     }
     for (int k = 0; k < 3; ++k) g->o[k] = A[k * 3] * gm[12] + A[k * 3 + 1] * gm[13] + A[k * 3 + 2] * gm[14] + a[k];
+    float DR[2][9], Do[2][3], up[3][3];
+    uint64_t df = 0;
+    g->off_clip = -1.0f;
+    if (body::drawn_gun(DR, Do, &df, nullptr, nullptr) && df <= body::frame_number() && df + 3 > body::frame_number()) {
+        bool fine = true;
+        for (int i = 0; i < 3; ++i) {
+            for (int k = 0; k < 3; ++k) up[i][k] = DR[1][k * 3 + i];
+            fine = fine && norm3(up[i]);
+        }
+        if (fine && std::isfinite(Do[1][0] + Do[1][1] + Do[1][2])) {
+            g->off_clip = std::acos(std::clamp(dot3(up[2], g->R[2]), -1.0f, 1.0f)) / kDeg;
+            std::memcpy(g->R, up, sizeof(up));
+            std::memcpy(g->o, Do[1], sizeof(g->o));
+            g->frame = df;
+        }
+    }
     g->weapon = st.weapon;
     g->mo_ok = aim::weapon_muzzle_offset(W, g->mo);
     return true;
@@ -344,10 +414,16 @@ void init() {
     c.dark = std::clamp(config::get_float("Scope", "OtherEyeDark", 1.0f), 0.0f, 1.0f);
     c.image = static_cast<uint32_t>(std::clamp(config::get_int("Scope", "ImageSize", 1024), 128, 4096));
     c.reticle = config::get_bool("Scope", "Reticle", true);
+    c.lens = std::clamp(config::get_float("Scope", "LensSize", 0.04f), 0.01f, 0.15f);
+    c.every = std::clamp(config::get_int("Scope", "LensEvery", 1), 1, 4);
+    c.reach = std::clamp(config::get_float("Scope", "LensReach", 0.9f), 0.1f, 2.0f);
+    c.cone = std::clamp(config::get_float("Scope", "LensAngle", 50.0f), 5.0f, 75.0f);
+    g_lens = config::get_string("Scope", "View", "lens") != "eye";
     {
         std::lock_guard lock(g_cfg_mx);
         g_cfg = c;
     }
+    set_steady(config::get_float("Scope", "Steady", kSteady), false);
     g_on = config::get_bool("Scope", "Enabled", false);
     g_game = config::get_string("Scope", "Magnification", "game") == "game";
     g_dark = config::get_string("Scope", "OtherEye", "open") == "dark";
@@ -359,7 +435,7 @@ bool picture_broken() { return g_pic_broken.load(std::memory_order_relaxed); }
 void set_enabled(bool on, bool save) {
     if (on) g_pic_broken.store(false, std::memory_order_relaxed);  // (another try: a latched failure refuses it again at once)
     if (g_on.exchange(on) != on) log::info("[scope] %s", on ? "on" : "off");
-    if (!on) body::set_drawn_second_scope(false);  // (the review: no capture left on with the scope off)
+    if (!on) body::set_drawn_second_scope(false), body::set_drawn_gun_scope(false);  // (the review: no capture left on with the scope off)
     if (save) config::set("Scope", "Enabled", on ? "1" : "0");
 }
 bool game_zoom() { return g_game.load(std::memory_order_relaxed); }
@@ -371,6 +447,19 @@ bool other_dark() { return g_dark.load(std::memory_order_relaxed); }
 void set_other_dark(bool on, bool save) {
     if (g_dark.exchange(on) != on) log::info("[scope] the other eye: %s", on ? "dark" : "open");
     if (save) config::set("Scope", "OtherEye", on ? "dark" : "open");
+}
+
+float steady() { return g_steady.load(std::memory_order_relaxed); }
+void set_steady(float k, bool save) {
+    k = std::isfinite(k) ? std::clamp(k, 0.02f, 1.0f) : kSteady;
+    if (g_steady.exchange(k) != k) log::info("[scope] the aim steadied by the off hand's trigger: %.2f", k);
+    if (save) config::set("Scope", "Steady", std::to_string(k));
+}
+bool looking() { return log::now_ms() - g_look_ms.load(std::memory_order_relaxed) < 100.0; }
+bool lens_view() { return g_lens.load(std::memory_order_relaxed); }
+void set_lens_view(bool on, bool save) {
+    if (g_lens.exchange(on) != on) log::info("[scope] the view: %s", on ? "in the lens" : "the full eye");
+    if (save) config::set("Scope", "View", on ? "lens" : "eye");
 }
 
 bool frame_begin(const FrameIn& in) {
@@ -396,6 +485,14 @@ bool frame_begin(const FrameIn& in) {
         g_gap_resets.fetch_add(1, std::memory_order_relaxed);
         log::limited("scope.change", 4000, "[scope] out at once: %llu XR frames without a stereo pass", static_cast<unsigned long long>(in.xr_frame));
     }
+    const bool lens_on = g_lens.load(std::memory_order_relaxed) && !g_bino.load(std::memory_order_relaxed) && !scope_picture::failed();
+    const bool eye_view = s.lens.eye < 0 && (s.eye >= 0 || s.scoped || s.swapped || s.blink > 0);
+    const bool lens = lens_on && !eye_view;
+    if (!lens_on && s.lens.eye >= 0) {
+        s.lens = Lens{};
+        s.eye = -1;
+        s.q = 0.0f;
+    }
     // (the review) idle a while (nothing asked for the scope): its first frame no step at all
     const float dt = gap > 100.0 ? 0.0f : static_cast<float>(std::max(gap, 0.0)) * 0.001f;
     const float step = c.fade > 0.005f ? dt / c.fade : 1.0f;
@@ -414,6 +511,10 @@ bool frame_begin(const FrameIn& in) {
         }
     Gun g;
     const bool gun = gun_frame(&g);
+    const uint64_t bf = body::frame_number();
+    const Space space = space_of(in.cam);
+    g_spaces[bf % 8] = {bf, space};
+    pub.moved = gun ? gun_to_now(&g, space, bf) : -1.0f;
     pub.gun = gun;
     pub.weapon = gun ? g.weapon : -1;
     float E[3] = {}, O[3] = {}, C[3] = {}, Rw[3] = {}, Uw[3] = {}, Bw[3] = {};
@@ -459,6 +560,7 @@ bool frame_begin(const FrameIn& in) {
     float near_m = 1e9f;
     if (gun && axis_ok) {
         float best = 1e9f;
+        bool seen[2];
         const float us = ws > 0.0f ? ws : 1.0f;
         for (int e = 0; e < 2; ++e) {
             const float* ep = in.eye[e] + 12;
@@ -474,10 +576,15 @@ bool frame_begin(const FrameIn& in) {
             pub.angle[e] = deg;
             pub.ahead[e] = -dot3(v, fwd) > 0.0f;  // the eyepiece ahead of the eye along its view
             near_m = std::min(near_m, d);
-            const bool own = s.eye == e && (s.p > 0.0f || s.scoped);
+            const bool own = s.eye == e && (s.p > 0.0f || s.scoped || lens);
             const float h = own ? c.hyst : 0.0f;
-            const bool zone = a_m > -0.01f && a_m < c.depth + h && x_m < c.radius + h && deg < c.angle + (own ? 5.0f : 0.0f);
-            pub.zone[e] = zone;
+            bool zone = in_zone(a_m, x_m, deg, c.depth + h, c.radius + h, c.angle + (own ? 5.0f : 0.0f));
+            if (lens) {
+                const float dl = std::sqrt(dot3(v, v));
+                const float view = dl > 1e-4f ? std::acos(std::clamp(-dot3(fwd, v) / dl, -1.0f, 1.0f)) / kDeg : 0.0f;
+                zone = lens_seen(a_m, x_m, view, c.reach, c.cone, s.lens.a[e] > 0.0f);
+            }
+            seen[e] = pub.zone[e] = zone;
             if (zone && x_m < best) {
                 best = x_m;
                 want = e;
@@ -485,7 +592,15 @@ bool frame_begin(const FrameIn& in) {
         }
         // (the review) the scope eye kept while it is in its own zone: two eyes near the axis (the eyepiece at the nose's
         // bridge) must not trade it frame by frame
-        if (s.eye >= 0 && s.eye < 2 && pub.zone[s.eye]) want = s.eye;
+        if (!lens && s.eye >= 0 && s.eye < 2 && pub.zone[s.eye]) want = s.eye;
+        if (lens) {
+            want = lens_eye(seen, pub.across, s.lens.eye);
+            s.other = want >= 0 && seen[1 - want] ? lens_other(pub.dist[want]) : 0.0f;
+            if (want >= 0) {
+                s.close = 1.0f - lens_other(pub.dist[want]);
+                g_lens_away.store(pub.dist[want] > (g_lens_away.load(std::memory_order_relaxed) ? 0.32f : 0.36f), std::memory_order_relaxed);
+            }
+        }
         if (!g_on.load(std::memory_order_relaxed)) want = -1;
     }
     // the hold: the eyepiece in the zone (either eye: a change of eye inside it does not restart it) EntryHoldMs before an
@@ -493,7 +608,7 @@ bool frame_begin(const FrameIn& in) {
     // to 10) keep the wait as it is.
     if (!(gun && axis_ok)) {
         if (s.zone_eye >= 0 && ++s.zone_miss > 10) s.zone_eye = -1;  // (the speed's last sample kept: it divides by the real time)
-    } else if (want >= 0 && want != s.eye) {
+    } else if (!lens && want >= 0 && want != s.eye) {
         s.zone_miss = 0;
         if (s.zone_eye < 0) s.zone_since = now;
         if (s.zone_eye != want) s.zone_rel_ok = false;  // (another eye: its speed from its own next sample, not the IPD's jump)
@@ -540,7 +655,8 @@ bool frame_begin(const FrameIn& in) {
         }
     }
     bool need_swap = false;
-    if (in.single_pass && (want == 0 || want == 1) && want != base_first) {
+    if (lens_on && !lens) want = -1;
+    if (!lens && in.single_pass && (want == 0 || want == 1) && want != base_first) {
         if (g_sp_swap.load(std::memory_order_relaxed)) {
             need_swap = true;
         } else {
@@ -558,25 +674,77 @@ bool frame_begin(const FrameIn& in) {
             if (!shot) s.near_ms = now;
             log::limited(shot ? "scope.shot" : "scope.near", shot ? 2000 : 20000,
                          "[scope] %s weapon %d | L dist %.3f along %.3f across %.3f angle %.1f%s%s | R dist %.3f along %.3f across %.3f angle %.1f%s%s | "
-                         "want %d eye %d pending %d",
+                         "want %d eye %d pending %d speed %.2f moved %.3f off the clip %.1f",
                          shot ? "at a shot:" : "near:", g.weapon, pub.dist[0], pub.along[0], pub.across[0], pub.angle[0], pub.ahead[0] ? " ahead" : "",
                          pub.zone[0] ? " in" : "", pub.dist[1], pub.along[1], pub.across[1], pub.angle[1], pub.ahead[1] ? " ahead" : "",
-                         pub.zone[1] ? " in" : "", want, s.eye, pub.pending);
+                         pub.zone[1] ? " in" : "", want, s.eye, pub.pending, pub.speed, pub.moved, g.off_clip);
         }
+    }
+    {
+        struct Shot {
+            bool on = false;
+            int e = 0;
+            double t0 = 0.0;
+            float eye[3] = {}, back[3] = {}, d0 = 0.0f, nearest = 0.0f, farthest = 0.0f, turn = 0.0f, clip = 0.0f, view = 0.0f;
+        };
+        static Shot k;
+        const bool fc = gun && axis_ok && body::steadied_fire_clip();
+        if (fc && !k.on) {
+            const int e = pub.dist[1] < pub.dist[0] ? 1 : 0;
+            if (pub.dist[e] < 0.9f) {
+                k = Shot{};
+                k.on = true, k.e = e, k.t0 = now, k.d0 = k.nearest = k.farthest = pub.dist[e];
+                std::memcpy(k.eye, pub.eyes[e], sizeof(k.eye));
+                std::memcpy(k.back, Bw, sizeof(k.back));
+            }
+        }
+        if (k.on && fc) {
+            k.nearest = std::min(k.nearest, pub.dist[k.e]);
+            k.farthest = std::max(k.farthest, pub.dist[k.e]);
+            k.turn = std::max(k.turn, std::acos(std::clamp(dot3(k.back, Bw), -1.0f, 1.0f)) / kDeg);
+            k.clip = std::max(k.clip, g.off_clip);
+            const float v[3] = {pub.eyes[k.e][0] - k.eye[0], pub.eyes[k.e][1] - k.eye[1], pub.eyes[k.e][2] - k.eye[2]};
+            k.view = std::max(k.view, std::sqrt(dot3(v, v)) * ws);
+        }
+        if (k.on && (!fc || now - k.t0 > 1500.0)) {
+            if (now - k.t0 > 50.0)
+                log::info("[scope] shot (%d): through %.0f ms the drawn rifle turned %.1f deg, its eyepiece %.0f mm from the eye at the shot, %.0f to %.0f "
+                          "after; the view moved %.0f mm; the game's own rifle was %.1f deg off the drawn one", pub.weapon, now - k.t0, k.turn, k.d0 * 1000.0f,
+                          k.nearest * 1000.0f, k.farthest * 1000.0f, k.view * 1000.0f, k.clip);
+            if (fc) k.t0 = 1e15;
+        }
+        if (!fc) k.on = false;
     }
     pub.want = want;
     s.last_want = want;
+    if (lens ? want >= 0 && gun && axis_ok && pub.dist[want] < kLookReach : s.eye >= 0 && s.eye < 2) g_look_ms.store(now, std::memory_order_relaxed);
 
     // the change: in, the eye to black (its own view), then its camera the scope's (the history discarded) and the picture
     // in; out the other way round. An eye's change is a leave first.
-    if (s.eye < 0 && want >= 0) {
+    if (lens) {
+        const bool ready = scope_picture::ready();
+        const int ev = s.lens.go(want, s.other, ready, step);
+        s.lens_wait = s.lens.eye < 0 || ready ? 0 : s.lens_wait + 1;
+        if (ev > 0) {
+            scope_picture::restart();
+            g_entries.fetch_add(1, std::memory_order_relaxed);
+            log::limited("scope.change", 4000, "[scope] eye %d at the lens", s.lens.eye);
+        } else if (ev < 0) {
+            g_exits.fetch_add(1, std::memory_order_relaxed);
+            log::limited("scope.change", 4000, "[scope] away from the lens");
+        } else if (s.lens_wait > 240) {
+            scope_picture::give_up("none arrived in 240 frames");
+        }
+        s.eye = s.lens.eye;
+        s.q = s.lens.q();
+    } else if (s.eye < 0 && want >= 0) {
         s.eye = want;
         s.need_swap = need_swap;
         s.armed = false;
         s.full_noted = s.leave_noted = false;
         log::limited("scope.change", 4000, "[scope] eye %d: in, to black%s", s.eye, need_swap ? " (single pass: the eyes' order to be swapped)" : "");
     }
-    if (s.eye >= 0) {
+    if (!lens && s.eye >= 0) {
         const bool stay = want == s.eye;
         if (!stay && !s.leave_noted) {
             s.leave_noted = true;
@@ -643,8 +811,8 @@ bool frame_begin(const FrameIn& in) {
     // this frame's scope cameras and pictures
     const float tan_sq[4] = {-t, t, t, -t};
     for (int e = 0; e < 2; ++e) {
-        const bool mine = s.eye == 2 || s.eye == e;
-        if (!mine || (in.single_pass && e != first_now)) {
+        const bool mine = s.eye == 2 || s.eye == e || (lens && s.lens.a[e] > 0.0f);
+        if (!mine || (!lens && in.single_pass && e != first_now)) {
             s.cam_ok[e] = false;
             s.quad_ok[e] = false;
             continue;
@@ -684,7 +852,14 @@ bool frame_begin(const FrameIn& in) {
             const float ahead = c.image_dist / (ws > 0.0f ? ws : 1.0f);
             for (int k = 0; k < 3; ++k) at2[k] = at[k] - ahead * B[k];
             s.quad_ok[e] = to_local(in.cam, at2, R, U, B, s.qpos[e], s.qrot[e]);
-            s.qsize[e] = 2.0f * (c.relief + c.image_dist) * std::tan(0.5f * c.apparent * kDeg);
+            if (lens) {
+                const float v[3] = {in.eye[e][12] - E[0], in.eye[e][13] - E[1], in.eye[e][14] - E[2]};
+                const float lt = lens_tan(c.lens, std::sqrt(dot3(v, v)) * (ws > 0.0f ? ws : 1.0f), mag, c.relief);
+                const float sq[4] = {-lt, lt, lt, -lt};
+                std::memcpy(s.tan[e], sq, sizeof(sq));
+                pub.field = 2.0f * std::atan(lt) / kDeg;
+            }
+            s.qsize[e] = lens ? c.lens : 2.0f * (c.relief + c.image_dist) * std::tan(0.5f * c.apparent * kDeg);
         }
         // (no gun this frame: the last camera kept while it leaves)
     }
@@ -692,15 +867,16 @@ bool frame_begin(const FrameIn& in) {
     Layer L;
     L.reticle = c.reticle && s.eye != 2;
     L.image = c.image;
+    L.lens = lens;
     const float dark = g_dark.load(std::memory_order_relaxed) ? c.dark : 0.0f;
     for (int e = 0; e < 2; ++e) {
-        const bool mine = s.eye == 2 || s.eye == e;
+        const bool mine = s.eye == 2 || s.eye == e || (lens && s.lens.a[e] > 0.0f);
         if (mine) {
             L.eye_fade[e] = s.p;
-            L.alpha[e] = s.scoped && s.cam_ok[e] && s.quad_ok[e] ? s.q : 0.0f;
+            L.alpha[e] = (s.scoped || lens) && s.cam_ok[e] && s.quad_ok[e] ? (lens ? s.lens.a[e] : s.q) : 0.0f;
             L.hide[e] = s.p > 0.0f;
         } else if (s.eye >= 0) {
-            L.eye_fade[e] = dark * (s.scoped ? s.q : 0.0f);
+            L.eye_fade[e] = dark * (lens ? s.q * s.close : s.scoped ? s.q : 0.0f);
         }
         std::memcpy(L.pos[e], s.qpos[e], sizeof(L.pos[e]));
         std::memcpy(L.rot[e], s.qrot[e], sizeof(L.rot[e]));
@@ -712,7 +888,7 @@ bool frame_begin(const FrameIn& in) {
         L.alpha[0] = L.alpha[1] = 0.0f;
         L.hide[0] = L.hide[1] = true;
     }
-    publish(in.xr_frame, L, s.scoped && s.q >= 1.0f && s.p >= 1.0f && s.blink == 0 && want == s.eye);
+    publish(in.xr_frame, L, lens ? s.q >= 1.0f && want == s.eye : s.scoped && s.q >= 1.0f && s.p >= 1.0f && s.blink == 0 && want == s.eye);
 
     pub.eye = s.eye;
     pub.p = s.p;
@@ -744,6 +920,18 @@ bool pass_camera(int eye, float cam[16], float tan[4]) {
     for (int r = 0; r < 4; ++r)
         for (int k = 0; k < 3; ++k) cam[r * 4 + k] = s.cam[eye][r * 4 + k];
     std::memcpy(tan, s.tan[eye], 4 * sizeof(float));
+    return true;
+}
+
+bool lens_camera(float cam[16], float* tan, int* size, int* every) {
+    const St& s = g_st;
+    const int e = s.lens.eye;
+    if (e < 0 || e > 1 || !s.cam_ok[e]) return false;
+    std::memcpy(cam, s.cam[e], sizeof(s.cam[e]));
+    const Cfg c = cfg();
+    *tan = s.tan[e][1];
+    *size = static_cast<int>(c.image);
+    *every = g_lens_away.load(std::memory_order_relaxed) ? std::max(2, c.every) : c.every;
     return true;
 }
 
@@ -798,12 +986,30 @@ std::string command(const std::vector<std::string>& t) {
     };
     const std::string w = t.size() >= 2 ? t[1] : "status";
     if (w == "game") return camera_lever::scope_command(t);  // (the run 29 spike's reads of the game's own zoom)
+    if (w == "extra") {
+        float size = 0, every = 1, tan = 0.1f;
+        if (t.size() >= 3 && !num(2, 0, 2048, &size)) return "ERROR scope extra <size, 0 off> [every n] [half tangent]";
+        num(3, 1, 90, &every), num(4, 0.005f, 2.0f, &tan);
+        if (t.size() >= 3) camera_lever::set_extra(static_cast<int>(size), static_cast<int>(every), tan);
+        char b[200];
+        camera_lever::extra_text(b, sizeof(b));
+        return b;
+    }
+    if (w == "forest") {
+        float m = 0;
+        if (!num(2, 0, 255, &m)) return "ERROR scope forest <mask of modes left out>";
+        dual_pass::set_extra_forest_skip(static_cast<uint32_t>(m));
+        return "scope forest: left out " + t[2];
+    }
+    if (w == "picture") return t.size() >= 3 ? scope_picture::save(t[2]) : "ERROR scope picture <file.bmp>";
     if (w == "on" || w == "off") {
         set_enabled(w == "on", false);
     } else if (w == "mag" && t.size() >= 3 && (t[2] == "realistic" || t[2] == "game")) {
         set_game_zoom(t[2] == "game", false);
     } else if (w == "other" && t.size() >= 3 && (t[2] == "open" || t[2] == "dark")) {
         set_other_dark(t[2] == "dark", false);
+    } else if (w == "view" && t.size() >= 3 && (t[2] == "lens" || t[2] == "eye")) {
+        set_lens_view(t[2] == "lens", false);
     } else if (w == "force" && t.size() >= 3) {
         const int f = t[2] == "auto" ? -2 : t[2] == "off" ? -1 : t[2] == "0" ? 0 : t[2] == "1" ? 1 : -9;
         if (f == -9) return "ERROR scope force <0|1|auto|off>";
@@ -819,7 +1025,8 @@ std::string command(const std::vector<std::string>& t) {
         float v = 0.0f;
         std::lock_guard lock(g_cfg_mx);
         const std::string& k = t[2];
-        if (k == "fade" && num(3, 0.0f, 1.0f, &v)) g_cfg.fade = v;
+        if (k == "steady" && num(3, 0.02f, 1.0f, &v)) set_steady(v, false);
+        else if (k == "fade" && num(3, 0.0f, 1.0f, &v)) g_cfg.fade = v;
         else if (k == "field" && num(3, 5.0f, 80.0f, &v)) g_cfg.apparent = v;
         else if (k == "power" && num(3, 1.0f, 20.0f, &v)) g_cfg.power = v;
         else if (k == "gamepower" && num(3, 1.0f, 30.0f, &v)) g_cfg.game_power = v;
@@ -832,7 +1039,11 @@ std::string command(const std::vector<std::string>& t) {
         else if (k == "relief" && num(3, 0.01f, 0.30f, &v)) g_cfg.relief = v;
         else if (k == "imagedist" && num(3, 0.0f, 50.0f, &v)) g_cfg.image_dist = v;
         else if (k == "dark" && num(3, 0.0f, 1.0f, &v)) g_cfg.dark = v;
-        else return "ERROR scope set <fade|field|power|gamepower|depth|radius|angle|hold|speed|hyst|relief|imagedist|dark> <value in range>";
+        else if (k == "lens" && num(3, 0.01f, 0.15f, &v)) g_cfg.lens = v;
+        else if (k == "every" && num(3, 1.0f, 4.0f, &v)) g_cfg.every = static_cast<int>(v);
+        else if (k == "reach" && num(3, 0.1f, 2.0f, &v)) g_cfg.reach = v;
+        else if (k == "cone" && num(3, 5.0f, 75.0f, &v)) g_cfg.cone = v;
+        else return "ERROR scope set <fade|field|power|gamepower|depth|radius|angle|hold|speed|hyst|relief|imagedist|dark|lens|every|reach|cone> <value in range>";
     } else if (w == "place" && t.size() >= 9) {  // "scope place <weapon> ex ey ez ox oy oz" (the gun's frame, metres)
         const int wp = std::atoi(t[2].c_str());
         float v[6];
@@ -856,7 +1067,7 @@ std::string command(const std::vector<std::string>& t) {
                         &g_swaps, &g_gap_resets})
             a->store(0);
     } else if (w != "status") {
-        return "ERROR scope [status|on|off|mag realistic|game|other open|dark|force 0|1|auto|off|binoculars on|off|spswap on|off|"
+        return "ERROR scope [status|on|off|picture <file.bmp>|view lens|eye|mag realistic|game|other open|dark|force 0|1|auto|off|binoculars on|off|spswap on|off|"
                "reticle on|off|set <key> <v>|place <weapon> ex ey ez ox oy oz|reset]";
     }
     Pub p;
@@ -907,7 +1118,9 @@ std::string command(const std::vector<std::string>& t) {
                   p.fwd[0][0], p.fwd[0][1], p.fwd[0][2], p.eyes[1][0], p.eyes[1][1], p.eyes[1][2], p.fwd[1][0], p.fwd[1][1], p.fwd[1][2], p.tan[0][0], p.tan[0][1], p.tan[0][2], p.tan[0][3], p.tan[1][0],
                   p.tan[1][1], p.tan[1][2], p.tan[1][3], ray ? 1 : 0, f[0], f[1], f[2], mz[0], mz[1], mz[2],
                   static_cast<unsigned long long>(g_frames.load()), static_cast<unsigned long long>(p.xr_frame));
-    return o;
+    char lp[200];
+    scope_picture::text(lp, sizeof(lp));
+    return std::string(o) + (lens_view() ? " | view lens | " : " | view eye | ") + lp;
 }
 
 }  // namespace rdrvr::scope

@@ -15,6 +15,7 @@
 #include "core/api.h"
 #include "core/body.h"
 #include "core/camera_lever.h"
+#include "core/climb.h"
 #include "core/config.h"
 #include "core/controllers.h"
 #include "core/controls.h"
@@ -29,6 +30,8 @@
 #include "core/menu.h"
 #include "core/npc_grab.h"
 #include "core/offhand.h"
+#include "core/satchel.h"
+#include "core/map_board.h"
 #include "core/pose.h"
 #include "core/reload.h"
 #include "core/strike.h"
@@ -213,6 +216,7 @@ void guard_frame(double now, const RdrvrActorState& st) {
             }
             if (!(rf[2] >= box[0] && rf[2] <= box[1] && rf[1] >= box[2] && rf[1] <= box[3] && std::fabs(rf[0]) <= box[4])) pose = false;
             if (g_guard_triggers.load(std::memory_order_relaxed) && hd.trigger < 0.5f) pose = false;  // GuardTriggers: held too
+            if (climb::trigger_wanted(h)) pose = false;
         }
     }
     g_guard_pose.store(allowed && pose, std::memory_order_relaxed);
@@ -1410,7 +1414,7 @@ void frame() {
         const bool fists_ok = st.weapon < 0 && (controls::fists_both_triggers() ? stance : melee);
         // (step 5, O4) not the hand holding an off-hand item: its own stab (offhand's) strikes, not the game's attack
         const bool knife_game = st.weapon == kKnife && !g_knife_blade_hits.load(std::memory_order_relaxed);
-        if ((fists_ok || ohf || (melee && ((knife_game || st.weapon == kTorch) && h != torch_sec && !offhand::held(h)))) &&
+        if (!satchel::busy(h) && !map_board::hand_pose(h) && (fists_ok || ohf || (melee && ((knife_game || st.weapon == kTorch) && h != torch_sec && !offhand::held(h)))) &&
             s > g_swing_speed.load(std::memory_order_relaxed) && !(holster::game_gate() & 3) &&  // (round 125: no attack at a table game)
             fwd_speed > 0.4f * s && now >= next_ok[h] && !whistle::at_mouth(h)) {  // run 8: a hand to the mouth is no punch
             next_ok[h] = now + 400.0;

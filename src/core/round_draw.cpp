@@ -31,6 +31,9 @@
 #include "core/state.h"
 #include "core/pso.h"
 #include "core/watch.h"
+#include "core/props.h"
+#include "core/ui_layer.h"
+#include "core/xr.h"
 
 namespace rdrvr::round_draw {
 namespace {
@@ -954,9 +957,11 @@ cbuffer K : register(b0) {
     float4 upv;             // the world's up (view space), the ambient's strength
     float4 probe;           // lum_ref, the pull toward the scene's colour, the probe texel, used (1) or not (0)
     float4 wm;
+    float4 mp;
 };
 ByteAddressBuffer depth : register(t0);
 Texture2D<float4> atlas : register(t1);
+Texture2D<float4> icons : register(t2);
 Texture2D<float4> probes : register(t3);
 SamplerState lin : register(s0);
 static const uint kGlyph[12] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF, 0x388E, 0x0002};
@@ -1054,7 +1059,22 @@ float hidden(float2 px, float z) {  // the share of the pixel the game's scene i
 }
 float4 ps(V i) : SV_Target {
     float4 t;
-    if (wm.x < 0.5) t = atlas.Sample(lin, i.uv);
+    float solid = 1;
+    float2 mq = float2(i.uv.x * cos(wm.y) - i.uv.y * sin(wm.y), i.uv.x * sin(wm.y) + i.uv.y * cos(wm.y));
+    float2 mu = mp.xy + float2(mq.x, -mq.y) * mp.zw;
+    if (wm.x > 4.5) {
+        t = atlas.Sample(lin, float2(0.5 + 0.5 * i.uv.x, 0.5 - 0.5 * i.uv.y));
+        t = float4(t.rgb + (1 - saturate(t.a)) * float3(0.030, 0.026, 0.021), 0.1);
+    } else if (wm.x > 3.5) {
+        t = icons.Sample(lin, mu);
+        solid = t.a;
+        clip(solid - 0.05);
+        t.a = 0.1;
+    } else if (wm.x > 2.5) {
+        t = atlas.Sample(lin, mu);
+        if (any(mu != saturate(mu))) t.rgb = float3(0.55, 0.45, 0.31);
+        t.a = 0.1;
+    } else if (wm.x < 0.5) t = atlas.Sample(lin, i.uv);
     else if (wm.x < 1.5) t = watch_dial(i.uv);
     else t = float4(0.78, 0.60, 0.28, 0.85);
     float3 N = normalize(i.n), Vd = normalize(-i.vp), Lk = normalize(key.xyz), U = normalize(upv.xyz);
@@ -1078,8 +1098,9 @@ float4 ps(V i) : SV_Target {
         cc /= max(dot(cc, kLuma), 1e-3);
         c *= f * cc;
     }
+    if (wm.x > 4.5) c = max(c, t.rgb * 0.6);
     c *= scale.z;
-    float a = saturate(abs(nv) / max(edge, 1e-4)) * (1.0 - occ);
+    float a = saturate(abs(nv) / max(edge, 1e-4)) * (1.0 - occ) * solid;
     return float4(c, a);
 }
 )";
@@ -1144,7 +1165,7 @@ float4 ps(float4 pos : SV_Position) : SV_Target {
 }
 )";
 
-constexpr int kConsts = 48;  // dwords (the old shader reads the first 32)
+constexpr int kConsts = 52;  // dwords (the old shader reads the first 32)
 struct Consts {
     float L[3][4];
     float proj[4];
@@ -1156,6 +1177,7 @@ struct Consts {
     float upv[4];
     float probe[4];
     float wm[4];
+    float mp[4];
 };
 std::string watch_preamble() {
     const float W = static_cast<float>(kAtlasW), H = static_cast<float>(std::max(1, g_atlas_h));
@@ -1185,7 +1207,10 @@ struct ProbeConsts {
 
 constexpr int kSlots = 4;  // >= xr_blit's lists
 constexpr int kKeep = 2;   // depth slots (frame parity)
-constexpr int kPerSlot = 6;  // descriptors a slot: per eye t0 the depth, t1 the atlas, t2 the eye image
+constexpr int kPropsSet = 6;
+constexpr int kMapSet = 12;
+constexpr int kRadarSet = 18;
+constexpr int kPerSlot = 24;  // descriptors a slot: per eye t0 the depth, t1 the atlas, t2 the eye image
 constexpr int kProbeTexels = 8;  // [eye][subject]: 0 the hand's, 1 the row's, 2 the "round show" test's
 enum Subject { kSubHand = 0, kSubRow = 1, kSubShow = 2, kSubCyl = 3, kSubjects = 4 };
 
@@ -1512,6 +1537,19 @@ ID3D12Resource* g_vb = nullptr;
 ID3D12Resource* g_ib = nullptr;
 ID3D12Resource* g_zbuf = nullptr;  // the round's own depth (it hides its own far side)
 ID3D12Resource* g_atlas_tex = nullptr;
+ID3D12Resource* g_props_tex = nullptr;
+ID3D12Resource* g_props_up = nullptr;
+D3D12_PLACED_SUBRESOURCE_FOOTPRINT g_props_fp[kMips] = {};
+struct BcTex {
+    ID3D12Resource *tex = nullptr, *up = nullptr;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp[5] = {};
+    UINT mips = 0;
+    DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
+};
+BcTex g_bc[2];
+ID3D12Resource* g_radar_tex = nullptr;
+bool g_radar_failed = false;
+std::vector<Model> g_props_model;
 ID3D12Resource* g_atlas_up = nullptr;  // its upload, released once the copy is behind
 // (the review of 2026-10-27) the atlas's state: 0 its copy not yet recorded (the texture in COPY_DEST, unwritten), 1
 // recorded in slot g_atlas_slot's list (that list may still fail to close), 2 submitted (a shader resource from then
@@ -1599,7 +1637,7 @@ bool make(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
         D3D12_STATIC_SAMPLER_DESC smp{};
         smp.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         smp.AddressU = smp.AddressV = smp.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-        smp.MaxLOD = static_cast<float>(kMips - 1);
+        smp.MaxLOD = 4.0f;
         smp.ShaderRegister = 0;
         smp.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
         D3D12_ROOT_SIGNATURE_DESC rd{3, params, 1, &smp, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
@@ -1777,6 +1815,72 @@ bool make(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
                             g_atlas[m].data() + static_cast<size_t>(y) * (kAtlasW >> m) * 4, static_cast<size_t>(kAtlasW >> m) * 4);
         g_atlas_up->Unmap(0, nullptr);
     }
+    if (props::loaded()) {
+        D3D12_RESOURCE_DESC td = ad;
+        td.Width = td.Height = static_cast<UINT>(props::atlas_side());
+        UINT rows[kMips] = {};
+        UINT64 row_bytes[kMips] = {}, total = 0;
+        dev->GetCopyableFootprints(&td, 0, kMips, 0, g_props_fp, rows, row_bytes, &total);
+        bd.Width = total;
+        uint8_t* p = nullptr;
+        D3D12_RANGE none{0, 0};
+        if (SUCCEEDED(dev->CreateCommittedResource(&dh, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_props_tex))) &&
+            SUCCEEDED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&g_props_up))) &&
+            SUCCEEDED(g_props_up->Map(0, &none, reinterpret_cast<void**>(&p))) && p) {
+            g_props_tex->SetName(L"RDRVR props");
+            const uint8_t* src = props::atlas().data();
+            for (int m = 0; m < kMips; ++m)
+                for (UINT y = 0; y < rows[m]; ++y, src += row_bytes[m]) std::memcpy(p + g_props_fp[m].Offset + static_cast<UINT64>(y) * g_props_fp[m].Footprint.RowPitch, src, row_bytes[m]);
+            g_props_up->Unmap(0, nullptr);
+            props::drop_atlas();
+        } else {
+            if (g_props_tex) g_props_tex->Release();
+            if (g_props_up) g_props_up->Release();
+            g_props_tex = g_props_up = nullptr;
+            log::warn("[round] the props' picture not made: the satchel and the map are not drawn");
+        }
+    }
+    if (const props::MapPicture* mp = props::map_picture(); mp && g_props_tex && !mp->bytes.empty()) {
+        for (int b = 0; b < 2; ++b) {
+            BcTex& t = g_bc[b];
+            t.fmt = b ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM_SRGB;
+            t.mips = static_cast<UINT>(b ? mp->icon_mips : mp->mips);
+            D3D12_RESOURCE_DESC td = ad;
+            td.Width = static_cast<UINT64>(b ? mp->icon : mp->w);
+            td.Height = static_cast<UINT>(b ? mp->icon : mp->h);
+            td.MipLevels = static_cast<UINT16>(t.mips);
+            td.Format = t.fmt;
+            UINT rows[5] = {};
+            UINT64 row_bytes[5] = {}, total = 0;
+            dev->GetCopyableFootprints(&td, 0, t.mips, 0, t.fp, rows, row_bytes, &total);
+            bd.Width = total;
+            const uint8_t* src = mp->bytes.data() + (b ? mp->icons_at : 0);
+            const uint8_t* end = b ? mp->bytes.data() + mp->bytes.size() : mp->bytes.data() + mp->icons_at;
+            size_t need = 0;
+            for (UINT m = 0; m < t.mips; ++m) need += static_cast<size_t>(rows[m]) * static_cast<size_t>(row_bytes[m]);
+            uint8_t* p = nullptr;
+            D3D12_RANGE none{0, 0};
+            if (need == static_cast<size_t>(end - src) &&
+                SUCCEEDED(dev->CreateCommittedResource(&dh, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&t.tex))) &&
+                SUCCEEDED(dev->CreateCommittedResource(&up, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&t.up))) &&
+                SUCCEEDED(t.up->Map(0, &none, reinterpret_cast<void**>(&p))) && p) {
+                t.tex->SetName(b ? L"RDRVR map icons" : L"RDRVR map");
+                for (UINT m = 0; m < t.mips; ++m)
+                    for (UINT y = 0; y < rows[m]; ++y, src += row_bytes[m])
+                        std::memcpy(p + t.fp[m].Offset + static_cast<UINT64>(y) * t.fp[m].Footprint.RowPitch, src, static_cast<size_t>(row_bytes[m]));
+                t.up->Unmap(0, nullptr);
+            } else {
+                for (BcTex& q : g_bc) {
+                    if (q.tex) q.tex->Release();
+                    if (q.up) q.up->Release();
+                    q.tex = q.up = nullptr;
+                }
+                log::warn("[round] the map's picture not made: the board shows none");
+                break;
+            }
+        }
+        props::drop_map_picture();
+    }
     // the probe's texels and their readback
     D3D12_RESOURCE_DESC pd2{};
     pd2.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -1802,6 +1906,15 @@ bool make(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT fmt) {
                 D3D12_CPU_DESCRIPTOR_HANDLE hc = g_srv_heap->GetCPUDescriptorHandleForHeapStart();
                 hc.ptr += static_cast<SIZE_T>(s * kPerSlot + e * 3 + 1) * g_srv_step;
                 dev->CreateShaderResourceView(g_atlas_tex, &sv, hc);
+                hc.ptr += static_cast<SIZE_T>(kPropsSet) * g_srv_step;
+                dev->CreateShaderResourceView(g_props_tex, &sv, hc);  // (none: a null view)
+                hc.ptr += static_cast<SIZE_T>(kMapSet - kPropsSet) * g_srv_step;
+                for (const BcTex& t : g_bc) {
+                    D3D12_SHADER_RESOURCE_VIEW_DESC mv = sv;
+                    if (t.tex) mv.Format = t.fmt, mv.Texture2D.MipLevels = t.mips;
+                    dev->CreateShaderResourceView(t.tex, &mv, hc);
+                    hc.ptr += g_srv_step;
+                }
             }
         sv.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
         sv.Texture2D.MipLevels = 1;
@@ -1833,7 +1946,7 @@ void copy_tap(ID3D12GraphicsCommandList* cl, ID3D12Resource* dst, ID3D12Resource
     const void* cur = g_resolve.load(std::memory_order_relaxed);
     // (2026-10-28: the magazines, PistolMagazines', whatever RoundInHand says)
     auto wanted = [] {
-        return (g_on.load(std::memory_order_relaxed) && held_now()) || row_now() || show_now() || mags_now() || cyl_now() || watch::drawing();
+        return (g_on.load(std::memory_order_relaxed) && held_now()) || row_now() || show_now() || mags_now() || cyl_now() || watch::drawing() || props::drawing();
     };
     if (dst != cur) {
         // (the cheap tests first: the game records many copies; the review's) the one in use copied into lately: none other
@@ -1950,6 +2063,30 @@ void normalize3(float* v) {
 
 // The model drawn for a kind (the new) or a weapon's old family (RoundModels 0: 1 the handgun, 2 the rifle, 3 the shell)
 int old_family(int kind) { return kind == kKRifle || kind == kKBig || kind == kK303 ? 2 : kind == kKShell || kind == kKPaper ? 3 : 1; }
+bool copy_radar(ID3D12Device* dev) {
+    float ell[4];
+    if (g_radar_failed || !ui_layer::has_ui() || !xr::hud_radar_ellipse(ell)) return false;
+    const int x0 = static_cast<int>(ell[0] - ell[2]), y0 = static_cast<int>(ell[1] - ell[3]);
+    const uint32_t cw = static_cast<uint32_t>(2.0f * ell[2]), ch = static_cast<uint32_t>(2.0f * ell[3]);
+    if (!g_radar_tex) {
+        D3D12_RESOURCE_DESC td{};
+        td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        td.Width = td.Height = std::min<uint32_t>(512, std::min(cw, ch));
+        td.DepthOrArraySize = td.MipLevels = 1;
+        td.Format = g_fmt;
+        td.SampleDesc.Count = 1;
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        const D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&g_radar_tex)))) {
+            g_radar_failed = true;
+            log::warn("[map] the compass's radar picture was not made: the compass without it");
+            return false;
+        }
+        g_radar_tex->SetName(L"RDRVR compass radar");
+        log::info("[map] the compass shows the HUD's radar: %ux%u from UI pixel (%d, %d), %ux%u", static_cast<uint32_t>(td.Width), td.Height, x0, y0, cw, ch);
+    }
+    return ui_layer::draw_crop(g_radar_tex, g_fmt, x0, y0, cw, ch, 2);
+}
 const Model& model_for(int kind, int family, bool newm) {
     if (newm) return g_kind[kind >= 0 && kind < kKinds ? kind : kK4440];
     return g_old[family == 2 ? 1 : family == 3 ? 2 : 0];
@@ -2643,6 +2780,7 @@ void barrier(ID3D12GraphicsCommandList* cl, ID3D12Resource* r, D3D12_RESOURCE_ST
 }  // namespace
 
 Model g_wdisc, g_wlink, g_wtbar;
+Model g_wquad;
 void build_watch() {
     auto begin = [](Model& o) {
         o.base = static_cast<int32_t>(g_mesh.size());
@@ -2671,6 +2809,17 @@ void build_watch() {
             for (int t : {c0, c0 + 1 + i, c0 + 2 + i}) g_idx.push_back(static_cast<uint16_t>(t));
         d.count = static_cast<uint32_t>(g_idx.size()) - d.first;
         d.len = d.rad = 1.0f;
+    }
+    {
+        Model& q = g_wquad;
+        begin(q);
+        for (int i = 0; i < 4; ++i) {
+            const float x = i & 1 ? 1.0f : -1.0f, y = i & 2 ? 1.0f : -1.0f;
+            vert(q, x, y, 0.0f, 0.0f, 0.0f, 1.0f, x, y);
+        }
+        for (int t : {0, 1, 2, 2, 1, 3}) g_idx.push_back(static_cast<uint16_t>(t));
+        q.count = static_cast<uint32_t>(g_idx.size()) - q.first;
+        q.len = q.rad = 1.0f;
     }
     {
         Model& l = g_wlink;
@@ -2742,6 +2891,22 @@ void init() {
     build_mags();  // (2026-10-28) the magazines and the clip, in the same buffers
     build_gate();
     build_watch();
+    for (const props::Object& o : props::objects()) {
+        Model md;
+        md.base = static_cast<int32_t>(g_mesh.size());
+        md.first = static_cast<uint32_t>(g_idx.size());
+        md.count = static_cast<uint32_t>(o.i.size());
+        md.indexed = true;
+        for (const props::Vert& v : o.v) {
+            Vtx t{};
+            std::memcpy(t.p, v.p, sizeof(v.p));
+            std::memcpy(t.n, v.n, sizeof(v.n));
+            std::memcpy(t.uv, v.uv, sizeof(v.uv));
+            g_mesh.push_back(t);
+        }
+        g_idx.insert(g_idx.end(), o.i.begin(), o.i.end());
+        g_props_model.push_back(md);
+    }
     g_grab_done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     hr_load();  // (2026-11-14) each held round's own place in the hand
     {
@@ -3051,7 +3216,7 @@ void set_enabled(bool on) { set_mode(on ? (g_mode.load() ? g_mode.load() : 1) : 
 
 void note_pass(int eye, const float* cam, float l, float r, float u, float d) {
     if (!(g_on.load(std::memory_order_relaxed) || g_row_on.load(std::memory_order_relaxed) || show_now() || mags_now() || cyl_now() ||
-          watch::drawing()) ||
+          watch::drawing() || props::drawing()) ||
         eye < 0 || eye > 1 ||
         !cam)
         return;
@@ -3557,6 +3722,12 @@ void list_submitted(int slot, bool ok) {
         g_atlas_state = 2;
         g_grave.push_back({g_atlas_up, state::presents.load(std::memory_order_relaxed)});  // released once no list can still read it
         g_atlas_up = nullptr;
+        if (g_props_up) g_grave.push_back({g_props_up, state::presents.load(std::memory_order_relaxed)});
+        g_props_up = nullptr;
+        for (BcTex& t : g_bc) {
+            if (t.up) g_grave.push_back({t.up, state::presents.load(std::memory_order_relaxed)});
+            t.up = nullptr;
+        }
         log::info("[round] the atlas copied (%dx%d, %d mips)", kAtlasW, g_atlas_h, kMips);
     } else {
         g_atlas_state = 0;  // (its list never ran: still in COPY_DEST, copied again in the next)
@@ -3613,7 +3784,8 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
     const bool want_bolt = bolt_now();
     const bool want_cyl = cyl_now() || want_bolt;
     const bool want_watch = watch::drawing();
-    if (!g_on.load(std::memory_order_relaxed) && !g_row_on.load(std::memory_order_relaxed) && !show_now() && !want_mag && !want_cyl && !want_watch)
+    const bool want_props = props::drawing();
+    if (!g_on.load(std::memory_order_relaxed) && !g_row_on.load(std::memory_order_relaxed) && !show_now() && !want_mag && !want_cyl && !want_watch && !want_props)
         return;
     const uint64_t frame = state::presents.load(std::memory_order_relaxed);
     if (!g_ready && !g_failed) {
@@ -3635,6 +3807,33 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
             cl->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
         }
         barrier(cl, g_atlas_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        if (g_props_tex && g_props_up) {
+            for (UINT m = 0; m < kMips; ++m) {
+                D3D12_TEXTURE_COPY_LOCATION dl{}, sl{};
+                dl.pResource = g_props_tex;
+                dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                dl.SubresourceIndex = m;
+                sl.pResource = g_props_up;
+                sl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                sl.PlacedFootprint = g_props_fp[m];
+                cl->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
+            }
+            barrier(cl, g_props_tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        }
+        for (const BcTex& t : g_bc) {
+            if (!t.tex || !t.up) continue;
+            for (UINT m = 0; m < t.mips; ++m) {
+                D3D12_TEXTURE_COPY_LOCATION dl{}, sl{};
+                dl.pResource = t.tex;
+                dl.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                dl.SubresourceIndex = m;
+                sl.pResource = t.up;
+                sl.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                sl.PlacedFootprint = t.fp[m];
+                cl->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
+            }
+            barrier(cl, t.tex, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        }
         g_atlas_state = 1;
         g_atlas_slot = slot;
         atlas_here = true;  // (this list: after the copy and its barrier)
@@ -3671,7 +3870,7 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         show = g_show;
     }
     const bool want_show = show.on;
-    if (!want_round && !want_row && !want_show && !want_mag && !want_cyl && !want_watch) return;
+    if (!want_round && !want_row && !want_show && !want_mag && !want_cyl && !want_watch && !want_props) return;
     // the newest frame with both eyes' cameras (and depths, if they are used)
     PassCam cam[2];
     uint64_t use = ~0ull;
@@ -3723,7 +3922,7 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         bright = g_bright;
         bias = g_bias;
     }
-    if (!round_ok && !want_row && !want_show && !want_mag && !want_cyl && !want_watch) return;
+    if (!round_ok && !want_row && !want_show && !want_mag && !want_cyl && !want_watch && !want_props) return;
     // (the new models only with the atlas in its shader-resource state: never an unwritten texture)
     const bool newm = g_models.load(std::memory_order_relaxed) && atlas_here;
     watch::Draw wd{};
@@ -3739,6 +3938,11 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
             }
         }
     }
+    props::Draw pd_[props::kSources];
+    int n_props = 0;
+    if (want_props && g_props_tex && atlas_here && have_bp)
+        for (int s = 0; s < props::kSources; ++s)
+            if (props::get(static_cast<props::Source>(s), bp.frame ? bp.frame - 1 : 0, &pd_[n_props])) ++n_props;
     int winst = 0;
     if (watch_ok && g_pso2i && g_inst_p) {
         float* o = g_inst_p + static_cast<size_t>(slot) * kInstPerSlot * 12;
@@ -3817,7 +4021,7 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
     const bool gate_ok = cyl.cyl >= kGateCyl && cyl.cyl < kGateCyl + kGateN, cyl_ok = !gate_ok && cyl.cyl >= 0 && cyl.cyl < kCylCount && cyl.mask;
     const Gate& gt = kGateTab[gate_ok ? cyl.cyl - kGateCyl : 0];
     const bool bolt_ok = want_bolt && bpose.frame == use;
-    if (!round_ok && !want_row && !want_show && nm == 0 && !cyl_ok && !gate_ok && !bolt_ok && !watch_ok) return;
+    if (!round_ok && !want_row && !want_show && nm == 0 && !cyl_ok && !gate_ok && !bolt_ok && !watch_ok && !n_props) return;
     const int meas_mi = held_mi >= 0 ? held_mi : show_mi;  // (the seen and all counts' subject)
     const int weapon = g_weapon.load(std::memory_order_relaxed), kind = kind_of(weapon), fam = audio::click_family(weapon);
     const Model& m = model_for(kind, fam, newm);
@@ -3860,6 +4064,10 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
     float n = 0.1f, f = 7500.0f;
     camera_lever::scene_clip(&n, &f);
     if (!(n > 0.001f) || !(f > n)) n = 0.1f, f = 7500.0f;
+    bool radar_ok = false;
+    for (int s = 0; s < n_props && !radar_ok; ++s)
+        for (int i = 0; i < pd_[s].nd && !radar_ok; ++i)
+            if (pd_[s].decal[i].kind == props::Decal::kRadar) radar_ok = copy_radar(dev);
     // this slot's views: each eye's depth (t0) and eye image (t2) (the atlas, t1, was written once)
     const bool probe_ok = newm && eyes && eyes->tex[0] && eyes->tex[1] && g_probe_on.load(std::memory_order_relaxed) && eyes->cw && eyes->ch;
     for (int e = 0; e < 2; ++e) {
@@ -3879,6 +4087,21 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         ev.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
         ev.Texture2D.MipLevels = 1;
         dev->CreateShaderResourceView(probe_ok ? eyes->tex[e] : nullptr, &ev, hc);  // (none: a null view)
+        hc.ptr += static_cast<SIZE_T>(kPropsSet - 2) * g_srv_step;
+        dev->CreateShaderResourceView(buf, &sv, hc);
+        hc.ptr += static_cast<SIZE_T>(2) * g_srv_step;
+        ev.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        dev->CreateShaderResourceView(nullptr, &ev, hc);
+        hc.ptr += static_cast<SIZE_T>(kMapSet - kPropsSet - 2) * g_srv_step;
+        dev->CreateShaderResourceView(buf, &sv, hc);
+        hc.ptr += static_cast<SIZE_T>(kRadarSet - kMapSet) * g_srv_step;
+        dev->CreateShaderResourceView(buf, &sv, hc);
+        hc.ptr += g_srv_step;
+        ev.Format = g_radar_tex ? g_fmt : DXGI_FORMAT_R8G8B8A8_UNORM;
+        dev->CreateShaderResourceView(g_radar_tex, &ev, hc);
+        hc.ptr += g_srv_step;
+        ev.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        dev->CreateShaderResourceView(nullptr, &ev, hc);
     }
     auto table = [&](int e) {
         D3D12_GPU_DESCRIPTOR_HANDLE hg = g_srv_heap->GetGPUDescriptorHandleForHeapStart();
@@ -3970,6 +4193,11 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
         subj[kSubShow].on = true;
         std::memcpy(subj[kSubShow].c, wd.dial_c, sizeof(wd.dial_c));
         subj[kSubShow].r = wd.dial_r * 1.6f;
+    }
+    if (n_props && !want_show) {
+        subj[kSubShow].on = true;
+        std::memcpy(subj[kSubShow].c, pd_[0].c, sizeof(pd_[0].c));
+        subj[kSubShow].r = pd_[0].r;
     }
     auto to_view = [&](const PassCam& c, const float* p, double* v) {
         const double pd[3] = {static_cast<double>(p[0]) - c.d[0], static_cast<double>(p[1]) - c.d[1], static_cast<double>(p[2]) - c.d[2]};
@@ -4352,6 +4580,52 @@ void record(ID3D12Device* dev, ID3D12GraphicsCommandList* cl, ID3D12Resource* co
             }
         }
         cl->EndQuery(g_qheap, D3D12_QUERY_TYPE_OCCLUSION, static_cast<UINT>(slot * kQ + 2 + e));
+        if (n_props) {
+            cl->SetPipelineState(g_pso2);
+            const float probe_was = k.probe[3];
+            if (!want_show) subject(kSubShow);
+            else k.probe[3] = 0.0f;
+            D3D12_GPU_DESCRIPTOR_HANDLE pt = table(e);
+            pt.ptr += static_cast<UINT64>(kPropsSet) * g_srv_step;
+            cl->SetGraphicsRootDescriptorTable(1, pt);
+            for (int s = 0; s < n_props; ++s)
+                for (int i = 0; i < pd_[s].n; ++i) {
+                    const props::Item& it = pd_[s].item[i];
+                    if (it.object < 0 || it.object >= static_cast<int>(g_props_model.size())) continue;
+                    place(it.pose, it.pose + 3, it.pose + 6, it.pose + 9, nullptr);
+                    cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+                    draw(g_props_model[it.object]);
+                }
+            if (g_bc[0].tex && g_bc[1].tex) {
+                D3D12_GPU_DESCRIPTOR_HANDLE mt = table(e);
+                mt.ptr += static_cast<UINT64>(kMapSet) * g_srv_step;
+                cl->SetGraphicsRootDescriptorTable(1, mt);
+                float wm_was[4];
+                std::memcpy(wm_was, k.wm, sizeof(wm_was));
+                for (int s = 0; s < n_props; ++s)
+                    for (int i = 0; i < pd_[s].nd; ++i) {
+                        const props::Decal& it = pd_[s].decal[i];
+                        using D = props::Decal;
+                        if (it.kind == D::kRadar) {
+                            if (!radar_ok) continue;
+                            D3D12_GPU_DESCRIPTOR_HANDLE rt = table(e);
+                            rt.ptr += static_cast<UINT64>(kRadarSet) * g_srv_step;
+                            cl->SetGraphicsRootDescriptorTable(1, rt);
+                        }
+                        k.wm[0] = it.kind == D::kIcon ? 4.0f : it.kind == D::kRadar ? 5.0f : it.kind == D::kBrassDisc || it.kind == D::kBrassQuad ? 2.0f : 3.0f;
+                        k.wm[1] = it.turn;
+                        std::memcpy(k.mp, it.win, sizeof(k.mp));
+                        place(it.pose, it.pose + 3, it.pose + 6, it.pose + 9, nullptr);
+                        cl->SetGraphicsRoot32BitConstants(0, kConsts, &k, 0);
+                        draw(it.kind == D::kDisc || it.kind == D::kRadar || it.kind == D::kBrassDisc ? g_wdisc : g_wquad);
+                        if (it.kind == D::kRadar) cl->SetGraphicsRootDescriptorTable(1, mt);
+                    }
+                std::memcpy(k.wm, wm_was, sizeof(wm_was));
+            }
+            cl->SetGraphicsRootDescriptorTable(1, table(e));
+            k.probe[3] = probe_was;
+            if (!newm) cl->SetPipelineState(g_pso);
+        }
         if (watch_ok) {
             cl->SetPipelineState(g_pso2);
             const float probe_was = k.probe[3];

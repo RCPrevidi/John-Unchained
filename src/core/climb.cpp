@@ -1,4 +1,6 @@
 #include "core/climb.h"
+#include "core/climb_press.h"
+#include "core/wall_hand.h"
 
 #include <windows.h>
 
@@ -23,7 +25,10 @@
 #include "core/fps_move.h"
 #include "core/controllers.h"
 #include "core/hands.h"
+#include "core/horse_hold.h"
+#include "core/horses.h"
 #include "core/ladder.h"
+#include "core/ladder_vault.h"
 #include "core/holster.h"
 #include "core/log.h"
 #include "core/menu.h"
@@ -41,7 +46,6 @@ float g_near = 0.45f;
 float g_kick_h = 1.8f;
 float g_kick_d = 0.0f;
 float g_gravity = 29.0f;
-constexpr float kGripOn = 0.6f, kGripOff = 0.35f;
 constexpr double kAnswerMs = 220.0;
 uint64_t f32bits(float f) {
     uint32_t u = 0;
@@ -67,13 +71,12 @@ struct HandProbe {
     RayAnswer ans[kRays];
 };
 HandProbe g_probe[2];
-bool g_claimed[2] = {false, false};
-double g_claim_ms[2] = {0.0, 0.0};
+Press g_press[2];
+bool g_need_trigger = true;
+bool g_wanted_trig[2] = {false, false}, g_taken[2] = {false, false};
 constexpr float kRaisedBelowEye = 0.45f;
-constexpr double kClaimMs = 300.0;
 std::atomic<uint64_t> g_passed{0};
 float g_press_best[2] = {1e9f, 1e9f};
-bool g_grip[2] = {false, false};
 bool g_wanted[2] = {false, false};
 struct Hold {
     bool on = false;
@@ -82,12 +85,19 @@ struct Hold {
     float john0[3] = {};
     float local0[3] = {};
     float rot0[4] = {0, 0, 0, 1};
+    bool alone = false;
     bool ladder = false;
     ladder::Rung rung;
     float palm0[3] = {};
+    uint32_t horse = 0;
+    float at[3] = {}, anchor0[3] = {};
 };
 constexpr float kLadderApart = 0.45f;
 std::atomic<uint64_t> g_rungs{0};
+bool g_ladder_vault = true;
+ladder::Vault g_vault;
+bool g_vault_said = false;
+bool g_find_plain = false;
 Hold g_hold[2];
 int g_lead = -1;
 std::atomic<bool> g_holding{false};
@@ -193,12 +203,92 @@ float closest(int c, double now, float point[3], int* ray) {
     }
     return best;
 }
+bool g_horse_on = true, g_horse_mount = true;
+float g_horse_swing_ms = 500.0f;
+constexpr float kHorseReachOut = 1.2f;
+constexpr double kHorseWaitMs = 800.0;
+constexpr float kHorseMoves = 1.5f;
+constexpr float kHorseApart = 0.60f;
+constexpr float kHorseLost = 1.8f;
+constexpr double kHorseLostMs = 500.0, kHorseSafeMs = 1500.0, kHorseMountMs = 1500.0;
+horse_hold::Mount g_mount;
+struct Swing {
+    int phase = 0;
+    uint32_t horse = 0;
+    double t0 = 0.0;
+    float from[3] = {};
+};
+Swing g_swing;
+std::atomic<float> g_swing_pub{-1.0f};
+bool g_after[2] = {false, false};
+bool g_reaching[2] = {false, false};
+double g_safe_until = 0.0, g_shield_ms = 0.0, g_lost_ms = 0.0;
+bool g_safe = false;
+bool g_was_off = false;
+uint64_t g_was_req = 0;
+std::atomic<uint64_t> g_horse_grabs{0}, g_horse_mounts{0}, g_horse_refused{0};
+void safe_set(const RdrvrActorState& st, bool on) {
+    const uint64_t a[2] = {static_cast<uint32_t>(st.actor), on ? 0u : 1u};
+    if (on) {
+        g_was_off = false;
+        g_was_req = api::queue_native(0x9CD3385Eu, a, 1);
+    } else if (g_was_off) {
+        g_safe = false;
+        log::info("[climb] a horse in his hand no more: John's bump reactions left off, as they were");
+        return;
+    }
+    api::queue_native(0xC52B5F18u, a, 2);
+    api::queue_native(0xEB7B0FAAu, a, 2);
+    g_safe = on;
+    log::info("[climb] a horse in his hand: John's bump reactions %s", on ? "off" : "on again");
+}
+void safe_tick(const RdrvrActorState& st, bool want, double now) {
+    if (want) {
+        g_safe_until = now + kHorseSafeMs;
+        if (now - g_shield_ms > 250.0) g_shield_ms = now, fps_move::shield(g_safe_until);
+    }
+    RdrvrNativeResult r{};
+    if (g_was_req && api::wait_native(g_was_req, &r, 0)) g_was_req = 0, g_was_off = !(r.value & 0xff);
+    const bool on = now < g_safe_until;
+    if (on != g_safe && st.actor) safe_set(st, on);
+}
+constexpr uint32_t kPassThrough = 0x61664EC0u;
+uint32_t g_through[2] = {0, 0};
+void through_set(uint32_t john, uint32_t horse, bool on) {
+    const uint64_t a[3] = {john, horse, on ? 1u : 0u}, b[3] = {horse, john, on ? 1u : 0u};
+    api::queue_native(kPassThrough, a, 3);
+    api::queue_native(kPassThrough, b, 3);
+    log::info("[climb] John and horse %u %s", horse, on ? "do not push each other: he holds it" : "collide again");
+}
+void through_tick(uint32_t john, uint32_t held, const float* place) {
+    if (g_through[1]) {
+        if (john && john != g_through[0]) g_through[0] = g_through[1] = 0;
+        else if (g_through[1] != held) {
+            horses::Horse h;
+            float l[3];
+            bool clear = held != 0 || !place || !horses::get(g_through[1], &h);
+            if (!clear) horse_hold::to_local(h.frame, place, l), clear = horse_hold::clear_of(l);
+            if (!clear) return;
+            through_set(g_through[0], g_through[1], false);
+            g_through[0] = g_through[1] = 0;
+        }
+    }
+    if (held && john && !g_through[1]) {
+        g_through[0] = john, g_through[1] = held;
+        through_set(john, held, true);
+    }
+}
+bool horse_coming() {
+    return g_reaching[0] || g_reaching[1];
+}
+
 bool rebase(int c, const hands::Hand& h) {
     float john[3];
     if (!fps_move::player_place(john) || !h.grip_valid) return false;
     std::memcpy(g_hold[c].john0, john, sizeof(john));
     std::memcpy(g_hold[c].local0, h.grip_pos, sizeof(g_hold[c].local0));
     std::memcpy(g_hold[c].rot0, h.grip_rot, sizeof(g_hold[c].rot0));
+    std::memcpy(g_hold[c].anchor0, g_hold[c].anchor, sizeof(g_hold[c].anchor0));
     return true;
 }
 std::mutex g_surf_mutex;
@@ -215,7 +305,8 @@ void publish_hold(int c, bool on, double now, int ray = -1) {
             std::memcpy(s.axis, r.axis, sizeof(s.axis));
             std::memcpy(s.n, r.n, sizeof(s.n));
             for (int k = 0; k < 3; ++k) s.from[k] = r.point[k] + r.n[k] * 0.5f;
-            s.from_ok = true;
+            s.from_ok = s.n_ok = true;
+            s.n_ms = now;
         } else if (ray >= 0 && ray < kRays) {
             std::memcpy(s.from, g_probe[c].ans[ray].from, sizeof(s.from));
             s.from_ok = true;
@@ -224,8 +315,125 @@ void publish_hold(int c, bool on, double now, int ray = -1) {
     std::lock_guard lock(g_surf_mutex);
     g_surf[c] = s;
 }
+void horse_place(int c, double now) {
+    Hold& h = g_hold[c];
+    horses::Horse o;
+    if (!h.on || !h.horse || !horses::get(h.horse, &o)) return;
+    horse_hold::to_world(o.frame, h.at, h.anchor);
+    float l[3], n[3];
+    horse_hold::normal(h.at, l);
+    horse_hold::turn(o.frame, l, n);
+    const bool calm = o.speed < kHorseMoves;
+    std::lock_guard lock(g_surf_mutex);
+    HoldSurface& s = g_surf[c];
+    if (!s.on) return;
+    std::memcpy(s.point, h.anchor, sizeof(s.point));
+    std::memcpy(s.n, n, sizeof(s.n));
+    if (calm && !s.n_ok) s.n_ms = now;
+    s.n_ok = calm;
+}
+struct FaceProbe {
+    int left = 0;
+    uint64_t req[3] = {};
+    double ms = 0.0;
+    float point[3] = {}, d[3] = {}, back = 0.1f;
+    bool have[3] = {};
+    RdrvrNativeResult got[3] = {};
+};
+FaceProbe g_face[2];
+void face_cancel(int c) {
+    for (int i = 0; i < 3; ++i) {
+        if (g_face[c].req[i]) api::cancel_op(g_face[c].req[i]);
+        g_face[c].req[i] = 0;
+        g_face[c].have[i] = false;
+    }
+    g_face[c].left = 0;
+}
+void face_send(int c, double now) {
+    FaceProbe& f = g_face[c];
+    RdrvrActorState st{};
+    if (!api::actor_state(&st) || !st.actor) return;
+    float u[3] = {-f.d[2], 0.0f, f.d[0]}, v[3];
+    float l = std::sqrt(u[0] * u[0] + u[2] * u[2]);
+    if (l < 0.05f) u[0] = 1.0f, u[2] = 0.0f, l = 1.0f;
+    u[0] /= l, u[2] /= l;
+    v[0] = f.d[1] * u[2] - f.d[2] * u[1], v[1] = f.d[2] * u[0] - f.d[0] * u[2], v[2] = f.d[0] * u[1] - f.d[1] * u[0];
+    const float r = f.left == 2 ? 0.05f : 0.02f;
+    for (int i = 0; i < 3; ++i) {
+        const float a = 1.5707963f + 2.0943951f * static_cast<float>(i), cu = r * std::cos(a), cv = r * std::sin(a);
+        float from[3], to[3];
+        for (int k = 0; k < 3; ++k) {
+            const float o = f.point[k] + u[k] * cu + v[k] * cv;
+            from[k] = o - f.d[k] * f.back, to[k] = o + f.d[k] * 0.15f;
+        }
+        const uint64_t args[7] = {0, pack2(from[0], from[1]), f32bits(from[2]), pack2(to[0], to[1]), f32bits(to[2]),
+                                  static_cast<uint64_t>(static_cast<uint32_t>(st.actor)), 0};
+        f.req[i] = api::queue_native(0x720F2CA7u, args, 7, 1);
+    }
+    f.ms = now;
+}
+void face_start(int c, const RayAnswer& a, const float point[3], double now) {
+    face_cancel(c);
+    FaceProbe& f = g_face[c];
+    float l = 0.0f;
+    for (int k = 0; k < 3; ++k) {
+        f.point[k] = point[k];
+        f.d[k] = point[k] - a.from[k];
+        l += f.d[k] * f.d[k];
+    }
+    l = std::sqrt(l);
+    if (l > 1e-3f)
+        for (float& x : f.d) x /= l;
+    else f.d[0] = f.d[2] = 0.0f, f.d[1] = -1.0f;
+    f.back = std::fmin(0.30f, std::fmax(0.08f, l * 0.95f));
+    f.left = 2;
+    face_send(c, now);
+}
+void face_tick(int c, double now) {
+    FaceProbe& f = g_face[c];
+    if (f.left <= 0) return;
+    float p[3][3], n[3];
+    bool all = true;
+    const bool late = now - f.ms > 150.0;
+    for (int i = 0; i < 3; ++i) {
+        if (f.req[i] && api::wait_native(f.req[i], &f.got[i], 0)) f.have[i] = true, f.req[i] = 0;
+        all = all && f.have[i];
+    }
+    if (!all && !late) return;
+    bool ok = all;
+    for (int i = 0; i < 3 && ok; ++i) {
+        ok = (f.got[i].value & 0xff) != 0;
+        for (int k = 0; k < 3; ++k) p[i][k] = f.got[i].vec[k];
+    }
+    const float out[3] = {-f.d[0], -f.d[1], -f.d[2]};
+    ok = ok && wall_hand::facing(p, out, n);
+    if (!ok && f.left > 1) {
+        const int left = f.left - 1;
+        face_cancel(c);
+        f.left = left;
+        face_send(c, now);
+        return;
+    }
+    if (!ok) {
+        std::memcpy(n, out, sizeof(n));
+        if (std::fabs(n[1]) < 0.7f) {
+            const float h = std::sqrt(n[0] * n[0] + n[2] * n[2]);
+            n[0] /= h, n[1] = 0.0f, n[2] /= h;
+        }
+    }
+    face_cancel(c);
+    {
+        std::lock_guard lock(g_surf_mutex);
+        if (!g_surf[c].on) return;
+        std::memcpy(g_surf[c].n, n, sizeof(n));
+        g_surf[c].n_ms = now;
+        g_surf[c].n_ok = true;
+    }
+    log::info("[climb] the %s hand's surface faces (%.2f %.2f %.2f)%s, %.0f ms after the grab", c ? "right" : "left", n[0], n[1], n[2],
+              ok ? "" : " (by its ray only)", now - g_hold[c].since);
+}
 void let_go_all(const char* why) {
-    for (int c = 0; c < 2; ++c) publish_hold(c, false, 0.0);
+    for (int c = 0; c < 2; ++c) publish_hold(c, false, 0.0), face_cancel(c);
     for (Hold& h : g_hold) h.on = false;
     if (g_lead >= 0) {
         g_lets.fetch_add(1, std::memory_order_relaxed);
@@ -233,6 +441,10 @@ void let_go_all(const char* why) {
     }
     g_lead = -1;
     g_holding = false;
+    g_mount = horse_hold::Mount{};
+    g_lost_ms = 0.0;
+    g_vault.reset();
+    g_vault_said = g_find_plain = false;
     fps_move::set_climb(false, nullptr, log::now_ms());
 }
 
@@ -375,6 +587,20 @@ void mantle_start(const Finder& f, const char* src, double now) {
     log::info("[climb] mantle (%s): the top %.2f m over the soles, %.2f m ahead (top %.2f %.2f %.2f), up then over", src, f.top[1] - feet,
               hdist(pos, f.top), f.top[0], f.top[1], f.top[2]);
 }
+void mantle_tick(double now);
+bool ledge_over(const char* src, double now) {
+    float p[3];
+    if (g_mantle.phase != 0 || g_find.stage != 4 || !g_find.ok || now - g_find.done_ms >= 400.0 || !fps_move::player_place(p)) return false;
+    const float dh = g_find.top[1] - (p[1] - g_pos_above_feet.load(std::memory_order_relaxed));
+    if (dh < g_mantle_min || dh > g_mantle_reach) return false;
+    if (!g_hold[g_lead].ladder && !(std::fabs(g_find.top[1] - g_hold[g_lead].anchor[1]) < 0.35f)) return false;
+    const Finder f = g_find;
+    g_find.stage = 0;
+    let_go_all("a mantle");
+    mantle_start(f, src, now);
+    mantle_tick(now);
+    return true;
+}
 void mantle_end(bool ok, const char* why, double now) {
     float pos[3] = {};
     fps_move::player_place(pos);
@@ -456,6 +682,70 @@ void kick_tick(double now) {
     }
     find_tick(now);
 }
+bool swing_tick(const RdrvrActorState& st, double now) {
+    if (g_swing.phase == 0) return false;
+    const bool up = (st.flags & RDRVR_ACTOR_MOUNTED) != 0;
+    auto end = [&](const char* how) {
+        log::info("[climb] the mount by hand: %s, %.0f ms after the second hand", how, now - g_swing.t0);
+        g_swing.phase = 0;
+        g_swing_pub = -1.0f;
+        fps_move::set_climb(false, nullptr, now);
+    };
+    if (up) {
+        g_horse_mounts.fetch_add(1, std::memory_order_relaxed);
+        end("in the saddle");
+        return true;
+    }
+    const double t = now - g_swing.t0;
+    if (g_swing.phase == 2) {
+        if (t > g_horse_swing_ms + kHorseMountMs) end("the game did not seat him");
+        return true;
+    }
+    horses::Horse h;
+    if (!horses::get(g_swing.horse, &h)) {
+        end("the horse is gone");
+        return true;
+    }
+    const float p = static_cast<float>(t / std::fmax(1.0f, g_horse_swing_ms));
+    if (p >= 1.0f) {
+        const uint64_t a[2] = {static_cast<uint32_t>(st.actor), g_swing.horse};
+        api::queue_native(0xC28242F4u, a, 2);
+        g_swing.phase = 2;
+        fps_move::set_climb(false, nullptr, now);
+        return true;
+    }
+    float l[3], w[3];
+    horse_hold::swing(g_swing.from, p, l);
+    horse_hold::to_world(h.frame, l, w);
+    g_swing_pub = std::fmin(1.0f, p);
+    fps_move::set_climb(true, w, now, h.vel, 7.0f);
+    return true;
+}
+void mount_tick(double now) {
+    const Hold &a = g_hold[0], &b = g_hold[1];
+    const bool both = g_horse_mount && a.on && b.on && a.horse && a.horse == b.horse;
+    const bool horn = both && (horse_hold::at_horn(a.at) || horse_hold::at_horn(b.at));
+    const char* why = "";
+    const int may = both ? horses::may_ride(&why) : 0;
+    if (both && may == 0) return;
+    if (!g_mount.step(both, horn, now)) return;
+    if (may < 0) {
+        g_horse_refused.fetch_add(1, std::memory_order_relaxed);
+        log::info("[climb] two hands at the horn, no mount: %s", why);
+        return;
+    }
+    horses::Horse h;
+    float john[3];
+    if (!horses::get(a.horse, &h) || !fps_move::player_place(john)) return;
+    const Swing s{1, a.horse, now, {}};
+    let_go_all("two hands at the saddle's horn: up he goes");
+    g_swing = s;
+    horse_hold::to_local(h.frame, john, g_swing.from);
+    log::info("[climb] the mount by hand: from %.2f right, %.2f up, %.2f ahead of the horse's root, the horse at %.1f m/s", g_swing.from[0],
+              g_swing.from[1], g_swing.from[2], h.speed);
+    for (bool& x : g_after) x = true;
+    swing_tick(RdrvrActorState{}, now);
+}
 void heading_fwd(float h_deg, float fwd[2]) {
     const float r = h_deg * 0.0174532925f;
     fwd[0] = -std::sin(r), fwd[1] = -std::cos(r);
@@ -474,6 +764,18 @@ void init() {
     g_mantle_min = static_cast<float>(std::fmin(g_mantle_reach, std::fmax(0.0, config::get_float("Controls", "MantleMin", 0.4))));
     g_pos_above_feet = static_cast<float>(std::fmin(2.0, std::fmax(-1.0, config::get_float("Controls", "MantlePosAboveFeet", 0.0))));
     g_kick_game_press = config::get_bool("Controls", "KickGamePress", false);
+    g_ladder_vault = config::get_bool("Controls", "LadderVault", true);
+    g_need_trigger = config::get_bool("Controls", "ClimbTrigger", true);
+    log::info("[climb] [Controls] ClimbTrigger %d: %s", g_need_trigger ? 1 : 0,
+              g_need_trigger ? "walls take the grip and the trigger, ladders the grip alone" : "the grip alone climbs everything");
+    log::info("[climb] [Controls] LadderVault %d: at a ladder's last rung John %s", g_ladder_vault ? 1 : 0,
+              g_ladder_vault ? "goes over the edge once his waist is over the hand" : "goes over the edge on the jump button only");
+    g_horse_on = config::get_bool("Horse", "GrabHorse", true);
+    g_horse_mount = config::get_bool("Horse", "MountByHands", true);
+    g_horse_swing_ms = static_cast<float>(std::fmin(2000.0, std::fmax(0.0, config::get_float("Horse", "MountSwing", 0.5) * 1000.0)));
+    log::info("[climb] [Horse] GrabHorse %d: a horse is held as a wall is, John carried with it; MountByHands %d: two hands, one at the "
+              "saddle's horn, mount it in %.0f ms (MountSwing)",
+              g_horse_on ? 1 : 0, g_horse_mount ? 1 : 0, g_horse_swing_ms);
     log::info("[climb] mantle: a top %.2f-%.2f m over the soles (MantleMin, MantleReach), GET_POSITION %.2f m over the soles "
               "(MantlePosAboveFeet); the kick's jump press to the game %s (KickGamePress)",
               g_mantle_min, g_mantle_reach, g_pos_above_feet.load(), g_kick_game_press ? "on" : "off");
@@ -495,15 +797,31 @@ void frame(double now) {
     body::BodyPoints bp{};
     const bool have_bp = body::body_points(&bp);
     const bool ok = have && have_bp && able(st);
-    if (!ok) {
-        g_wanted[0] = g_wanted[1] = false;
+    float john_at[3];
+    const bool horses_on = ok && g_horse_on && fps_move::player_place(john_at);
+    if (horses_on) horses::frame(john_at, static_cast<uint32_t>(st.object), now);
+    else horses::forget();
+    if (g_swing.phase != 0 && !have) g_swing.phase = 0, g_swing_pub = -1.0f, fps_move::set_climb(false, nullptr, now);
+    const bool swinging = have && swing_tick(st, now);
+    if (have) safe_tick(st, swinging || horse_coming() || (g_lead >= 0 && g_hold[g_lead].horse), now);
+    if (have) through_tick(static_cast<uint32_t>(st.object), swinging ? g_swing.horse : g_lead >= 0 ? g_hold[g_lead].horse : 0, horses_on ? john_at : nullptr);
+    g_reaching[0] = g_reaching[1] = false;
+    if (!ok || swinging) {
+        for (int c = 0; c < 2; ++c) {
+            const hands::Hand q = hands::get(c);
+            const bool grip = q.grip > Press::kOff, trig = q.trigger > Press::kGone;
+            if (!swinging && !grip && !trig) g_after[c] = false;
+            g_wanted[c] = swinging || (g_after[c] && grip);
+            g_wanted_trig[c] = swinging || (g_after[c] && trig);
+            g_taken[c] = g_after[c] && grip;
+        }
         if (g_lead >= 0) let_go_all("not able now (riding, cover, a menu, no body)");
         return;
     }
     hands::Hand hs[2] = {hands::get(0), hands::get(1)};
+    for (int c = 0; c < 2; ++c) horse_place(c, now);
     for (int c = 0; c < 2; ++c) {
-        const bool was = g_grip[c];
-        g_grip[c] = hs[c].grip > (was ? kGripOff : kGripOn);
+        face_tick(c, now);
         const bool empty = hand_empty(c, st) && !npc_grab::grip_wanted(c);
         if (empty || g_hold[c].on) probe_tick(c, bp, hs[c], now);
         float point[3] = {};
@@ -517,32 +835,56 @@ void frame(double now) {
             dist = 0.0f, ray = -1;
             std::memcpy(point, rung.point, sizeof(point));
         }
-        const bool is_near = dist <= g_near, touch = dist <= g_reach;
+        horses::Horse horse;
+        float on_horse[3] = {};
+        const float horse_d = horses_on && empty && have_palm && !at_ladder ? horses::nearest(palm_now, &horse, on_horse) : 1e9f;
+        const bool at_horse = horse_d < dist || (horse_d <= g_reach && horse.speed > kHorseMoves);
+        if (at_horse) {
+            dist = horse_d, ray = -1;
+            std::memcpy(point, on_horse, sizeof(point));
+        }
+        const bool coming = at_horse && dist <= kHorseReachOut && horse.speed > kHorseMoves;
+        const bool is_near = dist <= (coming ? kHorseReachOut : g_near), touch = dist <= g_reach;
         const bool raised = have_palm && palm_now[1] > bp.cam[13] - kRaisedBelowEye;
-        const bool would = empty && ((is_near && raised) || touch);
-        if (g_grip[c] && !was) {
-            g_claimed[c] = would && !g_hold[c].on;
-            g_claim_ms[c] = now;
-            g_press_best[c] = dist;
-        }
-        if (g_claimed[c] && !touch && now - g_claim_ms[c] > kClaimMs) {
-            g_claimed[c] = false;
+        const bool would = empty && ((is_near && (raised || coming)) || touch);
+        const bool alone = at_ladder || (have_palm && ladder::beside(palm_now));
+        Press::In in;
+        in.now = now, in.grip = hs[c].grip, in.trigger = hs[c].trigger, in.need_trigger = g_need_trigger;
+        in.empty = empty, in.would = would, in.touch = touch && empty;
+        in.holding = g_hold[c].on, in.climbing = g_lead >= 0;
+        in.ladder = g_hold[c].on ? g_hold[c].alone : alone;
+        if (coming) in.touch_ms = kHorseWaitMs;
+        const bool fresh = !g_press[c].claimed;
+        const Press::Event ev = g_press[c].step(in);
+        g_reaching[c] = coming && g_press[c].claimed && (hs[c].trigger > Press::kOff || !g_need_trigger);
+        if (g_press[c].claimed && (fresh || dist < g_press_best[c])) g_press_best[c] = dist;
+        if (ev == Press::kPassed) {
             g_passed.fetch_add(1, std::memory_order_relaxed);
-            log::info("[climb] the %s hand's grip touched nothing in %.0f ms (closest %.2f m): the game's (cover) after all", c ? "right" : "left",
-                      kClaimMs, g_press_best[c]);
+            log::info("[climb] the %s hand's grip is the game's after all: %s (closest %.2f m)", c ? "right" : "left",
+                      touch ? "no trigger with it" : "it touched nothing", g_press_best[c]);
         }
-        g_wanted[c] = g_hold[c].on || g_claimed[c] || (!g_grip[c] && would);
-        if (g_claimed[c] && dist < g_press_best[c]) g_press_best[c] = dist;
-        if (g_grip[c] && g_claimed[c] && touch && !g_hold[c].on && hs[c].grip_valid && rebase(c, hs[c])) {
+        if (ev == Press::kGrab && hs[c].grip_valid && rebase(c, hs[c])) {
             g_hold[c].on = true;
             g_hold[c].since = now;
             std::memcpy(g_hold[c].anchor, point, sizeof(g_hold[c].anchor));
+            std::memcpy(g_hold[c].anchor0, point, sizeof(g_hold[c].anchor0));
+            g_hold[c].horse = at_horse ? horse.id : 0;
+            if (at_horse) {
+                horse_hold::to_local(horse.frame, point, g_hold[c].at);
+                g_find.stage = 0;
+                if (!g_hold[1 - c].on || g_hold[1 - c].horse != horse.id) horses::ask(horse.id);
+                g_horse_grabs.fetch_add(1, std::memory_order_relaxed);
+                log::info("[climb] the %s hand holds horse %u at %.2f right, %.2f up, %.2f ahead of its root%s (%.2f m from the palm; %.1f m/s)",
+                          c ? "right" : "left", horse.id, g_hold[c].at[0], g_hold[c].at[1], g_hold[c].at[2],
+                          horse_hold::at_horn(g_hold[c].at) ? ", at the horn" : "", dist, horse.speed);
+            }
             g_hold[c].ladder = at_ladder;
+            g_hold[c].alone = alone;
+            controllers::pulse(c, 0.5f, 40);
             if (at_ladder) {
                 g_hold[c].rung = rung;
                 std::memcpy(g_hold[c].palm0, palm_now, sizeof(palm_now));
                 g_rungs.fetch_add(1, std::memory_order_relaxed);
-                controllers::pulse(c, 0.5f, 40);
                 const float off[3] = {point[0] - palm_now[0], point[1] - palm_now[1], point[2] - palm_now[2]};
                 log::info("[climb] the %s hand holds a ladder's rung %d of %d (%.2f %.2f %.2f; %.2f m from the palm)", c ? "right" : "left",
                           rung.index + 1, rung.count, point[0], point[1], point[2], std::sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]));
@@ -550,14 +892,14 @@ void frame(double now) {
             publish_hold(c, true, now, ray);
             g_lead = c;
             g_holding = true;
-            g_claimed[c] = false;
+            g_press[c].took();
+            if (!at_ladder && ray >= 0) face_start(c, g_probe[c].ans[ray], point, now);
             g_grabs.fetch_add(1, std::memory_order_relaxed);
-            if (!at_ladder)
+            if (!at_ladder && !at_horse)
                 log::info("[climb] the %s hand holds (%.2f %.2f %.2f; %.2f m from the palm, by the %s ray)", c ? "right" : "left", point[0], point[1],
                       point[2], dist, ray >= 0 ? kRayName[ray] : "?");
         }
-        if (!g_grip[c] && was && g_claimed[c]) {
-            g_claimed[c] = false;
+        if (ev == Press::kMissed) {
             g_misses.fetch_add(1, std::memory_order_relaxed);
             log::info("[climb] the %s hand's grip near a surface never touched it (closest %.2f m; ClimbReach %.2f)", c ? "right" : "left",
                       g_press_best[c], g_reach);
@@ -571,9 +913,16 @@ void frame(double now) {
                 log::info("[climb] the %s hand is %.2f m from its rung: let go", c ? "right" : "left", std::sqrt(a2));
             }
         }
-        if (!g_grip[c] && g_hold[c].on) {
+        if (g_hold[c].on && g_hold[c].horse && g_lead >= 0 && g_lead != c && have_palm &&
+            horse_hold::dist(palm_now, g_hold[c].anchor) > kHorseApart) {
             g_hold[c].on = false;
             publish_hold(c, false, now);
+            log::info("[climb] the %s hand is off the horse: let go", c ? "right" : "left");
+        }
+        if (ev == Press::kLetGo && g_hold[c].on) {
+            g_hold[c].on = false;
+            publish_hold(c, false, now);
+            face_cancel(c);
             if (g_lead == c) {
                 const int o = 1 - c;
                 if (g_hold[o].on && rebase(o, hs[o])) {
@@ -583,7 +932,18 @@ void frame(double now) {
                 }
             }
         }
+        in.holding = g_hold[c].on, in.climbing = g_lead >= 0;
+        g_wanted[c] = g_press[c].wants_grip(in);
+        g_wanted_trig[c] = g_press[c].wants_trigger(in);
+        g_taken[c] = g_press[c].grip && (g_hold[c].on || g_press[c].used);
+        if (g_after[c]) {
+            const bool grip = hs[c].grip > Press::kOff, trig = hs[c].trigger > Press::kGone;
+            g_after[c] = grip || trig;
+            g_wanted[c] = g_wanted[c] || grip, g_wanted_trig[c] = g_wanted_trig[c] || trig, g_taken[c] = g_taken[c] || grip;
+        }
     }
+    if (g_lead < 0) return;
+    mount_tick(now);
     if (g_lead < 0) return;
     Hold& h = g_hold[g_lead];
     const hands::Hand& hc = hs[g_lead];
@@ -592,11 +952,28 @@ void frame(double now) {
     if (!local_world(bp, h.local0, h.rot0, w0) || !local_world(bp, hc.grip_pos, hc.grip_rot, w1)) return;
     float target[3];
     for (int k = 0; k < 3; ++k) target[k] = h.john0[k] - (w1[k] - w0[k]);
+    if (h.horse) {
+        horses::Horse o;
+        if (!horses::get(h.horse, &o)) {
+            let_go_all("the horse is gone");
+            return;
+        }
+        for (int k = 0; k < 3; ++k) target[k] += h.anchor[k] - h.anchor0[k];
+        if (!(horse_hold::dist(target, john_at) > kHorseLost)) g_lost_ms = 0.0;
+        else if (g_lost_ms <= 0.0) g_lost_ms = now;
+        else if (now - g_lost_ms > kHorseLostMs) {
+            let_go_all("John could not keep up with the horse");
+            return;
+        }
+        target[1] += 0.15f * horse_hold::smooth((o.speed - kHorseMoves) / 1.5f);
+        fps_move::set_climb(true, target, now, o.vel, 6.0f);
+        return;
+    }
     fps_move::set_climb(true, target, now);
     if (!g_test_ticking.load(std::memory_order_relaxed)) {
         std::lock_guard lock(g_mantle_mutex);
         if (g_mantle.phase == 0 && !g_kickw.on) {
-            float john[3];
+            float john[3] = {};
             const bool stale = g_find.stage == 0 || (g_find.stage == 4 && now - g_find.done_ms > 200.0);
             if (stale && fps_move::player_place(john)) {
                 float fwd[2] = {h.anchor[0] - john[0], h.anchor[2] - john[2]};
@@ -605,20 +982,45 @@ void frame(double now) {
                 if (l > 0.05f) {
                     fwd[0] /= l, fwd[1] /= l;
                     find_start(john, fwd);
-                    if (h.ladder) {
+                    if (h.ladder && !g_find_plain) {
                         for (int k = 0; k < 3; ++k) g_find.wall[k] = h.anchor[k] - h.rung.n[k] * 0.15f;
                         g_find.have_wall = true;
                         g_find.stage = 2;
                     }
                 }
             }
-            if (find_tick(now) && g_find.done_ms == 0.0) g_find.done_ms = now;
+            if (find_tick(now) && g_find.done_ms == 0.0) {
+                g_find.done_ms = now;
+                if (h.ladder && !g_find.ok) g_find_plain = !g_find_plain;
+            }
+            if (g_ladder_vault && fps_move::player_place(john)) {
+                const float soles = john[1] - g_pos_above_feet.load(std::memory_order_relaxed);
+                for (const Hold& q : g_hold) {
+                    if (!q.on || !q.ladder || !g_vault.held(soles, q.anchor[1], q.rung.index == q.rung.count - 1)) continue;
+                    if (g_find.stage == 4 && g_find.ok && ladder::Vault::its_top(g_find.top[1], q.anchor[1]) &&
+                        ledge_over("the waist over the ladder's last rung", now))
+                        return;
+                    if (!g_vault_said && g_find.stage == 4) {
+                        g_vault_said = true;
+                        log::info("[climb] the waist is over the ladder's last rung, no vault yet: %s (top %.2f m over the rung)",
+                                  g_find.ok ? "that ledge is not the ladder's, or out of reach" : g_find.why, g_find.ok ? g_find.top[1] - q.anchor[1] : 0.0f);
+                    }
+                }
+            }
         }
     }
 }
 
 bool grip_wanted(int c) { return c >= 0 && c < 2 && g_wanted[c]; }
+bool trigger_wanted(int c) { return c >= 0 && c < 2 && g_wanted_trig[c]; }
+bool grip_taken(int c) { return c >= 0 && c < 2 && g_taken[c]; }
 bool mantle_state(int* phase, float* progress) {
+    const float s = g_swing_pub.load(std::memory_order_relaxed);
+    if (s >= 0.0f) {
+        if (phase) *phase = s < 0.45f ? 1 : 2;
+        if (progress) *progress = s < 0.45f ? s / 0.45f : (s - 0.45f) / 0.55f;
+        return true;
+    }
     const int p = g_mantle_phase_pub.load(std::memory_order_relaxed);
     if (phase) *phase = p;
     if (progress) *progress = g_mantle_prog_pub.load(std::memory_order_relaxed);
@@ -630,18 +1032,7 @@ bool jump_pressed(double now) {
     if (g_lead < 0) return false;
     {
         std::lock_guard lock(g_mantle_mutex);
-        float jp[3];
-        if (g_mantle.phase == 0 && g_find.stage == 4 && g_find.ok && now - g_find.done_ms < 400.0 && fps_move::player_place(jp)) {
-            const float dh = g_find.top[1] - (jp[1] - g_pos_above_feet.load(std::memory_order_relaxed));
-            if (dh >= g_mantle_min && dh <= g_mantle_reach && (g_hold[g_lead].ladder || std::fabs(g_find.top[1] - g_hold[g_lead].anchor[1]) < 0.35f)) {
-                const Finder f = g_find;
-                g_find.stage = 0;
-                let_go_all("a mantle");
-                mantle_start(f, "the jump at the held ledge", now);
-                mantle_tick(now);
-                return true;
-            }
-        }
+        if (ledge_over("the jump at the held ledge", now)) return true;
     }
     float john[3];
     const float* a = g_hold[g_lead].anchor;
@@ -717,6 +1108,10 @@ std::string finder_text(const Finder& f) {
 std::string command(const std::vector<std::string>& t) {
     const std::string sub = t.size() >= 2 ? t[1] : "status";
     if (sub == "status") return status();
+    if (sub == "horses") {
+        float p[3];
+        return fps_move::player_place(p) ? horses::text(p) : "ERROR no John";
+    }
     if (sub == "ray" && t.size() >= 8) {
         float a[3], b[3], h[3];
         for (int k = 0; k < 3; ++k) a[k] = std::strtof(t[2 + k].c_str(), nullptr), b[k] = std::strtof(t[5 + k].c_str(), nullptr);
@@ -824,7 +1219,7 @@ std::string command(const std::vector<std::string>& t) {
         g_test_ticking = false;
         return out;
     }
-    return "ERROR usage: climb status | ray sx sy sz tx ty tz | ground [set] | feet <m> | ledge|mantle|kick [heading]";
+    return "ERROR usage: climb status | horses | ray sx sy sz tx ty tz | ground [set] | feet <m> | ledge|mantle|kick [heading]";
 }
 
 bool hold_surface(int c, HoldSurface* out) {
@@ -845,6 +1240,9 @@ std::string status() {
                   static_cast<unsigned long long>(g_mantles.load()), static_cast<unsigned long long>(g_mantle_ok.load()),
                   static_cast<unsigned long long>(g_mantle_fail.load()), static_cast<unsigned long long>(g_finds.load()),
                   static_cast<unsigned long long>(g_finds_ok.load()));
+    std::snprintf(b + std::strlen(b), sizeof(b) - std::strlen(b), "; horses held %llu, mounted by hand %llu, refused %llu",
+                  static_cast<unsigned long long>(g_horse_grabs.load()), static_cast<unsigned long long>(g_horse_mounts.load()),
+                  static_cast<unsigned long long>(g_horse_refused.load()));
     return b;
 }
 

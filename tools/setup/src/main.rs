@@ -4,6 +4,7 @@ mod extras;
 mod install;
 mod rpf;
 mod text;
+mod update;
 mod window;
 
 use extras::Extras;
@@ -55,6 +56,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |a: &str| args.iter().any(|x| x == a);
     let game = args.iter().position(|a| a == "--game").and_then(|i| args.get(i + 1)).map(PathBuf::from).or_else(install::find_game);
+    if let (Some(g), true) = (&game, has("--check-update")) {
+        std::process::exit(if update::check(g) { 10 } else { 0 });
+    }
+    if let (Some(g), true) = (&game, has("--update") || has("--updated")) {
+        return update::show(g.clone(), &args);
+    }
     let job = if has("--install") {
         Some(Job::Install)
     } else if has("--uninstall") {

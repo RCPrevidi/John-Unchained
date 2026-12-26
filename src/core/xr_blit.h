@@ -49,6 +49,9 @@ struct Scope {
     float eye_fade[2] = {0.0f, 0.0f};
     bool hide[2] = {false, false};  // the scope's own eye(s): no rounds drawn into it
     bool drawn[2] = {false, false};
+    bool lens = false;
+    ID3D12Resource* src = nullptr;
+    uint32_t src_size = 0;
 };
 // Draws both staging textures into dst[0], dst[1] (in RENDER_TARGET, as acquired) and submits on `queue`. A list's
 // allocator is reused only after the GPU has passed it (fence); if it has not within 50 ms the frame is skipped.

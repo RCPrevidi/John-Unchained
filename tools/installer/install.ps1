@@ -211,7 +211,9 @@ foreach ($u in @(@{ s = 'uninstall.ps1'; d = 'RDRVR_uninstall.ps1' }, @{ s = 'Un
 $dialExe = Join-Path $GameDir 'RDRVR_Converter\rdrvr_watch_dial.exe'
 if (Test-Path -LiteralPath $dialExe) {
     $dialOut = & $dialExe $GameDir 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0) { Say '  made RDRVR_watch.bin (the pocket watch''s dial, from your own game files)' }
+    if ($LASTEXITCODE -eq 0) { Say '  made RDRVR_watch.bin (the pocket watch''s dial, from your own game files)'
+        if (Test-Path -LiteralPath (Join-Path $GameDir 'RDRVR_map.bin')) { Say '  made RDRVR_map.bin (the clipboard''s map, from your own game files)' }
+        else { Say "  the clipboard's map was not made: $($dialOut.Trim()) (no map board in the game)" } }
     else { Say "  the pocket watch's dial was not made: $($dialOut.Trim()) (the watch shows no dial; run RDRVR_Converter\rdrvr_watch_dial.exe ""<game folder>"" to try again)" }
 }
 [pscustomobject]@{

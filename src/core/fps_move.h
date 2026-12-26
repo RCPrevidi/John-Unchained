@@ -12,7 +12,7 @@ void set_frame(bool active, float fwd, float right, float heading_deg, double no
 std::string status();
 void set_glue(bool active, float vx, float vz, double now);
 bool jump_press(double now);
-void set_climb(bool active, const float target[3], double now);
+void set_climb(bool active, const float target[3], double now, const float* carry = nullptr, float vmax = 3.0f);
 bool climbing(double now);
 bool player_place(float out[3]);
 void launch(float vx, float vy, float vz, float height = 0.0f);

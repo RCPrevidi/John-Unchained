@@ -309,6 +309,21 @@ bool at(const float palm[3], const float eye[3], Rung* out) {
     return true;
 }
 
+bool beside(const float palm[3]) {
+    if (!g_on.load(std::memory_order_relaxed)) return false;
+    Ladder l;
+    {
+        std::lock_guard lock(g_mx);
+        l = g_ladder;
+    }
+    if (!l.ok) return false;
+    float v[3];
+    for (int k = 0; k < 3; ++k) v[k] = palm[k] - l.lo[k];
+    const float s = dot(v, l.up);
+    for (int k = 0; k < 3; ++k) v[k] -= l.up[k] * s;
+    return s > -0.1f && s < l.len + 0.6f && dot(v, v) < 0.55f * 0.55f;
+}
+
 std::string status() {
     Ladder l;
     {

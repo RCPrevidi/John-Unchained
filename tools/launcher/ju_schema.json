@@ -11,9 +11,25 @@
     {
      "type": "bool",
      "label": "Climb ladders with your hands",
-     "help": "Grip a ladder and your hand takes the nearest rung; climb hand over hand, jump to get over the top.",
+     "help": "Grip a ladder and your hand takes the nearest rung; climb hand over hand.",
      "section": "Controls",
      "key": "HandLadders",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Go over the top of a ladder by yourself",
+     "help": "John climbs over the edge once his waist is over your hand on the last rung. Off, press jump there.",
+     "section": "Controls",
+     "key": "LadderVault",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Walls need the grip and the trigger",
+     "help": "Ladders always take the grip alone. Off, the grip alone climbs walls too.",
+     "section": "Controls",
+     "key": "ClimbTrigger",
      "default": "1"
     },
     {
@@ -139,6 +155,31 @@
      "section": "Hands",
      "key": "SupportSteady",
      "default": "0.5"
+    },
+    {
+     "type": "choice",
+     "label": "How heavy a cannon is to turn",
+     "options": [
+      {
+       "value": "18",
+       "label": "Lighter"
+      },
+      {
+       "value": "12",
+       "label": "Heavy"
+      },
+      {
+       "value": "8",
+       "label": "Very heavy"
+      },
+      {
+       "value": "0",
+       "label": "As light as a Gatling"
+      }
+     ],
+     "section": "Hands",
+     "key": "CannonTurnSpeed",
+     "default": "12"
     },
     {
      "type": "number",
@@ -687,6 +728,21 @@
     },
     {
      "type": "bool",
+     "label": "Grab a horse and hold on",
+     "help": "Grip and trigger with an empty hand. A galloping horse carries John along.",
+     "section": "Horse",
+     "key": "GrabHorse",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Two hands at the saddle horn mount the horse",
+     "section": "Horse",
+     "key": "MountByHands",
+     "default": "1"
+    },
+    {
+     "type": "bool",
      "label": "Hold the reins with your hands",
      "section": "Horse",
      "key": "Reins",
@@ -755,7 +811,7 @@
      "format": "percent",
      "section": "Horse",
      "key": "HorseFallDamage",
-     "default": "0.5"
+     "default": "1"
     },
     {
      "type": "header",
@@ -790,6 +846,30 @@
      "label": "The pocket watch",
      "section": "Holsters",
      "key": "PocketWatch",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "Your satchel at the lasso's holster",
+     "help": "Pull the trigger there with an empty hand. The other hand takes things off it.",
+     "section": "Holsters",
+     "key": "SatchelInHand",
+     "default": "1"
+    },
+    {
+     "type": "bool",
+     "label": "A holster for the throwables as well",
+     "requires": "enabled only when [Holsters] SatchelInHand=1",
+     "section": "Holsters",
+     "key": "ThrowablesHolster",
+     "default": "0"
+    },
+    {
+     "type": "bool",
+     "label": "Your map on a clipboard",
+     "help": "Hold X with that hand empty. Point with the other hand, trigger = waypoint.",
+     "section": "Holsters",
+     "key": "MapBoard",
      "default": "1"
     },
     {
@@ -890,6 +970,55 @@
      "section": "Casings",
      "key": "Volume",
      "default": "0.5"
+    }
+   ]
+  },
+  {
+   "name": "Difficulty and updates",
+   "items": [
+    {
+     "type": "header",
+     "label": "Difficulty"
+    },
+    {
+     "type": "number",
+     "label": "Damage John takes from people",
+     "help": "100 % = the game's.",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Controls",
+     "key": "NpcDamage",
+     "default": "1"
+    },
+    {
+     "type": "number",
+     "label": "Damage John takes from falls",
+     "help": "100 % = the game's.",
+     "min": 0,
+     "max": 1,
+     "step": 0.05,
+     "written": "%.2f",
+     "scale": 100,
+     "format": "percent",
+     "section": "Controls",
+     "key": "FallDamage",
+     "default": "1"
+    },
+    {
+     "type": "header",
+     "label": "New versions"
+    },
+    {
+     "type": "bool",
+     "label": "Update John Unchained by itself",
+     "help": "Each time this window opens it asks GitHub for a newer version and puts it in. Your settings stay. Nothing about you or your PC is sent.",
+     "section": "Launcher",
+     "key": "AutoUpdate",
+     "default": "1"
     }
    ]
   }

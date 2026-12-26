@@ -95,6 +95,7 @@ int rtv_handles_of(const void* res, uint64_t* out, int max);  // CPU handles of 
 using BindTapFn = void (*)(ID3D12GraphicsCommandList* cl, unsigned n, const D3D12_CPU_DESCRIPTOR_HANDLE* rts, int single,
                            const D3D12_CPU_DESCRIPTOR_HANDLE* ds);
 constexpr int kBindTapGrab = 0, kBindTapXr = 1, kBindTapLum = 2, kBindTapBurst = 3, kBindTapAlign = 4, kBindTapCutVel = 5;
+constexpr int kBindTapScope = 7;
 constexpr int kBindTapGpuStages = 6;  // ([Stereo] PrepassGpuStages' owed timestamps, gpu_stages.h: test only)
 void set_bind_tap(int slot, BindTapFn fn);
 // One substitution point, after the taps: may replace the first render-target view of the game's bind (only the CPU

@@ -40,10 +40,11 @@ own code.
 
 ## Models
 
-The remodelled guns, knives and pocket watch: their makers, sources and licences are in MODELS.md.
+The remodelled guns, knives and pocket watch, and the satchel, remedies, clipboard and compass: their makers, sources and
+licences are in MODELS.md.
 
 ## Not included
 
-The pocket watch's dial and hands are made on your PC from your own game files by `rdrvr_watch_dial.exe` when you
+The pocket watch's dial and hands and the clipboard's map are made on your PC from your own game files by `rdrvr_watch_dial.exe` when you
 install. Red Dead Redemption is a trademark of Take-Two Interactive Software;
 John Unchained is an unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two.

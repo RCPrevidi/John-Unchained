@@ -306,6 +306,10 @@ public class MainForm : Form {
     bool counting, noPrompt;
     int exitWhy = 6, aliveTick;  // (2026-11-02) 6: closed by the user, the game's start cancelled
     Button playButton, closeButton;
+    Updater updater;
+    readonly System.Windows.Forms.Timer updateTimer = new System.Windows.Forms.Timer { Interval = 100 };
+    DateTime playBy = DateTime.MaxValue, updateAt = DateTime.MaxValue;
+    public static string TestUpdater;
     public static readonly List<KeyValuePair<string, string>> TestSets = new List<KeyValuePair<string, string>>();  // ("Section.Key", value)
     public static string TestPress;  // "play" or "close"
     public static double TestPressAfter, TestHoldAfter = -1;
@@ -364,6 +368,12 @@ public class MainForm : Form {
                                     "waits for its Play. Unticked, the game starts at once. Saved with Save or Save && Play.");
         save.Click += (o, e) => DoSave();
         play.Click += (o, e) => {
+            if (updateAt != DateTime.MaxValue) return;
+            if (updater != null && updater.Found == null && DateTime.UtcNow < playBy) {
+                if (playBy == DateTime.MaxValue) playBy = DateTime.UtcNow.AddSeconds(5);
+                status.Text = "Looking for a newer version...";
+                return;
+            }
             if (AtStart.Active) {  // opened by the game: save, then let it go on (no second game started)
                 if (settings.Pending > 0 && !DoSave()) return;
                 exitWhy = 0;
@@ -399,6 +409,9 @@ public class MainForm : Form {
             Shown += (o, e) => BeginAtStart();
             FormClosed += (o, e) => AtStart.ExitCode = exitWhy;
         }
+        updater = Updater.Ask(gameDir, ModValue.Bool(settings.Get("Launcher", "AutoUpdate", "1")), TestUpdater);
+        updateTimer.Tick += (o, e) => UpdateTick();
+        if (updater != null) updateTimer.Start();
         FormClosing += (o, e) => {
             if (noPrompt) return;  // the countdown's end, the game gone or gone on: nothing to ask
             if (settings.Pending > 0 &&
@@ -417,6 +430,48 @@ public class MainForm : Form {
             int dot = kv.Key.IndexOf('.');
             settings.Set(kv.Key.Substring(0, dot), kv.Key.Substring(dot + 1), kv.Value);
         }
+    }
+
+    void UpdateTick() {
+        string v = updater.Found;
+        if (updateAt != DateTime.MaxValue) {
+            if (DateTime.UtcNow < updateAt) return;
+            updateTimer.Stop();
+            bool held = AtStart.Active && AtStart.Holding();
+            if (settings.Pending > 0) {
+                try {
+                    DoSave();
+                } catch (Exception) {
+                }
+            }
+            if (TestUpdater != null) Console.WriteLine("update to " + v + (held ? ", the game is started again" : ""));
+            else if (!updater.Go(held ? AtStart.Pid : 0)) {
+                updateAt = DateTime.MaxValue;
+                updater = null;
+                UpdateStatus();
+                return;
+            }
+            if (held) exitWhy = 6;
+            noPrompt = true;
+            Close();
+            return;
+        }
+        if (v == null && DateTime.UtcNow < playBy) return;
+        bool playing = playBy != DateTime.MaxValue;
+        if (!string.IsNullOrEmpty(v) && (AtStart.Active ? AtStart.Holding() : !Game.Running())) {
+            string what = "John Unchained " + v + " is out: updating." + (AtStart.Active ? " The game closes, and starts again by itself." : "");
+            status.Text = what;
+            if (AtStart.Active) {
+                counting = false;
+                AtStart.Hold();
+                atStartText.Text = what;
+            }
+            updateAt = DateTime.UtcNow.AddSeconds(3);
+            return;
+        }
+        updateTimer.Stop();
+        if (v == null) updater = null;
+        if (playing) playButton.PerformClick();
     }
 
     // ---- the at-start mode: the countdown, the user's presence, the game's going on
@@ -458,7 +513,7 @@ public class MainForm : Form {
     }
 
     void UpdateStrip() {
-        if (!AtStart.Active) return;
+        if (!AtStart.Active || updateAt != DateTime.MaxValue) return;
         if (counting) {
             int left = Math.Max(0, (int)Math.Ceiling((countdownEnd - DateTime.UtcNow).TotalSeconds));
             atStartText.Text = "Red Dead Redemption is waiting for this window. It goes on by itself in " + left + " s.   Click anywhere to stay; Close cancels it.";
@@ -986,6 +1041,8 @@ public class MainForm : Form {
                     double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out TestPressAfter);
                 } else if (args[i] == "--test-hold" && i + 1 < args.Length) {
                     double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out TestHoldAfter);
+                } else if (args[i] == "--test-updater" && i + 1 < args.Length) {
+                    TestUpdater = args[++i];
                 } else if (args[i] == "--test-no-countdown") {
                     TestNoCountdown = true;
                 }

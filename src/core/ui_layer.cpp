@@ -213,13 +213,13 @@ ID3D12PipelineState* g_pso_quad_box = nullptr;
 ID3D12PipelineState* g_pso_mirror = nullptr;
 DXGI_FORMAT g_quad_fmt = DXGI_FORMAT_UNKNOWN, g_quad_box_fmt = DXGI_FORMAT_UNKNOWN, g_mirror_fmt = DXGI_FORMAT_UNKNOWN;
 ID3D12DescriptorHeap* g_srv_heap = nullptr;
-ID3D12DescriptorHeap* g_draw_rtv_heap = nullptr;  // [0] the back buffer, [1] the quad image, [2] the wrist image, [3] the wheel's, [4] the Dead Eye X's
+ID3D12DescriptorHeap* g_draw_rtv_heap = nullptr;
 UINT g_rtv_step = 0;
 ID3DBlob* g_vs = nullptr;
 ID3DBlob* g_ps_quad = nullptr;
 ID3DBlob* g_ps_quad_box = nullptr;
 ID3DBlob* g_ps_mirror = nullptr;
-Draw g_draw_mirror, g_draw_quad, g_draw_wrist, g_draw_wheel, g_draw_marks;
+Draw g_draw_mirror, g_draw_quad, g_draw_wrist, g_draw_wheel, g_draw_marks, g_draw_compass;
 // [XR] WristHudShape=radar: the wrist HUD's shape (UI pixels): the ammo counter's box x0 y0 x1 y1, the radar's ellipse
 std::mutex g_shape_mutex;
 float g_shape[12] = {};
@@ -320,10 +320,10 @@ bool ensure_draw(ID3D12Device* dev) {
     if (sig) sig->Release();
     if (err) err->Release();
     D3D12_DESCRIPTOR_HEAP_DESC hs{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    D3D12_DESCRIPTOR_HEAP_DESC hr{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 5, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC hr{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 6, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     ok = ok && SUCCEEDED(dev->CreateDescriptorHeap(&hs, IID_PPV_ARGS(&g_srv_heap))) &&
          SUCCEEDED(dev->CreateDescriptorHeap(&hr, IID_PPV_ARGS(&g_draw_rtv_heap))) && make_draw(dev, g_draw_mirror) &&
-         make_draw(dev, g_draw_quad) && make_draw(dev, g_draw_wrist) && make_draw(dev, g_draw_wheel) && make_draw(dev, g_draw_marks) &&
+         make_draw(dev, g_draw_quad) && make_draw(dev, g_draw_wrist) && make_draw(dev, g_draw_wheel) && make_draw(dev, g_draw_marks) && make_draw(dev, g_draw_compass) &&
          SUCCEEDED(dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_draw_fence)));
     if (!ok) {
         log::error("[ui] draw objects not created");
@@ -639,8 +639,8 @@ bool draw_crop(ID3D12Resource* dst, DXGI_FORMAT fmt, int x0, int y0, uint32_t cw
     const float src[2] = {static_cast<float>(x0), static_cast<float>(y0)};
     const float scale[2] = {static_cast<float>(cw) / static_cast<float>(dd.Width), static_cast<float>(ch) / static_cast<float>(dd.Height)};
     const int shape = !which && g_shape_on.load(std::memory_order_acquire) ? 2 : 0;  // the wrist: its shape only
-    return draw_ui(xr::image_queue(), which ? g_draw_wheel : g_draw_wrist, quad_pso(dev, fmt, box), dst, fmt, D3D12_RESOURCE_STATE_RENDER_TARGET,
-                   which ? 3 : 2, xr_blit::game_gamma(1.0f), src,
+    return draw_ui(xr::image_queue(), which == 2 ? g_draw_compass : which ? g_draw_wheel : g_draw_wrist, quad_pso(dev, fmt, box), dst, fmt,
+                   which == 2 ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_RENDER_TARGET, which == 2 ? 5 : which ? 3 : 2, xr_blit::game_gamma(1.0f), src,
                    nullptr, box ? scale : nullptr, nullptr, shape);
 }
 

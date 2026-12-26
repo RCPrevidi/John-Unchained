@@ -115,6 +115,7 @@ void set_hud_on_wrist(bool on);
 // [XR] WristHudShape (the menu's Display tab, 2026-11-04): radar (true: the radar's ellipse and the ammo counter on the
 // wrist, the corner's other UI on the quad) or rect (the whole WristHudRect). Writes the user ini. Any thread.
 bool hud_shape_radar();
+bool hud_radar_ellipse(float ell[4]);
 void set_hud_shape_radar(bool radar);
 // [XR] WristHudRadarNudge (2026-11-05, the menu's arrows under the shape): the radar's cut-out moved right and down
 // (percent of the screen, -3 to 3) and sized (percent, 80-130). save: the user ini too. Any thread.

@@ -30,6 +30,7 @@
 #include "core/log.h"
 #include "core/pose.h"
 #include "core/reload.h"
+#include "core/scope.h"
 #include "core/xinput.h"
 
 namespace rdrvr::aim {
@@ -2578,6 +2579,7 @@ bool reticle_target(float pos[3], bool* on_actor, float* size_deg, int which, bo
         }
     }
     if (!g_reticle.load(std::memory_order_relaxed) || !g_barrel.load(std::memory_order_relaxed)) return false;
+    if (scope::looking()) return false;
     if (g_ret_lt.load(std::memory_order_relaxed) && !dual::state().on &&
         hands::get(1 - controls::layout_gun_hand()).trigger <= 0.5f)
         return false;

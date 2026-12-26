@@ -94,3 +94,19 @@ Two loading gates are drawn by the mod itself, so their meshes are in the source
 | `src/core/kit/evans_w94_gate.inc` | the Winchester 94's (Evans entry) loading gate | "Winchester 94" by richardsaffrie (CC BY 4.0), above |
 
 Changes: the gate cut from the model, put in the gun's frame, and hinged.
+
+## Things held in the hand (`RDRVR_props.bin`)
+
+Drawn by the mod itself; the installer puts the file beside the game. All CC BY 4.0, and so is our file.
+
+| What | Based on |
+|---|---|
+| the satchel | "Satchel" by BillieBones, https://sketchfab.com/3d-models/satchel-8c03afd455304b8bae71c44b7005e694 |
+| the medicine | "Flask" by zoging, https://sketchfab.com/3d-models/flask-a9007d4daa0f48a899152bfed3c654af |
+| the chewing tobacco | "Pueblo's Box" by DoZ84, https://sketchfab.com/3d-models/pueblos-box-a77cc5ddfeb4467d90c5d4100c9f68ec |
+| the snake oil, moonshine, tonic and bait | "4 Colour Alchemist Potions" by Incg5764, https://sketchfab.com/3d-models/4-colour-alchemist-potions-8012a4702dbe4322a0bfb77a46e29a5c |
+| the map board | "Clipboard" by tumble40, https://sketchfab.com/3d-models/clipboard-fe5adf8c480e4817a29ba334c6963eac |
+| the compass | "Used Military Compass" by ArdianVrijenhoek, https://sketchfab.com/3d-models/used-military-compass-c3655cea571c4894a773bcd4e67eda86 |
+
+Changes: resized, cut into their moving parts, simplified, the satchel's strap reshaped, textures rebaked into one picture.
+The map board's magnifying glass is a new model of ours, coloured from that same picture.

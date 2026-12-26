@@ -43,7 +43,9 @@
 #include "core/holster.h"
 #include "core/horseshoe.h"
 #include "core/round_draw.h"
+#include "core/wall_hand.h"
 #include "core/watch.h"
+#include "core/map_board.h"
 #include "core/flywheel.h"
 #include "core/hooks.h"
 #include "core/image_mem.h"
@@ -1577,6 +1579,7 @@ struct DrawnGun {
 DrawnGun g_dg;
 std::atomic<uint32_t> g_dg_seq{0};
 std::atomic<uint64_t> g_dg_notes{0};
+std::atomic<bool> g_dg_scope{false};
 std::atomic<bool> g_dg_on{false};  // only while "aim barrelstep" is on (the session): the draws untouched otherwise
 // (2026-10-28, round 38 check 2's check, read only: "aim barrelstep2") the same for the second gun (another slot's) or the
 // copy's prop: its root as last drawn in an eye's pass after its hand's correction, before GunKick ([0] and [1] alike:
@@ -3066,6 +3069,7 @@ void kick_peak(int w, float* deg, float* back) {
     else if (w >= 8 && w <= 11) *deg = 4.0f, *back = 0.012f;                 // the repeaters
     else if (w == 14) *deg = 9.0f, *back = 0.022f;                           // the Buffalo rifle
     else if (w >= 15 && w <= 18) *deg = 10.0f, *back = 0.025f;               // the shotguns
+    else if (w == 19 || w == 20) *deg = 2.0f, *back = 0.005f;
     else if (w >= 12 && w <= 20) *deg = 6.0f, *back = 0.016f;                // the other rifles
 }
 bool finite_n(const float* m, int n) {
@@ -8268,14 +8272,46 @@ struct RungPin {
     double ms = -1e12;
     float w = 0.0f;
     float d[3] = {};
+    double since = -1.0;
+    bool wall = false;
+    float at[3] = {}, turn[9] = {};
 };
+constexpr float kWallFarM = 0.35f;
 RungPin g_rung_pin[2];
 void rung_pin(int hand, int ctrl, const float wrist[3], const float R[9], bool first, float T[3]) {
     RungPin& p = g_rung_pin[hand];
     if (first) {
         climb::HoldSurface hs;
-        bool on = ctrl >= 0 && ctrl <= 1 && climb::hold_surface(ctrl, &hs) && hs.rung;
-        if (on) {
+        const bool held = ctrl >= 0 && ctrl <= 1 && climb::hold_surface(ctrl, &hs);
+        bool on = held && hs.rung;
+        if (held && !hs.rung && hs.n_ok && g_wrap_climb.load(std::memory_order_relaxed)) {
+            if (p.since != hs.since) {
+                float up = 0.0f;
+                for (int k = 0; k < 3; ++k) up += (wrist[k] - hs.point[k]) * hs.n[k];
+                p.since = hs.since;
+                p.wall = std::fabs(up) < kWallFarM;
+                if (p.wall) {
+                    for (int k = 0; k < 3; ++k) p.at[k] = wrist[k] - hs.n[k] * (up - wall_hand::kPalmOff) - hs.point[k];
+                    wall_hand::palm_turn(hand == 1, hs.n, R, p.turn, wall_hand::kTilt);
+                    p.w = 0.0f;
+                }
+                static int s_logged = 0;
+                if (s_logged < 12) {
+                    ++s_logged;
+                    log::info("[body] wall hand: John's %s hand %s; the wrist was %.3f m off the surface", hand ? "right" : "left",
+                              p.wall ? "put on it, the palm to it" : "left at its controller (too far)", up);
+                }
+            }
+            if (p.wall) {
+                float l2 = 0.0f;
+                for (int k = 0; k < 3; ++k) {
+                    p.d[k] = hs.point[k] + p.at[k] - wrist[k];
+                    l2 += p.d[k] * p.d[k];
+                }
+                on = l2 < kRungFarM * kRungFarM;
+            }
+        } else if (on) {
+            p.wall = false;
             float d[3], l2 = 0.0f;
             for (int k = 0; k < 3; ++k) {
                 d[k] = hs.point[k] + hs.n[k] * kRungRadius - (wrist[k] - R[k * 3 + 2] * 0.08f);
@@ -8292,6 +8328,22 @@ void rung_pin(int hand, int ctrl, const float wrist[3], const float R[9], bool f
     if (p.w > 0.0f)
         for (int k = 0; k < 3; ++k) T[k] += p.d[k] * p.w;
 }
+void wall_turn(int hand, const float Mw[9], float Md[9]) {
+    const RungPin& p = g_rung_pin[hand];
+    if (!p.wall || !(p.w > 0.0f)) return;
+    float Mt[9], Rd[9], ax[3], ang = 0.0f, Rp[9], Mn[9];
+    if (p.w >= 0.999f) {
+        std::memcpy(Md, Mw, sizeof(float) * 9);
+        return;
+    }
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) Mt[i * 3 + j] = Md[j * 3 + i];
+    mul3(Mw, Mt, Rd);
+    to_axis_angle(Rd, ax, &ang);
+    axis_angle(ax, ang * p.w, Rp);
+    mul3(Rp, Md, Mn);
+    std::memcpy(Md, Mn, sizeof(Mn));
+}
 bool climb_wrap(float* s, int n, int hand, int ctrl, const float* set_off) {
     if (!g_wrap_climb.load(std::memory_order_relaxed) || hand < 0 || hand > 1) return false;
     climb::HoldSurface hs;
@@ -8300,6 +8352,7 @@ bool climb_wrap(float* s, int n, int hand, int ctrl, const float* set_off) {
         return false;
     }
     if (hs.rung && log::now_ms() - hs.since < kRungWrapMs) return false;
+    if (!hs.rung && (!hs.n_ok || log::now_ms() - hs.n_ms < kRungEaseMs + 20.0)) return false;
     if (set_off)
         for (int k = 0; k < 3; ++k) {
             hs.point[k] -= set_off[k];
@@ -8310,7 +8363,27 @@ bool climb_wrap(float* s, int n, int hand, int ctrl, const float* set_off) {
         cw.since = hs.since;
         cw.ok = false;
         double w[4][4];
-        if (va::drawn_wrist_row(s, n, hand, w)) {
+        if (!hs.rung && va::drawn_wrist_row(s, n, hand, w)) {
+            const double nw[3] = {hs.n[0], hs.n[1], hs.n[2]};
+            double up = 0.0, pt[3], gap[4];
+            for (int k = 0; k < 3; ++k) up += (w[3][k] - hs.point[k]) * nw[k];
+            const double h = std::fmin(0.030, std::fmax(0.008, up));
+            for (int k = 0; k < 3; ++k) pt[k] = w[3][k] - nw[k] * h;
+            LARGE_INTEGER q0, q1, qf;
+            QueryPerformanceCounter(&q0);
+            wall_hand::claw(hand ? JohnHand::kRight : JohnHand::kLeft, w, pt, nw, cw.q, gap);
+            QueryPerformanceCounter(&q1);
+            QueryPerformanceFrequency(&qf);
+            cw.ok = true;
+            g_climb_wraps.fetch_add(1, std::memory_order_relaxed);
+            static int s_claws = 0;
+            if (s_claws < 12) {
+                ++s_claws;
+                log::info("[body] wall hand: John's %s fingers clawed, the wrist %.1f mm off the wall, the tips %.1f %.1f %.1f %.1f mm (%.0f us)",
+                          hand ? "right" : "left", up * 1000.0, gap[0] * 1000.0, gap[1] * 1000.0, gap[2] * 1000.0, gap[3] * 1000.0,
+                          1e6 * static_cast<double>(q1.QuadPart - q0.QuadPart) / static_cast<double>(qf.QuadPart));
+            }
+        } else if (hs.rung && va::drawn_wrist_row(s, n, hand, w)) {
             double nrm[3] = {0.0, 1.0, 0.0};
             if (hs.from_ok) {
                 double l = 0.0;
@@ -9975,6 +10048,11 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
             const float* mw = s + g_rig.wrist[h] * 12;
             float Md[9], Mc[9], Mct[9], R3[9];
             hand_turn(h, f.ik_r[h], Md);
+            if (g_rung_pin[h].wall && g_rung_pin[h].w > 0.0f) {
+                float Mw[9];
+                hand_turn(h, g_rung_pin[h].turn, Mw);
+                wall_turn(h, Mw, Md);
+            }
             if (part_k >= 0 && part_hold) std::memcpy(Md, part_Md, sizeof(Md));  // (2026-10-28) PartHandSnap: its hold on the bolt
             if (h == fh && barrel_ok) {  // [Reload] BarrelHandSnap: the hand turned with the barrels' grip
                 float Mt[9], Rd[9], ax[3], ang = 0, Rp[9], Mn[9];
@@ -10636,6 +10714,8 @@ void transform_set(float* s, int count, int slot, const Frame& f, const float* o
                 trig = hc.trigger;
                 sq = hc.grip;
                 if (hc.has_touch) tt = hc.trig_touch, th = hc.thumb_touch;
+                if (const int m = map_board::hand_pose(f.ctrl[h]); m == 1) trig = 0.6f, sq = 0.7f, tt = th = 1.0f;
+                else if (m == 2) trig = tt = 0.0f, sq = 1.0f, th = 1.0f;
             }
             const float chop = ft < 0.0f && fs < 0.0f ? strike::chop_level(f.ctrl[h], log::now_ms()) : 0.0f;
             if (chop > 0.001f) {
@@ -16319,7 +16399,7 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                         }
                         // item 1b's check ("skel drawngun"): the gun in hand's root after the correction, before the steadying
                         DrawnGun dg_t;
-                        const bool dg_on = hi >= 0 && count > 0 && (t_draw_pass & 7) != 0 && g_dg_on.load(std::memory_order_relaxed);
+                        const bool dg_on = hi >= 0 && count > 0 && (t_draw_pass & 7) != 0 && (g_dg_on.load(std::memory_order_relaxed) || g_dg_scope.load(std::memory_order_relaxed));
                         if (dg_on)
                             drawn_gun_stage(dg_t, 0, sm, rec_matrix ? rc : nullptr, rec_matrix ? nullptr : reinterpret_cast<const float*>(mset + 0x10), nullptr);
                         if ((si >= 0 || (hp && hp_slot == 1)) && count > 0 && (t_draw_pass & 7) != 0 && (g_dg2_on.load(std::memory_order_relaxed) || g_dg2_scope.load(std::memory_order_relaxed) || g_dg2_bolt.load(std::memory_order_relaxed))) {
@@ -16881,7 +16961,7 @@ void hk_DrawVisEntity(void* ctx, void** rec, uint64_t pass, uint64_t bucket, uin
                     for (int k = 0; k < 3; ++k) rm[12 + k] = c.A[k * 3] * t[0] + c.A[k * 3 + 1] * t[1] + c.A[k * 3 + 2] * t[2] + c.a[k];
                 }
                 float hi_kl[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}, hi_klp[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
-                if (hi >= 0 && (t_draw_pass & 7) != 0 && g_dg_on.load(std::memory_order_relaxed)) {  // item 1b's check ("skel drawngun"): a rigid gun, corrected, before the kick
+                if (hi >= 0 && (t_draw_pass & 7) != 0 && (g_dg_on.load(std::memory_order_relaxed) || g_dg_scope.load(std::memory_order_relaxed))) {  // item 1b's check ("skel drawngun"): a rigid gun, corrected, before the kick
                     DrawnGun dg_t;
                     drawn_gun_stage(dg_t, 0, nullptr, nullptr, nullptr, rc);
                     drawn_gun_stage(dg_t, 1, nullptr, nullptr, nullptr, rc);
@@ -18211,6 +18291,7 @@ bool item_correction(int h, float A[9], float a[3], bool* ik, double* ad) {
     return true;
 }
 
+uint64_t frame_number() { return g_body_frame; }
 bool item_gun(int h, float A[9], float a[3], bool* ik, float gun[16], uintptr_t* W, uint64_t* frame) {  // (item 1b, after optimumbox's fork, MIT)
     if (h < 0 || h > 1) return false;
     HandCorr c;
@@ -18236,6 +18317,7 @@ bool drawn_gun(float R[2][9], float o[2][3], uint64_t* frame, bool* older, doubl
     if (age_ms) *age_ms = age;
     return true;
 }
+void set_drawn_gun_scope(bool on) { g_dg_scope.store(on, std::memory_order_relaxed); }
 void set_drawn_gun_capture(bool on) { g_dg_on.store(on, std::memory_order_relaxed); }
 bool drawn_second(float R[9], float o[3], uint64_t* frame, bool* copy) {  // (round 38 check 2's check, read only)
     DrawnGun d;

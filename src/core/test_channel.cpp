@@ -50,6 +50,8 @@
 #include "core/gestures.h"
 #include "core/horseshoe.h"
 #include "core/offhand.h"
+#include "core/satchel.h"
+#include "core/map_board.h"
 #include "core/pgo.h"
 #include "core/probe.h"
 #include "core/hooks.h"
@@ -988,6 +990,16 @@ std::string execute(const std::vector<std::string>& t) {
         std::string line;
         for (size_t i = 0; i < t.size(); ++i) line += (i ? " " : "") + t[i];
         return c == "whistle" ? whistle::command(line) : wheel::command(line);
+    }
+    if (c == "map") {
+        std::string line = "map";
+        for (size_t i = 1; i < t.size(); ++i) line += " " + t[i];
+        return map_board::command(line);
+    }
+    if (c == "satchel") {
+        std::string line = "satchel";
+        for (size_t i = 1; i < t.size(); ++i) line += " " + t[i];
+        return satchel::command(line);
     }
     if (c == "horseshoe") {  // horseshoe [on|off] [gain <x>]: (round 133) [Gestures] HorseshoeThrow
         std::string line;

@@ -24,6 +24,7 @@
 #include "core/pass2_skip.h"
 #include "core/prepass_arrays.h"
 #include "core/state.h"
+#include "core/scene_targets.h"
 
 #pragma intrinsic(_ReturnAddress)
 
@@ -486,12 +487,17 @@ bool add_ref(ID3D12Resource* r) {
 const char* find_lb() {
     uintptr_t L = 0, rt = 0;
     if (!rd(anchors::addr(Id::LightingManager), &L) || !L || !rd(L + kLRt, &rt) || !rt) return "the lighting or its Light Buffer RT (lighting +0x878) not set";
+    uintptr_t copy = 0;
     uint64_t v = 0;
-    if (g_lb && rt == g_lb_rt && lb_field(rt, &v) && v == g_lb_field) return nullptr;  // (the same RT, the same field value: the same resource)
+    if (g_lb && rt == g_lb_rt && ((lb_field(rt, &v) && v == g_lb_field) || ((copy = scene_targets::original(rt)) != 0 && lb_field(copy, &v) && v == g_lb_field)))
+        return nullptr;  // (the same RT, the same field value: the same resource)
     bump(g_lb_resolves);
     char where[64] = "";
     ID3D12Resource* r =
         static_cast<ID3D12Resource*>(const_cast<void*>(d3d::resource_in_object(reinterpret_cast<const void*>(rt), 0x100, "Light Buffer", where, sizeof(where))));
+    if (!r && (copy = scene_targets::original(rt)) != 0)
+        r = static_cast<ID3D12Resource*>(const_cast<void*>(d3d::resource_in_object(reinterpret_cast<const void*>(copy), 0x100, "Light Buffer", where, sizeof(where))));
+    else copy = 0;
     if (!r) return "the Light Buffer not found behind lighting +0x878 (its RT object's first 0x100 bytes, one pointer deep)";
     unsigned long long a = 0, b = 0;
     const int n = sscanf_s(where, "+%llx->+%llx", &a, &b);
@@ -510,7 +516,7 @@ const char* find_lb() {
     g_lb_rt = rt;
     g_lb_o1 = static_cast<uintptr_t>(a);
     g_lb_o2 = n == 2 ? static_cast<intptr_t>(b) : -1;
-    if (!lb_field(rt, &g_lb_field)) g_lb_field = 0;  // (then the next call resolves again)
+    if (!lb_field(copy ? copy : rt, &g_lb_field)) g_lb_field = 0;  // (then the next call resolves again)
     return nullptr;
 }
 // the Light Buffer's state from the barrier watch: the last transition the game recorded for it in this list on this thread

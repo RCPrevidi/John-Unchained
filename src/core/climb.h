@@ -8,6 +8,8 @@ namespace rdrvr::climb {
 void init();
 void frame(double now);
 bool grip_wanted(int c);
+bool trigger_wanted(int c);
+bool grip_taken(int c);
 bool holding();
 struct HoldSurface {
     bool on = false;
@@ -17,6 +19,8 @@ struct HoldSurface {
     float from[3] = {};
     bool rung = false;
     float axis[3] = {}, n[3] = {};
+    bool n_ok = false;
+    double n_ms = 0.0;
 };
 bool hold_surface(int c, HoldSurface* out);
 bool jump_pressed(double now);

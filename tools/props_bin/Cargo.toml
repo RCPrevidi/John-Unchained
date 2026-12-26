@@ -1,0 +1,10 @@
+[package]
+name = "props_bin"
+version = "0.1.0"
+edition = "2021"
+description = "Makes RDRVR_props.bin (src/core/props.h) from Blender's props.glb, atlas.png and points.json"
+publish = false
+
+[dependencies]
+png = "0.18"
+serde_json = "1"

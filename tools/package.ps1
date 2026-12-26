@@ -19,6 +19,7 @@ $map = [ordered]@{
     'RDRVR_Launcher\RDRVR_Launcher.exe' = Join-Path $build 'RDRVR_Launcher.exe'
 }
 $map['RDRVR_Converter\rdrvr_watch_dial.exe'] = Join-Path $build 'watch_dial\rdrvr_watch_dial.exe'
+$map['RDRVR_props.bin'] = Join-Path $root 'assets\props\RDRVR_props.bin'
 foreach ($w in Get-ChildItem -LiteralPath (Join-Path $root 'assets\sounds\fx') -Filter 'RDRVR_fx_*.wav' | Sort-Object Name) { $map[$w.Name] = $w.FullName }
 if (-not (Test-Path $map['RDRVR_Launcher\RDRVR_Launcher.exe'])) { & (Join-Path $PSScriptRoot 'launcher\build_launcher.ps1') }
 if (-not (Test-Path $map['RDRVR_Converter\rdrvr_watch_dial.exe'])) { & (Join-Path $PSScriptRoot 'watch_dial\build_watch_dial.ps1') -OutDir (Join-Path $build 'watch_dial') }

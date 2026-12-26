@@ -1,5 +1,4 @@
 // RDRVR Launcher: settings files, the game folder, starting the game (C# 5, .NET Framework 4.8, the in-box compiler).
-//
 // The mod reads the game folder's RDRVR.ini, then %LOCALAPPDATA%\RDRVR\RDRVR.user.ini over it (a key in the user file
 // wins; both read once at the game's start: src/core/config.cpp). The launcher writes the user file the way the mod's
 // own writer does (config::set): only the keys it changes, every other line and comment kept, a missing key inserted
@@ -285,6 +284,64 @@ public static class Game {
             } catch (Exception) {
             }
             throw;
+        }
+    }
+}
+
+public class Updater {
+    public const string Program = "John_Unchained_Uninstall.exe";
+    readonly string exe, gameDir;
+    volatile string found;
+
+    Updater(string gameDir) {
+        this.gameDir = gameDir;
+        exe = Path.Combine(gameDir, Program);
+    }
+
+    public string Found {
+        get { return found; }
+    }
+
+    public static Updater Ask(string gameDir, bool on, string program = null) {
+        if (!on || gameDir == null) return null;
+        Updater u = new Updater(gameDir);
+        if (program == null && !File.Exists(u.exe)) return null;
+        System.Threading.Thread t = new System.Threading.Thread(() => {
+            string v = "";
+            try {
+                v = Read(program ?? u.exe, "--check-update --game " + Quoted(gameDir), 15000);
+            } catch (Exception) {
+            }
+            u.found = v;
+        });
+        t.IsBackground = true;
+        t.Start();
+        return u;
+    }
+
+    static string Read(string program, string args, int ms) {
+        ProcessStartInfo i = new ProcessStartInfo(program, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        using (Process p = Process.Start(i)) {
+            if (!p.WaitForExit(ms)) {
+                p.Kill();
+                return "";
+            }
+            string v = p.StandardOutput.ReadToEnd().Trim();
+            return p.ExitCode == 10 && v.Length > 0 && v.Length < 20 ? v : "";
+        }
+    }
+
+    public static string Quoted(string dir) {
+        return "\"" + dir.TrimEnd('\\') + "\"";
+    }
+
+    public bool Go(int gamePid) {
+        try {
+            Process.Start(new ProcessStartInfo(exe, "--update --then " + (gamePid != 0 ? "game --wait " + gamePid.ToString(CultureInfo.InvariantCulture) : "launcher") +
+                                                    " --game " + Quoted(gameDir)) { UseShellExecute = false, WorkingDirectory = gameDir });
+            return true;
+        } catch (Exception) {
+            return false;
         }
     }
 }

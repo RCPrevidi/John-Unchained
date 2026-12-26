@@ -623,7 +623,7 @@ const void* rtv_resource(SIZE_T ptr) {
     return it == g_rtv.end() ? nullptr : it->second;
 }
 
-std::atomic<BindTapFn> g_bind_tap[7];
+std::atomic<BindTapFn> g_bind_tap[8];
 std::atomic<RtvSubstFn> g_rtv_subst{nullptr};
 std::atomic<RtvSubstFn> g_rtv_subst2{nullptr};  // ([Stereo] PrepassEye2Velocity, test only: null unless installed)
 std::atomic<FrameSizeFn> g_frame_size{nullptr};
@@ -835,7 +835,7 @@ void STDMETHODCALLTYPE hk_ExecuteIndirect(ID3D12GraphicsCommandList* cl, ID3D12C
     o_ExecuteIndirect(cl, s, n, a, b, c, d);
 }
 // ---- barrier watch (d3d::watch_add)
-constexpr int kWatchSlots = 4;
+constexpr int kWatchSlots = 6;
 std::mutex g_watch_mutex;
 std::atomic<const void*> g_watch_res[kWatchSlots];
 std::atomic<int> g_watch_count{0};
@@ -2471,7 +2471,7 @@ void game_present_state(uint32_t* last, uint64_t* unsynced, uint64_t* tearing_ad
 }
 
 void set_bind_tap(int slot, BindTapFn fn) {
-    if (slot >= 0 && slot < 7) g_bind_tap[slot] = fn;
+    if (slot >= 0 && slot < 8) g_bind_tap[slot] = fn;
 }
 
 void set_frame_size_listener(FrameSizeFn fn) { g_frame_size.store(fn, std::memory_order_release); }

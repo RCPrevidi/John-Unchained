@@ -23,6 +23,7 @@
 #include "core/prepass_arrays.h"
 #include "core/state.h"
 #include "core/taa.h"
+#include "core/scene_targets.h"
 
 namespace rdrvr::prepass {
 std::atomic<bool> g_eye2_vel_pending_flag{false};
@@ -444,12 +445,17 @@ bool vel_field(uintptr_t rt, uint64_t* v) {
 const char* find_vel() {
     uintptr_t p = 0, rt = 0;
     if (!rd(anchors::addr(Id::PostFxSingleton), &p) || !p || !rd(p + kVelRt, &rt) || !rt) return "PostFx or its Velocity RT (PostFx +0x3f0) not set";
+    uintptr_t copy = 0;
     uint64_t v = 0;
-    if (g_vel && rt == g_vel_rt && vel_field(rt, &v) && v == g_vel_field) return nullptr;
+    if (g_vel && rt == g_vel_rt && ((vel_field(rt, &v) && v == g_vel_field) || ((copy = scene_targets::original(rt)) != 0 && vel_field(copy, &v) && v == g_vel_field)))
+        return nullptr;
     bump(g_vel_resolves);
     char where[64] = "";
     ID3D12Resource* r =
         static_cast<ID3D12Resource*>(const_cast<void*>(d3d::resource_in_object(reinterpret_cast<const void*>(rt), 0x100, "Velocity RT", where, sizeof(where))));
+    if (!r && (copy = scene_targets::original(rt)) != 0)
+        r = static_cast<ID3D12Resource*>(const_cast<void*>(d3d::resource_in_object(reinterpret_cast<const void*>(copy), 0x100, "Velocity RT", where, sizeof(where))));
+    else copy = 0;
     if (!r) return "the Velocity RT not found behind PostFx +0x3f0 (its RT object's first 0x100 bytes, one pointer deep)";
     unsigned long long a = 0, b = 0;
     const int n = sscanf_s(where, "+%llx->+%llx", &a, &b);
@@ -468,7 +474,7 @@ const char* find_vel() {
     g_vel_rt = rt;
     g_vel_o1 = static_cast<uintptr_t>(a);
     g_vel_o2 = n == 2 ? static_cast<intptr_t>(b) : -1;
-    if (!vel_field(rt, &g_vel_field)) g_vel_field = 0;  // (then the next call resolves again)
+    if (!vel_field(copy ? copy : rt, &g_vel_field)) g_vel_field = 0;  // (then the next call resolves again)
     return nullptr;
 }
 // the Velocity RT's state from the barrier watch: the last transition the game recorded for it in this list on this thread

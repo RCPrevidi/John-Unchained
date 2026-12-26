@@ -19,6 +19,7 @@
 #include "core/api.h"
 #include "core/config.h"
 #include "core/hooks.h"
+#include "core/horse_hold.h"
 #include "core/locate.h"
 #include "core/log.h"
 #include "core/traversal.h"
@@ -252,6 +253,7 @@ std::atomic<bool> g_climb_on{false};
 std::atomic<double> g_climb_ms{0.0};
 std::atomic<float> g_climb_t[3];
 std::atomic<float> g_climb_tau{0.10f}, g_climb_vmax{3.0f};
+std::atomic<float> g_climb_carry[3];
 std::atomic<uint64_t> g_climb_driven{0}, g_climb_air{0};
 std::atomic<bool> g_launch_on{false};
 std::atomic<float> g_launch_vx{0.0f}, g_launch_vz{0.0f};
@@ -283,16 +285,13 @@ uint64_t __fastcall hk_upd_player(uintptr_t self, const float* dt, const float* 
     platform_tick(plat, vp, pidx, pos, step, t);
     if (g_climb_on.load(std::memory_order_relaxed) && t - g_climb_ms.load(std::memory_order_relaxed) < 250.0 && have_pos) {
         const float tau = g_climb_tau.load(std::memory_order_relaxed), vmax = g_climb_vmax.load(std::memory_order_relaxed);
-        float cv[3], l2 = 0.0f;
+        float cv[3], to[3], carry[3];
         for (int k = 0; k < 3; ++k) {
-            cv[k] = (g_climb_t[k].load(std::memory_order_relaxed) - pos[k]) / tau;
-            l2 += cv[k] * cv[k];
+            to[k] = g_climb_t[k].load(std::memory_order_relaxed);
+            carry[k] = g_climb_carry[k].load(std::memory_order_relaxed);
         }
-        if (std::isfinite(l2)) {
-            if (l2 > vmax * vmax) {
-                const float sc = vmax / std::sqrt(l2);
-                for (float& c : cv) c *= sc;
-            }
+        horse_hold::drive(pos, to, carry, static_cast<float>((t - g_climb_ms.load(std::memory_order_relaxed)) / 1000.0), tau, vmax, cv);
+        if (std::isfinite(cv[0] + cv[1] + cv[2])) {
             for (int k = 0; k < 3; ++k) v[k] = cv[k] * step;
             if (s_hop_live) hop_end("a climb took him");
             g_launch_on.store(false, std::memory_order_relaxed);
@@ -480,7 +479,7 @@ std::atomic<uintptr_t> g_h_actor{0}, g_h_inner{0};
 std::atomic<float> g_h_min{0.0f}, g_h_jump{1.0f}, g_h_last_k{1.0f};
 std::atomic<int> g_h_gait{-1};
 std::atomic<bool> g_h_grounded{true};
-float g_h_fall = 0.5f;
+float g_h_fall = 1.0f;
 constexpr float kHorseMaxLift = 2.5f, kHorseLiftFloor = 0.8f;
 double s_h_block_ms = -1.0, s_h_pause_until = 0.0;
 bool s_h_air = false, s_h_jump_lifted = false;
@@ -729,7 +728,7 @@ DWORD WINAPI trace_thread(void* p) {
     return 0;
 }
 
-float g_fall_scale = 0.3f;
+float g_fall_scale = 1.0f;
 constexpr uintptr_t kDropOff[3] = {0x54, 0x5c, 0x64};
 uintptr_t s_fd_comp = 0;
 float s_fd_orig[3] = {}, s_fd_ours[3] = {-1.0f, -1.0f, -1.0f};
@@ -766,7 +765,7 @@ void fall_damage_tick(double now) {
     }
 }
 
-std::atomic<float> g_npc_scale{0.5f};
+std::atomic<float> g_npc_scale{1.0f};
 std::atomic<double> g_shield_until{-1e12};
 std::atomic<bool> g_npc_dirty{false};
 uintptr_t s_nd_comp = 0;
@@ -940,10 +939,10 @@ void install() {
                   g_prompt_mask.load(), g_w_prompt[0], g_w_prompt[1], g_w_prompt[2],
                   locate::rva(locate::What::ScriptUseContexts) ? "read" : "absent");
     }
-    set_npc_damage(static_cast<float>(config::get_float("Controls", "NpcDamage", 0.5)), false);
-    g_fall_scale = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(config::get_float("Controls", "FallDamage", 0.3))));
+    set_npc_damage(static_cast<float>(config::get_float("Controls", "NpcDamage", 1.0)), false);
+    g_fall_scale = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(config::get_float("Controls", "FallDamage", 1.0))));
     log::info("[fps] [Controls] FallDamage %.2f: John's fall damage x%.2f of the game's (1 = the game's own, 0 = none)", g_fall_scale, g_fall_scale);
-    g_h_fall = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(config::get_float("Horse", "HorseFallDamage", 0.5))));
+    g_h_fall = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(config::get_float("Horse", "HorseFallDamage", 1.0))));
     log::info("[horse] [Horse] HorseFallDamage %.2f: the ridden horse's fall damage x%.2f of the game's (1 = the game's own)", g_h_fall, g_h_fall);
     if (!config::get_bool("Controls", "FpsMove", true)) {
         log::info("[fps] [Controls] FpsMove off: the game's own movement");
@@ -1082,7 +1081,7 @@ std::string status() {
     return b;
 }
 
-void set_climb(bool active, const float target[3], double now) {
+void set_climb(bool active, const float target[3], double now, const float* carry, float vmax) {
     if (!g_hooked.load(std::memory_order_relaxed)) return;
     if (!active || !target) {
         g_climb_on.store(false, std::memory_order_relaxed);
@@ -1094,7 +1093,11 @@ void set_climb(bool active, const float target[3], double now) {
         g_climb_on.store(false, std::memory_order_relaxed);
         return;
     }
-    for (int k = 0; k < 3; ++k) g_climb_t[k].store(target[k], std::memory_order_relaxed);
+    for (int k = 0; k < 3; ++k) {
+        g_climb_t[k].store(target[k], std::memory_order_relaxed);
+        g_climb_carry[k].store(carry ? carry[k] : 0.0f, std::memory_order_relaxed);
+    }
+    g_climb_vmax.store(vmax, std::memory_order_relaxed);
     g_inner.store(mover + 0x20, std::memory_order_relaxed);
     g_climb_ms.store(now, std::memory_order_relaxed);
     g_climb_on.store(true, std::memory_order_relaxed);

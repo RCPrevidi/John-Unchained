@@ -6,8 +6,8 @@
 namespace rdrvr::locate {
 
 enum class What : int {
-    MoverUpdate, LadderNearest, LadderNormal, LadderSearch, PostChain, LadderLists, ColliderVel,
-    World, RungSpacing, PhysLevel, PhysSim, ScriptUseContexts, CurveEval,
+    MoverUpdate, LadderNearest, LadderNormal, LadderSearch, PostChain, LadderLists, ColliderVel, MapSet, MapClear,
+    World, RungSpacing, PhysLevel, PhysSim, ScriptUseContexts, MapMgr, MapSel, MapIcons, CurveEval,
     Count
 };
 

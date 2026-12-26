@@ -283,6 +283,8 @@ Bytes dial_disc(const Tex& t, int side) {
 
 void put(Bytes& b, const void* p, size_t n) { b.insert(b.end(), static_cast<const uint8_t*>(p), static_cast<const uint8_t*>(p) + n); }
 
+#include "map_file.h"
+
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -295,6 +297,8 @@ int wmain(int argc, wchar_t** argv) {
     Bytes exe;
     if (!read_file(game + L"\\RDR.exe", &exe)) fail("RDR.exe not found in that folder");
     Aes aes;
+    if (const char* bad = make_map(aes, exe, game, argc > 3 ? std::wstring(argv[3]) : game + L"\\RDRVR_map.bin"))
+        std::fprintf(stderr, "rdrvr_watch_dial: no map for the map board: %s\n", bad);
     Bytes rsc;
     if (!archive_file(aes, exe, game + L"\\update\\game\\flash.rpf", "efigs/pause_main.wsf", &rsc) &&
         !archive_file(aes, exe, game + L"\\game\\flash.rpf", "efigs/pause_main.wsf", &rsc))

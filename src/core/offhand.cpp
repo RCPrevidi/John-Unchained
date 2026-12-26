@@ -613,37 +613,38 @@ int thrown_left(int w, uint32_t actor) {
     if (kind_of(w) != kThrown || !actor) return -1;
     prime_type(w);  // (its type asked once; answered in frame)
     std::lock_guard lock(g_mu);
-    static Req clip_req;
-    static int clip_w = -1, req_w = -1;  // the item the clip is of, the item the outstanding ask is of
-    static float clip = -1.0f;
-    static double asked_ms = 0.0, last_call_ms = 0.0;
-    static uint64_t req_throws = 0;  // (the review) the throws made before the ask: an answer from before the latest one dropped
+    struct Left {
+        Req req;
+        float clip = -1.0f;
+        double asked_ms = 0.0, last_call_ms = 0.0;
+        uint64_t req_throws = 0;  // (the review) the throws made before the ask: an answer from before the latest one dropped
+    };
+    static Left lefts[kWeapons];
+    Left& l = lefts[w];
     const double now = log::now_ms();
     const uint64_t throws = g_launched + g_unlaunched;
-    if (w != clip_w || now - last_call_ms > 500.0) {  // another item, or back after a gap (the item in a hand): asked afresh
-        clip_w = w;
-        clip = -1.0f;
-        asked_ms = 0.0;
+    if (now - l.last_call_ms > 500.0) {
+        l.clip = -1.0f;
+        l.asked_ms = 0.0;
     }
-    last_call_ms = now;
+    l.last_call_ms = now;
     RdrvrNativeResult r{};
-    if (answered(clip_req, &r) && req_w == w && req_throws == throws) {
+    if (answered(l.req, &r) && l.req_throws == throws) {
         const float c = as_f32(r.value);
-        clip = std::isfinite(c) && c >= 0.0f && c < 10000.0f ? c : 0.0f;
+        l.clip = std::isfinite(c) && c >= 0.0f && c < 10000.0f ? c : 0.0f;
     }
     if (g_pend.on && g_pend.w == w) return -1;  // (the review) a throw of it waits for the plugin's tick: not known yet
-    if (!clip_req.id && now - asked_ms >= 1000.0) {
-        asked_ms = now;
-        clip_req.tries = 0;
-        req_w = w;
-        req_throws = throws;
+    if (!l.req.id && now - l.asked_ms >= 1000.0) {
+        l.asked_ms = now;
+        l.req.tries = 0;
+        l.req_throws = throws;
         const uint64_t a2[2] = {static_cast<uint64_t>(actor), static_cast<uint64_t>(static_cast<uint32_t>(w))};
-        ask(clip_req, kGetWeaponAmmo, a2, 2);
+        ask(l.req, kGetWeaponAmmo, a2, 2);
     }
     const int type = type_of(w);
     float sp = -1.0f, cap = 0.0f;
-    if (type < 0 || clip < 0.0f || !dual::inv_entry(type, &sp, &cap) || sp < 0.0f) return type == -1 ? 0 : -1;
-    return clip + sp >= 1.0f ? 1 : 0;
+    if (type < 0 || l.clip < 0.0f || !dual::inv_entry(type, &sp, &cap) || sp < 0.0f) return type == -1 ? 0 : -1;
+    return l.clip + sp >= 1.0f ? 1 : 0;
 }
 
 void init() {

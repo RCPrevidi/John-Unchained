@@ -2,7 +2,7 @@
 
 John Unchained is a fork of **[RDRVR](https://github.com/Disonomouss/RDRVR)** by Disonomouss, the native-stereo VR mod
 for the PC port of Red Dead Redemption. All of RDRVR is here, including its first-person (VRIK) body and its holsters;
-John Unchained makes those work in play and adds the hands-on play below. Version 0.7.1.
+John Unchained makes those work in play and adds the hands-on play below. Version 0.8.0.
 
 > Unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. The pocket watch's
 > dial is made from your own game files when you install; the remodelled guns, knives and watch are our own models
@@ -12,7 +12,8 @@ John Unchained makes those work in play and adds the hands-on play below. Versio
 
 **Body and movement**
 - FPS-style movement with strafing, the stick's walk-to-sprint gait, sprint with A that follows the game's stamina.
-- Climbing with your hands, ladders rung by rung included; hands that stop on surfaces and guns, grabbing people.
+- Climbing with your hands: grip a ladder's rungs and climb hand over hand, over the top by yourself; walls, ledges and roofs
+  take grip and trigger together, and jump takes you over an edge. Hands that stop on surfaces and guns, grabbing people.
 - Room-scale walking that rides moving platforms (rafts, trains), a hybrid snap/smooth turn.
 
 **Fighting with your body**
@@ -25,14 +26,31 @@ John Unchained makes those work in play and adds the hands-on play below. Versio
 - Work the lever, the pump, the bolt and the revolver's cylinder yourself; take rounds into your palm and thumb them in.
 - Rounds drawn in the chambers, spent cases dropping as the action opens.
 - Spin a revolver on your trigger finger and catch it by the grip.
+- The Carcano and the Rolling Block show a magnified picture inside the scope itself, while everything around it stays as
+  it is. Hold your other hand's trigger to steady the aim.
 - RDRVR's holsters (on your belt and the saddle) made to work in play; aiming a mounted gun.
 
 **Riding**
+- Grab a horse as it passes (grip and trigger) and hold on; with both hands, one of them at the saddle's horn, John
+  swings himself up.
 - Steer with the reins, raise the pace with a flick or A, brake with the trigger; road follow, wagons.
 
 **The pocket watch**
 - The in-game time and your money on the game's own dial, summoned with an open palm, back on its chain when you let go.
 - A or X opens the map, B or Y the satchel.
+
+**The satchel in your hand**
+- An empty hand's trigger at the satchel on John's belt, or at the lasso, puts it in that hand, hanging by its strap and swinging.
+- The throwables, medicine, tobacco and other remedies you own are on it. Take one with the other hand's grip.
+- A remedy: its trigger opens it, and at your mouth it is used, one off your count.
+
+**The map on a clipboard**
+- Hold X with that hand empty: the game's map on a clipboard, with where you are, the icons and your waypoint. A short
+  press of X does what it always did.
+- Point at it with the other hand and pull the trigger to set a waypoint. Icons pull your finger in; the waypoint itself
+  comes off.
+- With that hand at the board, flick its stick up and down to zoom.
+- The compass beside the clip shows the map round you.
 
 **Dead Eye**
 - Paint the marks with a tap or a hold, duel styles.
@@ -72,7 +90,12 @@ Two more mods go in with it if you tick them. Each has a link to its page and a 
 - [Gun Barrel Smoke](https://www.nexusmods.com/reddeadredemption/mods/430) by Omarock goes in last: smoke at the barrel that
   shows in VR.
 
-**Updating**, also from 0.6 or from RDRVR: the same steps, over the old install. Coming from RDRVR, your old in-headset
+**Updating:** from 0.8 on it happens by itself. Each time the launcher opens as you start the game it asks GitHub for a newer
+version; if there is one it downloads it, checks it, puts it in and starts the game again. Your settings stay. Nothing about
+you or your PC is sent, and without internet the game simply starts. To switch it off: the launcher, tab **John Unchained**,
+**Difficulty and updates**.
+
+**Updating to 0.8** from an older version or from RDRVR: the install steps above, over the old install. Coming from RDRVR, your old in-headset
 settings are set aside once (`%LOCALAPPDATA%\RDRVR\RDRVR.user.ini.before-ju-0.6.bak`); from 0.6 on they stay.
 
 With the [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases)
@@ -456,8 +479,8 @@ OpenXR runtime should work (see [Compatibility](#compatibility)).
     a moment. Looks only.
 - New in 0.8.12, guns and reloading (all on unless named):
   - **Look through a rifle's scope** (used in the developer's Quest 3; the Guns tab): bring the Rolling Block's or the
-    Carcano's eyepiece (the Buffalo's sights) to either eye and that eye sees through it, in a round picture, at the
-    game's zoom (about 7.75x, the default) or a realistic 4x, your other eye open or dark.
+    Carcano's eyepiece (the Buffalo's sights) to either eye and that eye sees the magnified view in the scope's
+    lens, at the game's zoom (about 7.75x, the default) or a realistic 4x, your other eye open or dark.
   - The lever (used in the developer's Quest 3): hold the right stick down and move the gun down to open the lever, up
     to shut it; the gun stays put meanwhile. It is the only way now: the choice listed for the next release in 0.8.11's
     notes is gone. The Volcanic's lever is worked by a flick of the right stick down.
@@ -862,7 +885,8 @@ The gun in your hand: the reticle, the scope, how it fires, the free hand, Dead 
 | **Bullet trails** (new in 0.8.13) | The streaks bullets leave in the air, everyone's shots. Off: no trails. | On |
 | **Reticle where the shot lands** | With a gun in hand (lowered, raised or in Dead Eye), shows a reticle where the bullet will hit; it turns red while you aim at a person or animal (that part not yet tried). Since 0.8.13 also in third person (First person off), where the game's own aim lands, with the game's flat crosshair hidden meanwhile. | Off |
 | ↳ **Ring and dot / Dot only** | The reticle's look. | Dot only |
-| **Look through a rifle's scope** (new in 0.8.12) | Bring a scoped rifle's eyepiece (the Rolling Block, the Carcano; the Buffalo by its sights) to either eye as you aim: that eye sees through the scope, magnified, in a round picture at the eyepiece, fading in and out as it comes and goes. One hand is enough. | On |
+| **Look through a rifle's scope** (new in 0.8.12) | Bring a scoped rifle's eyepiece (the Rolling Block, the Carcano; the Buffalo by its sights) to either eye as you aim: that eye sees the magnified view in the scope's lens. One hand is enough. | On |
+| ↳ **The view: In the lens / The full eye** | In the lens: the picture sits in the scope's lens and everything around it stays as it is. The full eye: that eye goes black and sees only the scope's picture (always so on game version 1.0.42). | In the lens |
 | ↳ **Magnification: Realistic (4x) / The game's zoom** | A period scope's about 4x, or the game's own sniper view, about 7.75x. | The game's zoom |
 | ↳ **The other eye: Open, as with a real scope / Dark while scoped** | Your other eye while you look through the scope. | Open, as with a real scope |
 | **Keep the gun drawn** | A drawn gun stays in your hand until you put it away, instead of being holstered 3 seconds after your last shot. | On |

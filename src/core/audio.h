@@ -31,12 +31,15 @@ void set_click_volume(float v, bool save);
 std::string command(const std::string& line);
 
 enum class Fx : int { Whoosh = 0, KickThump = 1, StompThump = 2, PunchThump = 3, ChopSmack = 4, FlySpin = 5, FlyCatch = 6, WatchTick = 7,
-                      KnifeDraw = 8, KnifeFlip = 9, KnifeSwing = 10, KnifeThrust = 11, KnifeHit = 12, KnifePull = 13 };
+                      KnifeDraw = 8, KnifeFlip = 9, KnifeSwing = 10, KnifeThrust = 11, KnifeHit = 12, KnifePull = 13,
+                      SatchelOut = 14, SatchelAway = 15, SatchelTake = 16, CorkPop = 17, TinOpen = 18, Drink = 19, Chew = 20,
+                      MapOut = 21, MapAway = 22, MapMark = 23 };
 void fx(Fx f, float gain, float pan);
 float fx_seconds(Fx f);
 void set_fx_enabled(bool on);
 void set_flywheel_fx_enabled(bool on);
 void set_watch_fx_enabled(bool on);
+void set_satchel_fx_enabled(bool on);
 void set_knife_fx_enabled(bool on);
 
 void casing(float gain, float pan);

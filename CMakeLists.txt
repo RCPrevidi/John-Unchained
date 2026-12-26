@@ -85,14 +85,18 @@ add_library(rdrvr_core SHARED
     src/core/round_draw.cpp
     src/core/held_prop.cpp
     src/core/aim.cpp
+    src/core/scene_targets.cpp
     src/core/scope.cpp
+    src/core/scope_picture.cpp
     src/core/move_probe.cpp
     src/core/fps_move.cpp
     src/core/traversal.cpp
     src/core/ladder.cpp
+    src/core/wall_hand.cpp
     src/core/locate.cpp
     src/core/locate_find.cpp
     src/core/climb.cpp
+    src/core/horses.cpp
     src/core/kit/john_hand.cpp
     src/core/kit/john_contact.cpp
     src/core/kit/john_grab.cpp
@@ -112,6 +116,9 @@ add_library(rdrvr_core SHARED
     src/core/knife_fight.cpp
     src/core/offhand.cpp
     src/core/watch.cpp
+    src/core/props.cpp
+    src/core/satchel.cpp
+    src/core/map_board.cpp
     src/core/flywheel.cpp
     src/core/casings.cpp
     src/core/spurs.cpp

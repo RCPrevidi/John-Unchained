@@ -152,16 +152,33 @@ float4 ps_cinema(float4 pos : SV_Position) : SV_Target {
 // (r55 item 11) the scope's picture: the whole content (the scope's narrow pass: its tangents square, so the content's
 // rect is the circle's square in angle whatever its pixels' shape) into the round quad image (image: its size), premultiplied: dst.x its opacity, decode the reticle (a fine cross, posts below and at the sides
 // from half the radius out), the edge 1.5 pixels soft and the last fifth of the radius darkening as a tube's rim
+float3 lens(float2 p) {
+    const float3 w = float3(0.299, 0.587, 0.114);
+    float3 m = fetch(p);
+    float a = dot(fetch(p + float2(-1, -1)), w), b = dot(fetch(p + float2(1, -1)), w), c = dot(fetch(p + float2(-1, 1)), w),
+          d = dot(fetch(p + float2(1, 1)), w), e = dot(m, w);
+    float lo = min(e, min(min(a, b), min(c, d))), hi = max(e, max(max(a, b), max(c, d)));
+    float2 g = float2((c + d) - (a + b), (a + c) - (b + d));
+    g = clamp(g / (min(abs(g.x), abs(g.y)) + max((a + b + c + d) * 0.03125, 0.0078)), -8.0, 8.0);
+    float3 s = 0.5 * (fetch(p - g / 6.0) + fetch(p + g / 6.0));
+    float3 l = 0.5 * s + 0.25 * (fetch(p - 0.5 * g) + fetch(p + 0.5 * g));
+    float y = dot(l, w);
+    if (y < lo || y > hi) l = s;
+    return hi - lo < max(0.03, hi * 0.08) ? m : l;
+}
 float4 ps_scope(float4 pos : SV_Position) : SV_Target {
     float2 q = pos.xy / image * 2.0 - 1.0;
     float r = length(q);
     float px = 2.0 / image.x;
     float m = saturate((1.0 - r) / (1.5 * px));
     [branch] if (m <= 0.0) return float4(0, 0, 0, 0);
-    float3 c = fetch_box((q * 0.5 + 0.5) * content, content / image);
+    float3 c = 0;
+    [branch] if (dst.y > 0.5) c = lens((q * 0.5 + 0.5) * content);
+    else c = fetch_box((q * 0.5 + 0.5) * content, content / image);
     float3 d = pow(c, gamma);
     float3 l = d <= 0.04045 ? d / 12.92 : pow((d + 0.055) / 1.055, 2.4);
     l *= lerp(1.0, 0.55, smoothstep(0.80, 1.0, r));
+    if (dst.y > 0.5) l *= 1.0 - smoothstep(0.93, 0.96, r);
     if (decode > 0.5) {
         float ax = abs(q.x), ay = abs(q.y);
         float w = 0.9 * px, wp = 3.0 * px;
@@ -419,7 +436,7 @@ bool init(ID3D12Device* dev, uint32_t w, uint32_t h, DXGI_FORMAT src_format, DXG
     g_dst_format = dst_format;
     g_src_format = src_format;
     if (!make_pipeline()) return false;
-    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kStages, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC hd{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kStages + 2, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
     D3D12_DESCRIPTOR_HEAP_DESC rh{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};  // (the eyes, the scope's pictures)
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srv_heap))) || FAILED(dev->CreateDescriptorHeap(&rh, IID_PPV_ARGS(&g_rtv_heap)))) {
         log::error("[xr] eye blit: descriptor heaps not created");
@@ -545,8 +562,19 @@ bool blit(ID3D12CommandQueue* queue, ID3D12Resource* const dst[2], float gamma, 
         D3D12_RECT ssc{0, 0, static_cast<LONG>(scope->size), static_cast<LONG>(scope->size)};
         g_list->RSSetViewports(1, &svp);
         g_list->RSSetScissorRects(1, &ssc);
-        const uint32_t cw = frame ? frame->cw : g_w, ch = frame ? frame->ch : g_h;
+        const bool lens = scope->lens;
+        const uint32_t cw = lens ? scope->src_size : frame ? frame->cw : g_w, ch = lens ? scope->src_size : frame ? frame->ch : g_h;
+        static ID3D12Resource* seen = nullptr;
+        static int seen_slot = 0;
+        if (lens && scope->src && scope->src != seen) {
+            seen = scope->src;
+            seen_slot ^= 1;
+            D3D12_CPU_DESCRIPTOR_HANDLE h = g_srv_heap->GetCPUDescriptorHandleForHeapStart();
+            h.ptr += static_cast<SIZE_T>(kStages + seen_slot) * g_srv_step;
+            g_dev->CreateShaderResourceView(seen, nullptr, h);
+        }
         for (int e = 0; e < 2; ++e) {
+            if (lens && !scope->src) break;
             if (!scope->dst[e] || !(scope->alpha[e] > 0.0f)) continue;
             D3D12_CPU_DESCRIPTOR_HANDLE rtv = g_rtv_heap->GetCPUDescriptorHandleForHeapStart();
             rtv.ptr += static_cast<SIZE_T>(2 + e) * g_rtv_step;
@@ -558,9 +586,10 @@ bool blit(ID3D12CommandQueue* queue, ID3D12Resource* const dst[2], float gamma, 
             shape_consts(k, gamma, scope->size, scope->size, cw, ch, 0, 0);
             k[1] = scope->reticle ? 1.0f : 0.0f;
             k[8] = scope->alpha[e];
+            if (lens) k[6] = k[7] = static_cast<float>(scope->src_size), k[9] = 1.0f;
             g_list->SetGraphicsRoot32BitConstants(0, 12, k, 0);
             D3D12_GPU_DESCRIPTOR_HANDLE srv = g_srv_heap->GetGPUDescriptorHandleForHeapStart();
-            srv.ptr += static_cast<UINT64>(g_source[e].load(std::memory_order_relaxed)) * g_srv_step;
+            srv.ptr += static_cast<UINT64>(lens ? kStages + seen_slot : g_source[e].load(std::memory_order_relaxed)) * g_srv_step;
             g_list->SetGraphicsRootDescriptorTable(1, srv);
             g_list->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
             g_list->DrawInstanced(3, 1, 0, 0);

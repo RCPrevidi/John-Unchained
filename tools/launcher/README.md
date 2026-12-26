@@ -71,6 +71,12 @@ resolution refuses to arm with them. Just before the start it writes `%LOCALAPPD
 (`started <UTC unix seconds> pid <n>`). The mod reads that note, deletes it, and does not open a second launcher
 (within 300 s).
 
+## Updates
+As the window opens it asks the setup's program in the game folder (`John_Unchained_Uninstall.exe --check-update`,
+`tools/setup/src/update.rs`) for a newer release. If there is one, the strip says so, the launcher starts that program with
+`--update` and closes; a game held at its start is cancelled (exit code 6) and started again once the new version is in.
+Play waits a few seconds for the answer at most. `[Launcher] AutoUpdate=0`, no such program or no answer: as without it.
+
 ## At the game's start
 However the game starts (Steam, the Rockstar Games Launcher, `RDR.exe`), the mod (`src/core/launcher_start.cpp`)
 opens `RDRVR_Launcher\RDRVR_Launcher.exe --at-start <game pid> <seconds>`, with its own folder as the working

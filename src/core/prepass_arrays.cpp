@@ -1239,7 +1239,8 @@ void hk_letterbox(void* renderer) {
         observe_after_walk();
     // (2026-10-14, the review: recorded whenever the arrays may run, not only while on and not stood down: a region the
     // playback thread opened before "prepass off" or a stand-down still gets its end)
-    if (g_hooked.load(std::memory_order_relaxed) && (g_on.load(std::memory_order_relaxed) || g_failed.load(std::memory_order_relaxed) ||
+    if (dual_pass::pass() != 3 &&
+        g_hooked.load(std::memory_order_relaxed) && (g_on.load(std::memory_order_relaxed) || g_failed.load(std::memory_order_relaxed) ||
                                                      g_active.load(std::memory_order_relaxed) || g_inst_markers.load(std::memory_order_relaxed)) &&
         reinterpret_cast<uintptr_t>(_ReturnAddress()) == anchors::addr(anchors::Id::PrepassLetterboxCall) + 5) {
         if (append_marker(&walk_end_cb)) g_markers.fetch_add(1, std::memory_order_relaxed);
