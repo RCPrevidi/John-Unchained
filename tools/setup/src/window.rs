@@ -65,6 +65,7 @@ struct App {
     redhook: Mod,
     by_hand: bool,
     reality: Mod,
+    version: (Option<(PathBuf, u64)>, Option<extras::Version>),
     hook: Mod,
     smoke: Mod,
     game: Option<PathBuf>,
@@ -92,6 +93,7 @@ pub fn show(game: Option<PathBuf>, start: Option<Job>, given: Extras) {
                 redhook: Mod::default(),
                 by_hand: given.redhook.is_some(),
                 reality: Mod::default(),
+                version: (None, None),
                 hook: Mod::default(),
                 smoke: Mod::default(),
                 look: game.as_deref().map(install::look).unwrap_or_default(),
@@ -165,9 +167,22 @@ impl App {
     }
     fn fill(&mut self) {
         self.redhook.found(&self.look.redhook_download, false);
+        if extras::too_new(self.reality_version()) && self.look.reality_download.as_deref().is_some_and(|p| !extras::too_new(extras::reality_version(p))) {
+            self.reality.mine = false;
+        }
         self.reality.found(&self.look.reality_download, false);
         self.hook.found(&self.look.hook_download, false);
         self.smoke.found(&self.look.smoke_download, true);
+    }
+    fn reality_version(&mut self) -> Option<extras::Version> {
+        let key = self.reality.file().map(|p| {
+            let n = std::fs::metadata(&p).map_or(0, |m| m.len());
+            (p, n)
+        });
+        if self.version.0 != key {
+            self.version = (key.clone(), key.and_then(|k| extras::reality_version(&k.0)));
+        }
+        self.version.1
     }
     fn extras(&self) -> Extras {
         Extras {
@@ -274,7 +289,8 @@ impl eframe::App for App {
             let l = self.look.clone();
             let need = |m: &Mod, there: bool| m.on && !there && m.file().is_none();
             let hook = self.reality.on && !l.hook && self.hook.file().is_none();
-            let ready = !hook && !need(&self.reality, false) && !need(&self.smoke, l.smoke && !self.reality.on);
+            let too_new = self.reality_version().filter(|v| self.reality.on && extras::too_new(Some(*v)));
+            let ready = !hook && too_new.is_none() && !need(&self.reality, false) && !need(&self.smoke, l.smoke && !self.reality.on);
             if self.game.is_some() {
                 match l.build {
                     Some(b) => row(ui, GOOD, "Game", &format!("version {b}")),
@@ -311,6 +327,13 @@ impl eframe::App for App {
                         });
                     }
                     self.reality.field(ui, busy, "Reality Redemption", extras::REALITY_URL);
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        ui.vertical(|ui| match too_new {
+                            Some(v) => ui.colored_label(SOSO, extras::too_new_says(v)),
+                            None => ui.label("Version 4.2: from 4.3 on its clouds and grass show in one eye only. The button opens 4.2's page."),
+                        });
+                    });
                     if !l.hook {
                         ui.horizontal(|ui| {
                             ui.add_space(18.0);
@@ -328,10 +351,11 @@ impl eframe::App for App {
                 if self.smoke.on {
                     self.smoke.field(ui, busy, "Gun Barrel Smoke", extras::SMOKE_URL);
                 }
-                let waits = hook || (self.by_hand && !l.redhook && self.redhook.file().is_none()) || need(&self.reality, false) || need(&self.smoke, l.smoke && !self.reality.on);
+                let waits = hook || too_new.is_some() || (self.by_hand && !l.redhook && self.redhook.file().is_none()) || need(&self.reality, false) || need(&self.smoke, l.smoke && !self.reality.on);
                 if waits && !busy {
                     if self.looked.elapsed() > Duration::from_secs(2) {
                         self.refresh();
+                        ui.ctx().request_repaint();
                     }
                     ui.ctx().request_repaint_after(Duration::from_secs(2));
                 }

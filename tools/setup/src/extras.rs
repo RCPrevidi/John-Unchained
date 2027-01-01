@@ -1,5 +1,5 @@
 
-use crate::install::{check_closed, find_loader, find_named, free_space, io, unpack, Out, Say};
+use crate::install::{check_closed, find_all, find_loader, find_named, free_space, io, names_in, unpack, Out, Say};
 use crate::rpf::{Archive, Edit, Res};
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
-pub const REALITY_URL: &str = "https://www.nexusmods.com/reddeadredemption/mods/219?tab=files";
+pub const REALITY_URL: &str = "https://www.nexusmods.com/reddeadredemption/mods/219?tab=files&file_id=1684";
+pub const REALITY_MAX: Version = (4, 2);
 pub const HOOK_URL: &str = "https://www.nexusmods.com/reddeadredemption/mods/164?tab=files";
 pub const HOOK_DLL: &str = "ScriptHookRDR.dll";
 pub const SMOKE_URL: &str = "https://www.nexusmods.com/reddeadredemption/mods/430?tab=files";
@@ -78,7 +79,10 @@ fn folder_with(d: &Path, name: &str, depth: u32) -> Option<PathBuf> {
 }
 
 pub fn find_reality(dirs: &[PathBuf]) -> Option<PathBuf> {
-    find_named(dirs, &["reality redemption", "reality_redemption", "realityredemption"], &|d| folder_with(d, REALITY_EXE, 2).is_some())
+    let mut v = find_all(dirs, &["reality redemption", "reality_redemption", "realityredemption"], &|d| folder_with(d, REALITY_EXE, 2).is_some());
+    v.retain(|p| !name_of(p).to_lowercase().contains("hotfix"));
+    let good = v.iter().rposition(|p| !too_new(version_in(&name_of(p))));
+    good.or(v.len().checked_sub(1)).map(|i| v.swap_remove(i))
 }
 pub fn find_hook(dirs: &[PathBuf]) -> Option<PathBuf> {
     find_named(dirs, &["scripthookrdr", "scripthook rdr"], &|d| folder_with(d, HOOK_DLL, 2).is_some())
@@ -119,8 +123,50 @@ pub fn smoke_edits(a: &Archive, files: Vec<Edit>) -> Res<Vec<Edit>> {
 }
 
 
+pub type Version = (u32, u32);
+
+fn name_of(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+fn version_in(name: &str) -> Option<Version> {
+    let l = name.to_lowercase();
+    let b = l[l.find("redemption")? + "redemption".len()..].as_bytes();
+    let digits = |i: usize| b[i..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let num = |i: usize, n: usize| std::str::from_utf8(&b[i..i + n]).ok()?.parse().ok();
+    let mut i = 0;
+    while i < b.len() {
+        let n = digits(i);
+        if n > 0 && b.get(i + n) == Some(&b'.') {
+            let m = digits(i + n + 1);
+            if m > 0 {
+                return Some((num(i, n)?, num(i + n + 1, m)?));
+            }
+        }
+        i += n.max(1);
+    }
+    None
+}
+pub fn too_new(v: Option<Version>) -> bool {
+    v.is_some_and(|v| v > REALITY_MAX)
+}
+pub fn reality_version(from: &Path) -> Option<Version> {
+    let rr = if from.is_dir() {
+        parts(from).map(|p| p.1.display().to_string())
+    } else {
+        names_in(from).into_iter().find(|l| l.to_lowercase().ends_with(".rr"))
+    };
+    let inside = rr.and_then(|p| p.rsplit(['/', '\\']).find_map(version_in));
+    inside.or_else(|| version_in(&name_of(from)))
+}
+pub fn too_new_says(v: Version) -> String {
+    format!(
+        "This is Reality Redemption {}.{}. From 4.3 on its clouds and grass show in one eye only in VR: use {}.{} instead (on its page under Old files; the button opens it).",
+        v.0, v.1, REALITY_MAX.0, REALITY_MAX.1
+    )
+}
+
 pub fn has_reality(game: &Path) -> bool {
-    ["mapres.rpf", "grassres.rpf", "vfx.rpf"].iter().all(|n| game.join(r"update\game").join(n).is_file()) && find_loader(game).is_some()
+    ["mapres.rpf", "grassres.rpf", "vfx.rpf", "shaders.rpf"].iter().any(|n| game.join(r"update\game").join(n).is_file()) && find_loader(game).is_some()
 }
 pub fn install_hook(game: &Path, from: &Path, o: Out) -> Res<()> {
     let tmp = std::env::temp_dir().join(format!("ju_hook_{}", std::process::id()));
@@ -141,9 +187,24 @@ pub fn install_hook(game: &Path, from: &Path, o: Out) -> Res<()> {
     let _ = fs::remove_dir_all(&tmp);
     r
 }
-fn update_files(game: &Path) -> BTreeMap<PathBuf, (u64, Option<SystemTime>)> {
-    let d = fs::read_dir(game.join(r"update\game")).into_iter().flatten().flatten();
-    d.filter_map(|e| e.metadata().ok().filter(|m| m.is_file()).map(|m| (e.path(), (m.len(), m.modified().ok())))).collect()
+type Files = BTreeMap<PathBuf, (u64, Option<SystemTime>)>;
+fn update_files(game: &Path) -> Files {
+    fn add(d: &Path, v: &mut Files) {
+        for e in fs::read_dir(d).into_iter().flatten().flatten() {
+            let (p, Ok(m)) = (e.path(), e.metadata()) else { continue };
+            if m.is_dir() {
+                add(&p, v);
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rpf")) {
+                v.insert(p, (m.len(), m.modified().ok()));
+            }
+        }
+    }
+    let mut v = Files::new();
+    add(&game.join("update"), &mut v);
+    v
+}
+fn went_in(game: &Path, before: &Files) -> bool {
+    has_reality(game) || (find_loader(game).is_some() && update_files(game).iter().any(|(p, m)| before.get(p) != Some(m)))
 }
 fn settings(game: &Path, rr: &Path) -> String {
     format!("game_path = {}\r\nmod_path = {}\r\n", game.display(), rr.display())
@@ -164,6 +225,9 @@ pub fn check_reality(game: &Path, from: &Path) -> Res<()> {
         if free_space(at) < n + n / 4 {
             return Err(format!("Not enough free space beside {} to unpack it: {:.0} GB needed.", from.display(), (n + n / 4) as f64 / 1e9 + 1.0));
         }
+    }
+    if let Some(v) = reality_version(from).filter(|v| too_new(Some(*v))) {
+        return Err(format!("{} Nothing was changed.", too_new_says(v)));
     }
     if free_space(game) < 15 << 30 {
         return Err("Not enough free space on the game's drive for Reality Redemption: 15 GB needed.".into());
@@ -199,12 +263,12 @@ pub fn install_reality(game: &Path, from: &Path, o: Out) -> Res<()> {
         let ini = inst.join("rr_installer.txt");
         fs::write(&ini, settings(game, &rr)).map_err(io(&ini))?;
         let before = update_files(game);
-        o(Say::Warn("Reality Redemption's own installer is open now. Click through it: Next, Next, choose what you want, Install. That takes a while. Close it when it says it is done; this setup then goes on by itself.".into()));
+        o(Say::Warn("Reality Redemption's own installer is open now. Click through it: Next, Next, choose what you want, Install. Leave its Volumetric Clouds out: they are not made for VR. That takes a while. Close it when it says it is done; this setup then goes on by itself.".into()));
         o(Say::Progress(0.99, "Waiting for Reality Redemption's installer".into()));
         let exe = inst.join(REALITY_EXE);
         Command::new(&exe).current_dir(&inst).status().map_err(io(&exe))?;
         check_closed(game)?;
-        if update_files(game) == before || !has_reality(game) {
+        if !went_in(game, &before) {
             return Err("Reality Redemption's installer was closed before it installed the mod. Click Install to try again, or untick Reality Redemption.".to_string());
         }
         o(Say::Line("Reality Redemption is in".into()));
@@ -260,6 +324,93 @@ mod tests {
         let (i, rr) = parts(&from).unwrap();
         assert_eq!((i, rr.clone()), (r.join("Installer"), r.join("RealityRedemption-v4.2.rr")));
         assert_eq!(settings(Path::new(r"C:\G"), &rr), format!("game_path = C:\\G\r\nmod_path = {}\r\n", rr.display()));
+    }
+    #[test]
+    fn version_read_from_its_names() {
+        for (name, v) in [
+            ("Reality Redemption 4.2 219 4.2 2026-07-25T22-24Z g3MmMtWwJ.rar", Some((4, 2))),
+            ("Reality Redemption 4.3 219 4.3 2026-12-18T16-56Z abcdefghi.rar", Some((4, 3))),
+            ("Reality Redemption 4.3-219-4-3-1797595000.rar", Some((4, 3))),
+            ("Reality Redemption BETA 3.0 PC-219-beta-3-0-0-1733638500.7z", Some((3, 0))),
+            ("RealityRedemption-v4.2.rr", Some((4, 2))),
+            ("REALITY_REDEMPTION v4.10.1 (1).zip", Some((4, 10))),
+            ("Reality Redemption.rar", None),
+            ("Reality Redemption 4.", None),
+            ("Reality Redemption 219 .rar", None),
+            ("Reality Redemption 99999999999.1", None),
+            ("Something 4.3.rar", None),
+            ("Réality Redemption é4.3", Some((4, 3))),
+            ("", None),
+        ] {
+            assert_eq!(version_in(name), v, "{name}");
+        }
+        assert!(too_new(Some((4, 3))) && too_new(Some((4, 10))) && too_new(Some((5, 0))));
+        assert!(!too_new(Some((4, 2))) && !too_new(Some((3, 0))) && !too_new(None));
+    }
+    #[test]
+    fn reality_43_is_refused_and_42_taken_first() {
+        let d = std::env::temp_dir().join("ju_setup_tests").join("reality_versions");
+        let _ = fs::remove_dir_all(&d);
+        let folder = |name: &str, rr: &str| {
+            let r = d.join(name);
+            fs::create_dir_all(r.join("Installer")).unwrap();
+            fs::write(r.join("Installer").join(REALITY_EXE), "x").unwrap();
+            fs::write(r.join(rr), "x").unwrap();
+            r
+        };
+        let new = folder("Reality Redemption", "RealityRedemption-v4.3.rr");
+        assert_eq!(reality_version(&new), Some((4, 3)));
+        assert!(check_reality(&d, &new).unwrap_err().contains("Reality Redemption 4.3"));
+        fs::remove_dir_all(&new).unwrap();
+        let old = folder("Reality Redemption 4.2", "RealityRedemption.rr");
+        assert_eq!(reality_version(&old), Some((4, 2)));
+        std::thread::sleep(Duration::from_millis(30));
+        let new = folder("Reality Redemption 4.3", "RealityRedemption-v4.3.rr");
+        fs::write(d.join("Reality Redemption 4.2 Volumetric Cloud Hotfix.zip"), "x").unwrap();
+        assert_eq!(find_reality(&[d.clone()]), Some(old.clone()));
+        fs::remove_dir_all(&old).unwrap();
+        assert_eq!(find_reality(&[d.clone()]), Some(new.clone()));
+        fs::remove_dir_all(&new).unwrap();
+        assert_eq!(find_reality(&[d.clone()]), None, "the hotfix alone is nothing to install");
+    }
+    #[test]
+    fn version_read_inside_an_archive() {
+        let d = std::env::temp_dir().join("ju_setup_tests").join("reality_zip");
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let p = d.join("Reality Redemption.zip");
+        let mut z = zip::ZipWriter::new(fs::File::create(&p).unwrap());
+        z.start_file("Reality Redemption 4.3/RealityRedemption-v4.3.rr", zip::write::SimpleFileOptions::default()).unwrap();
+        z.finish().unwrap();
+        assert_eq!(reality_version(&p), Some((4, 3)));
+        assert!(check_reality(&d, &p).is_err());
+        let bad = d.join("Reality Redemption 4.2.rar");
+        fs::write(&bad, "half a download").unwrap();
+        assert_eq!(reality_version(&bad), Some((4, 2)));
+    }
+    #[test]
+    fn in_with_parts_left_unticked() {
+        let d = std::env::temp_dir().join("ju_setup_tests").join("reality_unticked");
+        let _ = fs::remove_dir_all(&d);
+        let up = d.join(r"update\game");
+        fs::create_dir_all(&up).unwrap();
+        fs::write(up.join("fragments.rpf"), "ours").unwrap();
+        let before = update_files(&d);
+        let loader: Vec<u8> = "Ultimate-ASI-Loader".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        fs::write(up.join("mapres.rpf"), "x").unwrap();
+        assert!(!went_in(&d, &before), "no loader: the game would not read it");
+        fs::remove_file(up.join("mapres.rpf")).unwrap();
+        fs::write(d.join("dinput8.dll"), &loader).unwrap();
+        assert!(!went_in(&d, &before), "closed before it installed anything");
+        fs::write(up.join("mapres.rpf"), "x").unwrap();
+        assert!(went_in(&d, &before) && has_reality(&d));
+        assert!(went_in(&d, &update_files(&d)));
+        fs::remove_file(up.join("mapres.rpf")).unwrap();
+        fs::create_dir_all(up.join(r"redemption\territory_swall")).unwrap();
+        fs::write(up.join(r"redemption\territory_swall\armadillo.rpf"), "x").unwrap();
+        assert!(went_in(&d, &before));
+        fs::remove_dir_all(up.join("redemption")).unwrap();
+        assert!(!went_in(&d, &before));
     }
     #[test]
     fn a_wrong_smoke_file_is_refused() {

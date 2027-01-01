@@ -232,6 +232,9 @@ pub fn find_redhook(dirs: &[PathBuf]) -> Option<PathBuf> {
     find_named(dirs, &["redhook"], &|d| redhook_in(d, 3).is_some())
 }
 pub fn find_named(dirs: &[PathBuf], names: &[&str], holds: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    find_all(dirs, names, holds).pop()
+}
+pub fn find_all(dirs: &[PathBuf], names: &[&str], holds: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut hits = vec![];
     for e in dirs.iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
         let p = e.path();
@@ -245,7 +248,7 @@ pub fn find_named(dirs: &[PathBuf], names: &[&str], holds: &dyn Fn(&Path) -> boo
         }
     }
     hits.sort();
-    hits.pop().map(|h| h.1)
+    hits.into_iter().map(|h| h.1).collect()
 }
 fn redhook_in(d: &Path, depth: u32) -> Option<PathBuf> {
     if d.join("RedHook.dll").is_file() && d.join("winmm.dll").is_file() {
@@ -463,6 +466,12 @@ pub fn unpack(from: &Path, to: &Path) -> Res<()> {
         Ok(s) if s.success() => Ok(()),
         _ => Err(format!("{} could not be unpacked. Unpack it yourself (right-click it), then choose the unpacked folder here.", from.display())),
     }
+}
+
+pub fn names_in(from: &Path) -> Vec<String> {
+    let tar = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join(r"System32\tar.exe");
+    let out = Command::new(tar).arg("-tf").arg(from).creation_flags(NO_WINDOW).output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim_end().to_string()).collect()).unwrap_or_default()
 }
 
 fn fetch(url: &str, sha: &str, to: &Path) -> Res<()> {

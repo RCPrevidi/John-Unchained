@@ -2,7 +2,7 @@
 
 John Unchained is a fork of **[RDRVR](https://github.com/Disonomouss/RDRVR)** by Disonomouss, the native-stereo VR mod
 for the PC port of Red Dead Redemption. All of RDRVR is here, including its first-person (VRIK) body and its holsters;
-John Unchained makes those work in play and adds the hands-on play below. Version 0.8.0.
+John Unchained makes those work in play and adds the hands-on play below. Version 0.8.1.
 
 > Unofficial fan project, not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. The pocket watch's
 > dial is made from your own game files when you install; the remodelled guns, knives and watch are our own models
@@ -86,7 +86,8 @@ Two more mods go in with it if you tick them. Each has a link to its page and a 
 
 - [Reality Redemption](https://www.nexusmods.com/reddeadredemption/mods/219) goes in first: its own installer opens and you
   click through it. It also asks for [ScriptHookRDR](https://www.nexusmods.com/reddeadredemption/mods/164), which gets a
-  field of its own.
+  field of its own. Use [version 4.2](https://www.nexusmods.com/reddeadredemption/mods/219?tab=files&file_id=1684)
+  (under Old files), without its Volumetric Clouds: 4.3 shows its clouds and grass in one eye only in VR.
 - [Gun Barrel Smoke](https://www.nexusmods.com/reddeadredemption/mods/430) by Omarock goes in last: smoke at the barrel that
   shows in VR.
 
